@@ -1,0 +1,6 @@
+/docs
+/target
+/vendor
+AGENTS.md
+Cargo.lock
+TASKS.md

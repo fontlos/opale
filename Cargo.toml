@@ -1,0 +1,49 @@
+[workspace]
+members = [
+    "crates/opale",
+    "crates/opale-core",
+    "crates/opale-macro",
+    "crates/opale-platform",
+    "crates/opale-platform-native",
+    "crates/opale-render",
+    "crates/opale-render-vello-cpu",
+    "crates/opale-render-vello-gpu",
+    "crates/opale-runner-winit",
+    "crates/opale-scene",
+    "crates/opale-signal",
+    "crates/opale-text",
+
+    "examples/empty"
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+authors = ["Fontlos <fontlos@fontlos.com>"]
+homepage = "https://github.com/fontlos/opale"
+keywords = ["opale", "ui", "rust"]
+categories = ["gui"]
+license = "MIT"
+repository = "https://github.com/fontlos/opale"
+rust-version = "1.90.0"
+
+[workspace.dependencies]
+log = "0.4.34"
+thiserror = "2.0.21"
+
+# render
+vello_cpu = "0.3"
+
+# runner
+winit = "0.30.13"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "warn"
