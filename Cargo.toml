@@ -29,6 +29,7 @@ repository = "https://github.com/fontlos/opale"
 rust-version = "1.90.0"
 
 [workspace.dependencies]
+# common
 log = "0.4.34"
 thiserror = "2.0.21"
 
@@ -37,6 +38,10 @@ vello_cpu = "0.3"
 
 # runner
 winit = "0.30.13"
+
+# workspace crates
+opale = { path = "crates/opale" }
+opale-runner-winit = { path = "crates/opale-runner-winit" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
