@@ -2,21 +2,22 @@
 //!
 //! This crate owns the platform event loop and window creation.
 
+use opale_core::WindowConfig;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
-// 测试用空窗口
-/// Run the event loop
-pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+/// Run the event loop with the window configuration.
+pub fn run(config: WindowConfig) -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let mut app = RunnerApp {
         window: None,
         error: None,
+        config,
     };
     event_loop.run_app(&mut app)?;
 
@@ -30,6 +31,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 struct RunnerApp {
     window: Option<Window>,
     error: Option<winit::error::OsError>,
+    config: WindowConfig,
 }
 
 impl ApplicationHandler for RunnerApp {
@@ -39,9 +41,11 @@ impl ApplicationHandler for RunnerApp {
             return;
         }
 
+        let size = self.config.size();
         let attributes = Window::default_attributes()
-            .with_title("Opale")
-            .with_inner_size(LogicalSize::new(800.0, 600.0));
+            .with_title(self.config.title())
+            .with_inner_size(LogicalSize::new(size.width.max(1.0), size.height.max(1.0)))
+            .with_resizable(self.config.resizable());
 
         match event_loop.create_window(attributes) {
             Ok(window) => self.window = Some(window),

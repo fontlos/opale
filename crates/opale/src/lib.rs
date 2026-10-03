@@ -1,22 +1,31 @@
 //! Opale, a reactive GUI framework.
 //!
-//! This crate is the public facade
+//! This crate is the public facade.
 
-// 先拉起一个基本空窗口
+pub use opale_core::{Size, WindowConfig};
+
 /// The application entry point.
 pub struct App {
-    _private: (),
+    window: WindowConfig,
 }
 
 impl App {
-    /// Create a new application.
+    /// Create a new application with a default window.
     pub fn new() -> Self {
-        Self { _private: () }
+        Self {
+            window: WindowConfig::default(),
+        }
     }
 
-    /// Open the default window and run until it is closed.
+    /// Replace the window configuration.
+    pub fn with_window(mut self, window: WindowConfig) -> Self {
+        self.window = window;
+        self
+    }
+
+    /// Open the configured window and run until it is closed.
     pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
-        opale_runner_winit::run()
+        opale_runner_winit::run(self.window)
     }
 }
 

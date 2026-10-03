@@ -33,6 +33,9 @@ rust-version = "1.90.0"
 log = "0.4.34"
 thiserror = "2.0.21"
 
+# geometry
+kurbo = "0.13"
+
 # render
 vello_cpu = "0.3"
 
@@ -41,6 +44,7 @@ winit = "0.30.13"
 
 # workspace crates
 opale = { path = "crates/opale" }
+opale-core = { path = "crates/opale-core" }
 opale-runner-winit = { path = "crates/opale-runner-winit" }
 
 [workspace.lints.rust]
