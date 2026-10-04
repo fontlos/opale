@@ -35,6 +35,7 @@ thiserror = "2.0.21"
 
 # geometry
 kurbo = "0.13"
+peniko = "0.6"
 
 # render
 vello_cpu = "0.3"

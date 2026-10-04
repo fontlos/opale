@@ -2,10 +2,8 @@
 
 use kurbo::Size;
 
+// 尺寸是逻辑像素; runner 按显示器缩放换算成物理像素.
 /// Configuration for a window.
-///
-/// Sizes are in logical pixels,
-/// the runner converts them to physical pixels using the monitor scale factor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowConfig {
     title: String,
@@ -25,9 +23,8 @@ impl WindowConfig {
         self
     }
 
+    // 只记录请求值; 小于 1 逻辑像素的尺寸由 runner clamp.
     /// Set the window size in logical pixels.
-    ///
-    /// Values below one logical pixel are clamped by the runner.
     pub fn with_size(mut self, width: f64, height: f64) -> Self {
         self.size = Size::new(width, height);
         self
@@ -55,7 +52,7 @@ impl WindowConfig {
     }
 }
 
-// 窗口默认可调整大小, 标题为 `Opale`
+// 窗口默认可调整大小, 标题为 `Opale`.
 impl Default for WindowConfig {
     fn default() -> Self {
         Self {
