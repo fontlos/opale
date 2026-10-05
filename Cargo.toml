@@ -38,6 +38,7 @@ kurbo = "0.13"
 peniko = "0.6"
 
 # render
+raw-window-handle = "0.6"
 vello_cpu = "0.3"
 
 # runner
@@ -46,7 +47,9 @@ winit = "0.30.13"
 # workspace crates
 opale = { path = "crates/opale" }
 opale-core = { path = "crates/opale-core" }
+opale-render = { path = "crates/opale-render" }
 opale-runner-winit = { path = "crates/opale-runner-winit" }
+opale-scene = { path = "crates/opale-scene" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
