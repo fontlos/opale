@@ -1,6 +1,6 @@
 //! Opale, a reactive GUI framework.
-//!
-//! This crate is the public facade.
+
+// 所有内容将从这里导出
 
 pub use opale_core::{Size, WindowConfig};
 
@@ -26,11 +26,5 @@ impl App {
     /// Open the configured window and run until it is closed.
     pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
         opale_runner_winit::run(self.window)
-    }
-}
-
-impl Default for App {
-    fn default() -> Self {
-        Self::new()
     }
 }
