@@ -1,13 +1,13 @@
 //! Renderer contract for Opale.
 //!
-//! A renderer consumes a [`Scene`] display list and presents it into a native
-//! window surface. Backends (CPU, GPU, ...) implement [`Renderer`]; the engine
-//! only depends on this trait, never on a concrete backend.
+//! A renderer consumes a [`Scene`] list and presents it into a native window surface.
+//! Backends (CPU, GPU, ...) implement [`Renderer`]
 
-// 该 crate 只定义契约, 不包含任何具体后端; 引擎只认 Renderer trait, 不认 vello/softbuffer/wgpu.
+// 这里只定义 `Renderer` trait 供 core 依赖, 本身不依赖任何具体后端
+
 // 一次 surface 的典型生命周期: create_surface -> resize/render -> present -> destroy_surface.
 // render 只把像素写进后端缓冲, 不提交到窗口; present 才把最后一帧显示出来, 所以 expose 时可以只重复 present.
-// 坐标约定: Scene 是逻辑像素, SurfaceSize 是物理像素; 后端用 Frame::scale_factor 做一次换算.
+// 坐标约定: Scene 是逻辑像素, SurfaceSize 是物理像素; 后端用 Frame::scale_factor 做一次映射.
 // 线程约定: Renderer 在 UI 线程使用; 后端内部可以有自己的 worker, 但 trait 方法不要求 Send.
 // 错误约定: 契约只暴露 RenderError, 后端自己的错误放进 RenderError::Backend, 避免把具体图形 API 泄漏到上层.
 
@@ -109,7 +109,9 @@ pub struct Frame<'a> {
     pub clear: Option<Color>,
     /// Scene revision this frame was built from.
     ///
-    /// Backends can use it as a cache key. It must equal `scene.revision()`;
+    /// Backends can use it as a cache key. It is only monotonic within one
+    /// `Scene` instance, so a backend that caches across frames must keep using
+    /// the same `Scene` for that surface. It must equal `scene.revision()`;
     /// [`Frame::new`] fills it automatically.
     pub revision: u64,
 }
@@ -182,7 +184,6 @@ impl Error for RenderError {
 ///
 /// The engine owns the [`Scene`] and calls [`Renderer::render`] followed by
 /// [`Renderer::present`]. Implementations own their per-surface resources.
-/// The trait is object-safe; the facade stores a `Box<dyn Renderer>`.
 pub trait Renderer {
     /// Create a surface for a native window.
     ///
@@ -240,6 +241,15 @@ mod tests {
 
         assert_eq!(frame.revision, scene.revision());
         assert_eq!(frame.scale_factor, 2.0);
+    }
+
+    #[test]
+    fn backend_error_keeps_source() {
+        // source 保留原始错误, 日志和 downcast 才有东西可查.
+        let error = RenderError::backend(std::io::Error::other("boom"));
+
+        assert!(std::error::Error::source(&error).is_some());
+        assert!(error.to_string().contains("boom"));
     }
 
     #[test]

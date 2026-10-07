@@ -1,4 +1,4 @@
-//! Window configuration owned by the engine.
+//! Window configuration.
 
 use kurbo::Size;
 
@@ -23,7 +23,7 @@ impl WindowConfig {
         self
     }
 
-    // 只记录请求值; 小于 1 逻辑像素的尺寸由 runner clamp.
+    // 只记录请求值, 小于 1 将会被 runner 限制为 1
     /// Set the window size in logical pixels.
     pub fn with_size(mut self, width: f64, height: f64) -> Self {
         self.size = Size::new(width, height);
