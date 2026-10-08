@@ -1,43 +1,49 @@
 //! A display list for Opale.
 
-// 该模块定义引擎与渲染后端之间的显示列表 (display list).
+// 这里定义了 core 与 render 后端之间的显示列表 (display list).
 // 引擎在 UI 线程构建 Scene; 后端只读取 ops 并按顺序重放, 不持有 Scene 的可变引用.
-// 坐标统一为逻辑像素, y 向下, 原点在左上角; 线宽/字号/圆角也是逻辑单位.
-// Scene 必须是 Send, 以后可以整体移到渲染线程; 当前仍在 UI 线程构建和消费.
-// Op 是 non_exhaustive, 以后加文本 glyph run, 图层等不会破坏已有后端.
+// 坐标统一为逻辑像素, y 向下, 原点在左上角, 线宽, 字号, 圆角也是逻辑单位.
+// Scene 必须是 Send, 以后可以整体移到渲染线程, 当前仍在 UI 线程构建和消费.
+// Op 是 non_exhaustive, 字段可变, 方便追加内容时不会破坏已有后端.
 
 pub use kurbo::{Affine, BezPath, Rect, Stroke};
 pub use peniko::{Brush, Color};
 
-// Scene 是只追加的 op 列表; 下面的 transform / clip 只是 builder 状态.
-// revision 用于后端缓存: 每次 op 列表变化 (包括 clear) 都会递增, 不表示帧号.
-// 后端消费 ops 时不需要 transform 栈; 每个 op 已经带了当时的 Affine 快照.
-// TODO: 派生 PartialEq 会把 revision 算进相等比较; 内容相同但 revision 不同会判不相等.
-// 需要按内容比较时, 改成手写 PartialEq 并忽略 revision.
-/// A display list of drawing operations.
-#[derive(Clone, Debug, PartialEq)]
+// revision 是内容版本号: 每次 op 列表变化 (包括 clear) 都会递增, 不表示帧号.
+// 后端消费 ops 时不需要 transform 栈, 每个 op 已经带了当时的 Affine 快照.
+// PartialEq 手写并忽略 revision: 内容相同但版本不同仍视为相等; revision 只服务于缓存.
+/// A display list of drawing operations for render.
+#[derive(Clone, Debug)]
 pub struct Scene {
+    // 只追加的 op 列表, transform, clip 只是 builder 状态
     ops: Vec<Op>,
-    // revision 只在 op 列表变化时递增; 后端可用它判断是否需要重新录制.
-    // 它使用 wrapping_add, 只用于相等比较, 不要求全序.
+    // revision 只在 op 列表变化时递增, 可做缓存键.
+    // 每次变更加一, 现实使用不会到达 u64 上限; 它只在同一个 Scene 实例内单调.
     revision: u64,
-    // 当前变换; 记录 op 时把快照写进 op, 后端不需要再维护变换栈.
-    // push_transform 保存旧值, pop_transform 恢复; 组合顺序见 push_transform.
+    // 当前变换, 快照已存入 op
     transform: Affine,
-    // 保存 push_transform 之前的变换, 用于 pop.
+    // 保存 push_transform 之前的变换
     transform_stack: Vec<Affine>,
-    // 当前打开的 clip 数; 用来检测未配对/多余的 pop.
+    // 当前打开的 clip 数
     clip_depth: usize,
 }
 
-// 每个 Op 都是自包含的: 几何, 画刷, 变换都在同一个结构里.
-// FillPath/StrokePath 拥有 BezPath, 避免 Scene 与调用方共享生命周期; 后端按引用重放.
-// PushClip/PopClip 必须配对; 未配对的 clip 由后端按到场景结束处理.
-// FillRect 是矩形专用 op, 后端可以直接走快速路径, 不必先转成 path.
+impl PartialEq for Scene {
+    fn eq(&self, other: &Self) -> bool {
+        // revision 不参与比较; 其它 builder 状态会影响后续 op, 所以一并比较.
+        self.ops == other.ops
+            && self.transform == other.transform
+            && self.transform_stack == other.transform_stack
+            && self.clip_depth == other.clip_depth
+    }
+}
+
+// 每个 Operation 都是自包含的, 拥有自己的 transform 快照等, 所以后端消费时不需要变换栈,
 /// A single drawing operation.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Op {
+    // 矩形专用, 无需先转成 path
     /// Fill an axis-aligned rectangle.
     FillRect {
         /// The rectangle in user space.
@@ -67,7 +73,8 @@ pub enum Op {
         /// The transform applied to `path` and `stroke`.
         transform: Affine,
     },
-    // 裁切窗口
+    // 裁切窗口, 必须配对, 未配对的后端按场景结束处理
+    // TODO: 需要更多种裁切
     /// Push a rectangular clip.
     PushClip {
         /// The clip rectangle in user space.
@@ -77,6 +84,7 @@ pub enum Op {
     },
     /// Pop the most recent clip.
     PopClip,
+    // TODO: 也许需要 PushLayer/PopLayer
 }
 
 impl Default for Scene {
@@ -97,19 +105,18 @@ impl Scene {
         Self::default()
     }
 
-    // 后端可以用 revision 做缓存键; 同一个 revision 下 ops 不应变化.
+    // 后端可以用 revision 做缓存键
     /// The revision of the recorded operations.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    // 返回只读切片; 后端按顺序重放, 不要假设 op 之间有隐式状态.
+    // 返回只读切片, 后端按顺序重放, 不要假设 op 之间有隐式状态.
     /// The recorded operations.
     pub fn ops(&self) -> &[Op] {
         &self.ops
     }
 
-    // 只读 op 数量; 不触发录制, 也不改变 revision.
     /// The number of recorded operations.
     pub fn len(&self) -> usize {
         self.ops.len()
@@ -120,20 +127,16 @@ impl Scene {
         self.ops.is_empty()
     }
 
-    // 返回 builder 当前变换, 用于测试
     /// The current transform.
     pub fn transform(&self) -> Affine {
         self.transform
     }
 
-    // 0 表示没有未配对的 clip, 用于调试
     /// The number of currently open clips.
     pub fn clip_depth(&self) -> usize {
         self.clip_depth
     }
 
-    // 填充矩形, brush 可以是 Color 或 Brush.
-    // 矩形使用当前变换快照; 之后 pop_transform 不会改变这条 op.
     /// Fill a rectangle.
     pub fn fill_rect(&mut self, rect: Rect, brush: impl Into<Brush>) {
         self.push(Op::FillRect {
@@ -143,7 +146,6 @@ impl Scene {
         });
     }
 
-    // 填充路径, path 的所有权转移给 Scene.
     /// Fill a path.
     pub fn fill_path(&mut self, path: BezPath, brush: impl Into<Brush>) {
         self.push(Op::FillPath {
@@ -153,8 +155,6 @@ impl Scene {
         });
     }
 
-    // 描边路径, stroke 的线宽是逻辑单位, 按当前变换处理.
-    // path 和 stroke 的所有权都转移给 Scene.
     /// Stroke a path.
     pub fn stroke_path(&mut self, path: BezPath, stroke: Stroke, brush: impl Into<Brush>) {
         self.push(Op::StrokePath {
@@ -165,8 +165,6 @@ impl Scene {
         });
     }
 
-    // 矩形裁剪, clip 矩形使用当前变换快照.
-    // clip 是栈式的: 后 push 的 clip 与之前的 clip 取交集, 必须由 pop_clip 关闭.
     /// Push a rectangular clip.
     pub fn push_clip(&mut self, rect: Rect) {
         // 未配对的 clip 由后端按到场景结束处理, 构建端应尽量配对.
@@ -177,8 +175,6 @@ impl Scene {
         self.clip_depth += 1;
     }
 
-    // 关闭最近一个 clip, 没有打开的 clip 时返回 false, 不产生 op.
-    // 不会因为多余 pop 破坏场景.
     /// Pop the most recent clip.
     ///
     /// Returns `false` if there is no clip to pop.
@@ -193,7 +189,7 @@ impl Scene {
     }
 
     // 压入一个变换, 只影响后续 op, 已记录的 op 不会被改写.
-    // 组合顺序是 当前变换 * 新变换, 即先应用新变换, 再应用外层变换.
+    // 组合顺序是 当 '前变换 * 新变换', 即先应用新变换, 再应用外层变换.
     // 这个操作不产生 op, 也不递增 revision.
     /// Push a transform for subsequent operations.
     pub fn push_transform(&mut self, transform: Affine) {
@@ -202,8 +198,6 @@ impl Scene {
         self.transform *= transform;
     }
 
-    // 恢复 push_transform 之前的变换; 栈空时返回 false.
-    // 只影响后续 op, 不会回滚已经记录的 op.
     /// Pop the most recent transform.
     ///
     /// Returns `false` if there is no transform to pop.
@@ -228,7 +222,7 @@ impl Scene {
 
     // 所有记录 op 的入口都走这里, 保证 revision 与 op 列表同步.
     fn push(&mut self, op: Op) {
-        // revision 只用于相等比较, 溢出时回绕即可.
+        // revision 只用于缓存/相等比较; 回绕在实际使用中不可达, 显式 wrapping 避免 debug panic.
         self.ops.push(op);
         self.revision = self.revision.wrapping_add(1);
     }
@@ -339,6 +333,20 @@ mod tests {
         assert_eq!(scene.transform(), Affine::IDENTITY);
         assert_eq!(scene.clip_depth(), 0);
         assert!(!scene.pop_transform());
+    }
+
+    // 内容相同但 revision 不同时, 相等比较应忽略 revision.
+    #[test]
+    fn equality_ignores_revision() {
+        let mut a = Scene::new();
+        a.fill_rect(rect(), Color::BLACK);
+
+        let mut b = Scene::new();
+        b.clear();
+        b.fill_rect(rect(), Color::BLACK);
+
+        assert_eq!(a, b);
+        assert_ne!(a.revision(), b.revision());
     }
 
     // 路径和描边样式原样记录.
