@@ -10,8 +10,15 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["multithreading"]
+multithreading = ["vello_cpu/multithreading"]
+
 [dependencies]
-vello_cpu = { workspace = true, default-features = false, features = ["std", "text", "u8_pipeline", "multithreading"] }
+opale-render = { workspace = true }
+opale-scene = { workspace = true }
+softbuffer = { workspace = true }
+vello_cpu = { workspace = true, default-features = false, features = ["std", "u8_pipeline"] }
 
 [lints]
 workspace = true

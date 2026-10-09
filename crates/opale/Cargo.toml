@@ -10,9 +10,20 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["render-vello-cpu"]
+render-vello-cpu = [
+    "dep:opale-render",
+    "dep:opale-render-vello-cpu",
+    "dep:opale-scene",
+]
+
 [dependencies]
 opale-core = { workspace = true }
+opale-render = { workspace = true, optional = true }
+opale-render-vello-cpu = { workspace = true, optional = true }
 opale-runner-winit = { workspace = true }
+opale-scene = { workspace = true, optional = true }
 
 [lints]
 workspace = true

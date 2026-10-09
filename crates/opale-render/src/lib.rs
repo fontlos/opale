@@ -13,6 +13,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::Arc;
 
 use opale_scene::{Color, Rect, Scene};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -60,8 +61,7 @@ impl SurfaceId {
     }
 }
 
-// 创建 surface 通常同时需要 window handle 和 display handle (softbuffer/wgpu 都是这样).
-// 用一个组合 trait 避免 create_surface 收两个可能来自不同窗口的引用.
+// 创建 surface 通常同时需要 window handle 和 display handle, 如 wgpu.
 /// A native window that can back a render surface.
 ///
 /// This is a convenience supertrait over [`HasWindowHandle`] and
@@ -71,36 +71,41 @@ pub trait NativeWindow: HasWindowHandle + HasDisplayHandle {}
 
 impl<T: HasWindowHandle + HasDisplayHandle + ?Sized> NativeWindow for T {}
 
-// capabilities 是后端自述, 不是保证; 上层用它决定是否走 damage/大尺寸等路径.
+// capabilities 是后端自述, 不是保证. 上层用它决定是否启用局部重绘优化和限制最大大小等
 /// Optional features supported by a renderer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Capabilities {
+    // 是否启用局部重绘优化
     /// Whether the backend honors [`Frame::damage`].
     ///
     /// When false, the backend may render the whole surface and ignore damage.
     pub damage: bool,
+    // 是否限制最大尺寸
     /// Largest surface the backend can create, if limited.
     ///
     /// `None` means the backend has no explicit limit.
     pub max_surface_size: Option<SurfaceSize>,
 }
 
-// Frame 只借用 Scene, 不拥有它; 生命周期与一次 render 调用绑定, 所以可以 Copy.
-// revision 是 Scene 的版本号, 不是帧序号; 后端只在场景没变时复用自己的录制结果.
+// Frame 只借用 Scene, 不拥有它, 生命周期与一次 render 调用绑定, 所以可以 Copy.
+// revision 是 Scene 的版本号, 不是帧序号, 后端只在场景没变时复用自己的录制结果.
 /// A single frame to render.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame<'a> {
     /// Display list to render.
     pub scene: &'a Scene,
+    // 局部重绘范围
     /// Damaged region in logical pixels; `None` means the whole surface.
     ///
     /// The rectangle is relative to the surface's top-left corner and may be
     /// clamped by the backend. Backends without damage support may ignore it.
     pub damage: Option<Rect>,
+    // 逻辑像素到物理像素的缩放因子
     /// Logical-to-physical scale factor.
     ///
     /// Must be finite and greater than zero.
     pub scale_factor: f64,
+    // 清屏颜色
     /// Optional clear color in sRGB.
     ///
     /// If `Some`, the backend clears the drawable area before drawing. With
@@ -188,10 +193,12 @@ pub trait Renderer {
     /// Create a surface for a native window.
     ///
     /// `size` is in physical pixels. Window and renderer must be used on the
-    /// same thread; the backend may retain the raw handles internally.
+    /// same thread. The renderer takes a strong reference because presenting
+    /// needs the window after `create_surface` returns; it must drop the surface
+    /// before the window is destroyed.
     fn create_surface(
         &mut self,
-        window: &dyn NativeWindow,
+        window: Arc<dyn NativeWindow>,
         size: SurfaceSize,
     ) -> Result<SurfaceId, RenderError>;
 
@@ -260,7 +267,7 @@ mod tests {
         impl Renderer for MockRenderer {
             fn create_surface(
                 &mut self,
-                _window: &dyn NativeWindow,
+                _window: Arc<dyn NativeWindow>,
                 _size: SurfaceSize,
             ) -> Result<SurfaceId, RenderError> {
                 Ok(SurfaceId::new(1))

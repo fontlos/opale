@@ -1,12 +1,20 @@
 //! Opale, a reactive GUI framework.
 
-// 所有内容将从这里导出
+// 门面是唯一知道具体后端并做 feature 组合的地方.
+// 0.4 只提供"开窗 + CPU 清屏"; 0.5/0.6 再把 core 的事件循环和组件树接进来.
+
+#[cfg(feature = "render-vello-cpu")]
+mod clear;
 
 pub use opale_core::{Size, WindowConfig};
+#[cfg(feature = "render-vello-cpu")]
+pub use opale_scene::Color;
 
 /// The application entry point.
 pub struct App {
     window: WindowConfig,
+    #[cfg(feature = "render-vello-cpu")]
+    clear: Color,
 }
 
 impl App {
@@ -14,6 +22,8 @@ impl App {
     pub fn new() -> Self {
         Self {
             window: WindowConfig::default(),
+            #[cfg(feature = "render-vello-cpu")]
+            clear: Color::from_rgb8(30, 30, 46),
         }
     }
 
@@ -23,8 +33,28 @@ impl App {
         self
     }
 
+    /// Set the color used to clear the window before drawing.
+    #[cfg(feature = "render-vello-cpu")]
+    pub fn with_clear(mut self, color: Color) -> Self {
+        self.clear = color;
+        self
+    }
+
     /// Open the configured window and run until it is closed.
     pub fn run(self) -> Result<(), Box<dyn std::error::Error>> {
-        opale_runner_winit::run(self.window)
+        #[cfg(feature = "render-vello-cpu")]
+        {
+            opale_runner_winit::run_with(self.window, clear::ClearHandler::new(self.clear))
+        }
+        #[cfg(not(feature = "render-vello-cpu"))]
+        {
+            opale_runner_winit::run(self.window)
+        }
+    }
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self::new()
     }
 }
