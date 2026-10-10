@@ -1,12 +1,14 @@
 //! Opale, a reactive GUI framework.
 
 // 门面是唯一知道具体后端并做 feature 组合的地方.
-// 0.4 只提供"开窗 + CPU 清屏"; 0.5/0.6 再把 core 的事件循环和组件树接进来.
+// 0.4 只提供"开窗 + CPU 清屏"; 0.5 把 core 的事件词汇接到 runner; 0.6 再接组件树.
 
 #[cfg(feature = "render-vello-cpu")]
 mod clear;
 
-pub use opale_core::{Size, WindowConfig};
+pub use opale_core::{
+    Event, EventResponse, Notifier, PhysicalSize, Size, Viewport, WindowConfig, WindowId,
+};
 #[cfg(feature = "render-vello-cpu")]
 pub use opale_scene::Color;
 
