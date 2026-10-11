@@ -1,4 +1,5 @@
 // 0.4 的最小端到端消费者: 每帧提交一个空 Scene, 只让 CPU 后端清屏并 present.
+// TODO(T3, 0.6): 替换为 Clear widget + App::run(root).
 // 这是临时薄的集成层; 0.6 引入 core 的树/布局后会被真正的 App 循环替换.
 
 use std::error::Error;

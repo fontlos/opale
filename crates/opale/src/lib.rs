@@ -1,6 +1,7 @@
 //! Opale, a reactive GUI framework.
 
 // 门面是唯一知道具体后端并做 feature 组合的地方.
+// TODO(T4, 0.6): App 目前硬编码 winit runner 与 CPU feature; 多 runner 时抽 trait.
 // 0.4 只提供"开窗 + CPU 清屏"; 0.5 把 core 的事件词汇接到 runner; 0.6 再接组件树.
 
 #[cfg(feature = "render-vello-cpu")]

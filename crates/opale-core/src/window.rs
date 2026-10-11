@@ -1,5 +1,7 @@
 //! Window configuration.
 
+// TODO(T9, 多窗口): 当前单窗口; 多窗口/根组件时收口成 LaunchConfig + with_window.
+
 use kurbo::Size;
 
 // 尺寸是逻辑像素; runner 按显示器缩放换算成物理像素.

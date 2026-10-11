@@ -5,27 +5,23 @@
 // 坐标: 收到的是逻辑坐标的 Scene, 用 Frame::scale_factor 乘到物理像素, RenderContext 与 Pixmap 都是物理尺寸.
 // 线程: Renderer 在 UI 线程使用; vello_cpu 内部可以开 worker, 但 trait 本身不要求 Send.
 
-use std::collections::HashMap;
-use std::num::NonZeroU32;
-use std::sync::Arc;
+mod pixel;
+mod surface;
 
-use opale_render::{
-    Capabilities, Frame, NativeWindow, RenderError, Renderer, SurfaceId, SurfaceSize,
-};
+use std::collections::HashMap;
+
+use opale_render::{Capabilities, Frame, RenderError, Renderer, SurfaceId, SurfaceSize};
 use opale_scene::{Affine, Brush, Color, Op};
-use vello_cpu::color::PremulRgba8;
 use vello_cpu::{
-    Pixmap, RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources, TargetInit,
+    RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources, TargetInit,
 };
+
+use crate::pixel::{clear_pixmap, pack_pixel, softbuffer_error};
+use crate::surface::{CpuSurface, WindowHandle};
 
 // vello_cpu 的 Pixmap 尺寸是 u16, 但内部按 tile 向上取整, 直接给 u16::MAX 会溢出.
 // 16384 是常见桌面窗口足够大的安全上限, 也远低于 32 位地址空间的分配风险.
 const MAX_SURFACE_DIMENSION: u32 = 16_384;
-
-// softbuffer 需要持有窗口句柄, 所以渲染器用 Arc 延长窗口生命周期;
-// D 和 W 都是同一个窗口类型, 只是 softbuffer 的泛型参数分开.
-type WindowHandle = Arc<dyn NativeWindow>;
-type SoftbufferSurface = softbuffer::Surface<WindowHandle, WindowHandle>;
 
 /// A CPU rasterizer implementing the [`Renderer`] contract.
 ///
@@ -71,7 +67,7 @@ impl CpuRenderer {
 
     // 只给单元测试读回像素, 不暴露到公开 API.
     #[cfg(test)]
-    fn surface_pixmap(&self, id: SurfaceId) -> Option<&Pixmap> {
+    fn surface_pixmap(&self, id: SurfaceId) -> Option<&vello_cpu::Pixmap> {
         self.surfaces.get(&id).map(|surface| &surface.pixmap)
     }
 }
@@ -214,6 +210,7 @@ impl Renderer for CpuRenderer {
         self.surfaces.remove(&id);
     }
 
+    // TODO(T11, damage): 当前全量重绘; 实现脏区后返回 true.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             // 0.4 还不做 damage, 总是全量光栅化.
@@ -226,129 +223,12 @@ impl Renderer for CpuRenderer {
     }
 }
 
-// 单个 surface 的资源: 像素缓冲 + 录制/光栅化的上下文 + 可选的窗口提交面.
-struct CpuSurface {
-    // 已经 clamp 到 u16 的物理尺寸.
-    size: SurfaceSize,
-    pixmap: Pixmap,
-    // 0 尺寸时没有上下文.
-    context: Option<RenderContext>,
-    // 窗口 surface 才有; headless 单测为 None.
-    window: Option<WindowHandle>,
-    softbuffer: Option<SoftbufferSurface>,
-}
-
-impl CpuSurface {
-    // 无窗口 surface: 只做内存光栅化, present 会返回 Unsupported.
-    fn new(size: SurfaceSize, settings: RenderSettings) -> Self {
-        let size = clamped_size(size);
-        let pixmap = Pixmap::new(size.width as u16, size.height as u16);
-        let context = if size.is_empty() {
-            None
-        } else {
-            Some(RenderContext::new_with(
-                size.width as u16,
-                size.height as u16,
-                settings,
-            ))
-        };
-
-        Self {
-            size,
-            pixmap,
-            context,
-            window: None,
-            softbuffer: None,
-        }
-    }
-
-    // 有窗口 surface: 同时准备 softbuffer; 0 尺寸先不建, resize 时再补.
-    fn with_window(
-        window: WindowHandle,
-        size: SurfaceSize,
-        settings: RenderSettings,
-    ) -> Result<Self, RenderError> {
-        let mut surface = Self::new(size, settings);
-        surface.window = Some(window);
-        surface.sync_softbuffer()?;
-        Ok(surface)
-    }
-
-    // 尺寸变化时重建像素缓冲, 并同步 softbuffer.
-    fn resize(&mut self, size: SurfaceSize, settings: RenderSettings) -> Result<(), RenderError> {
-        let size = clamped_size(size);
-        if self.size == size {
-            return Ok(());
-        }
-
-        self.size = size;
-        self.pixmap = Pixmap::new(size.width as u16, size.height as u16);
-        self.context = if size.is_empty() {
-            None
-        } else {
-            Some(RenderContext::new_with(
-                size.width as u16,
-                size.height as u16,
-                settings,
-            ))
-        };
-
-        self.sync_softbuffer()
-    }
-
-    // 把 softbuffer 调整到当前尺寸; 首次调用时创建上下文和窗口 surface.
-    fn sync_softbuffer(&mut self) -> Result<(), RenderError> {
-        if self.size.is_empty() {
-            self.softbuffer = None;
-            return Ok(());
-        }
-
-        let width =
-            NonZeroU32::new(self.size.width).ok_or(RenderError::InvalidSurfaceSize(self.size))?;
-        let height =
-            NonZeroU32::new(self.size.height).ok_or(RenderError::InvalidSurfaceSize(self.size))?;
-
-        if let Some(softbuffer) = self.softbuffer.as_mut() {
-            return softbuffer.resize(width, height).map_err(softbuffer_error);
-        }
-
-        // headless surface: 没有窗口可提交, 保持 None.
-        let Some(window) = self.window.clone() else {
-            return Ok(());
-        };
-
-        let context = softbuffer::Context::new(window.clone()).map_err(softbuffer_error)?;
-        let mut softbuffer =
-            softbuffer::Surface::new(&context, window).map_err(softbuffer_error)?;
-        softbuffer.resize(width, height).map_err(softbuffer_error)?;
-        self.softbuffer = Some(softbuffer);
-        Ok(())
-    }
-}
-
 // 把任意 u32 尺寸夹到 vello_cpu 能表示的范围.
 fn clamped_size(size: SurfaceSize) -> SurfaceSize {
     SurfaceSize::new(
         size.width.min(MAX_SURFACE_DIMENSION),
         size.height.min(MAX_SURFACE_DIMENSION),
     )
-}
-
-// 清屏颜色是 sRGB, Pixmap 存的是预乘 RGBA8.
-fn clear_pixmap(pixmap: &mut Pixmap, color: Color) {
-    let pixel = color.premultiply().to_rgba8();
-    pixmap.data_mut().fill(pixel);
-}
-
-// softbuffer 的错误带原始窗口指针, 不满足 RenderError 的 Send + Sync 要求;
-// 转成字符串保留信息, 同时让错误能跨线程传递.
-fn softbuffer_error(error: softbuffer::SoftBufferError) -> RenderError {
-    RenderError::backend(std::io::Error::other(format!("softbuffer: {error}")))
-}
-
-// softbuffer 要 0RGB, 最高 8 位必须为 0; alpha 直接丢弃.
-fn pack_pixel(pixel: PremulRgba8) -> u32 {
-    (u32::from(pixel.r) << 16) | (u32::from(pixel.g) << 8) | u32::from(pixel.b)
 }
 
 // 0.4 只支持纯色; 渐变/图片需要注册到 Resources, 留到后续阶段.

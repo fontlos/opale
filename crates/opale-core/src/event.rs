@@ -4,6 +4,8 @@
 //! creating these events. The enums are non-exhaustive so new input sources can be
 //! added without breaking existing handlers.
 
+// TODO(T6, 后续): 目前只覆盖常用输入; IME/触摸/拖放/raw device 按消费者需要再扩展.
+
 use kurbo::Point;
 
 use crate::PhysicalSize;
@@ -171,6 +173,7 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
+// TODO(T10, 0.6): 目前只有 handled/redraw; 事件路由、焦点、指针捕获需要更多响应字段.
 /// How an event was handled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EventResponse {

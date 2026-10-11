@@ -33,6 +33,7 @@ impl WindowContext {
         self.viewport
     }
 
+    // TODO(T7, 0.6): 现在为了跨 crate 更新而公开; 之后收窄为 runner-only API.
     /// Update the viewport.
     ///
     /// This is intended for runner implementations; engine code should treat

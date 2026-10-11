@@ -1,5 +1,7 @@
 //! Layout constraints.
 
+// TODO(T8, 0.6): 目前只是词汇, 布局/taffy 接入时才真正使用.
+
 use kurbo::Size;
 
 /// Minimum and maximum sizes used during layout.

@@ -1,5 +1,7 @@
 //! Platform-independent wake-up notifications.
 
+// TODO(T5, 任务): 当前只有 request_redraw; 后台任务/异步需要 wake (channel + proxy).
+
 use std::fmt;
 use std::sync::Arc;
 
