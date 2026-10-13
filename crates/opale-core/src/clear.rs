@@ -1,9 +1,6 @@
-//! A solid-color root widget.
+//! A solid-color widget.
 
-use crate::{
-    Color, Constraints, Size, Widget,
-    context::{LayoutCx, PaintCx},
-};
+use crate::{Color, Widget, context::PaintCx};
 
 /// A widget that fills its bounds with one color.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,10 +21,6 @@ impl Clear {
 }
 
 impl Widget for Clear {
-    fn layout(&mut self, _cx: &mut LayoutCx<'_>, constraints: Constraints) -> Size {
-        constraints.max()
-    }
-
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         let bounds = cx.bounds();
         cx.scene().fill_rect(bounds, self.color);

@@ -10,6 +10,7 @@ mod clear;
 mod constraints;
 mod context;
 mod event;
+mod layout;
 mod notifier;
 mod tree;
 mod viewport;
@@ -25,6 +26,7 @@ pub use event::{
     ElementState, Event, EventResponse, Key, Modifiers, NamedKey, PointerButton, WheelDelta,
 };
 pub use kurbo::{Point, Rect, Size};
+pub use layout::{Dimension, FlexDirection, LayoutStyle};
 pub use notifier::{Notifier, NotifierBackend};
 pub use opale_scene::{Color, Scene};
 pub use tree::{Tree, WidgetId};

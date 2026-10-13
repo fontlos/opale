@@ -13,6 +13,8 @@ pub struct LayoutCx<'a> {
 }
 
 impl<'a> LayoutCx<'a> {
+    // 0.7 由 taffy 驱动布局; measure 回调在文本接入时才会用到, 先保留构造器.
+    #[allow(dead_code)]
     pub(crate) fn new(viewport: &'a Viewport) -> Self {
         Self { viewport }
     }
