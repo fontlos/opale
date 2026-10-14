@@ -8,13 +8,14 @@ mod app;
 pub use app::App;
 pub use opale_core::{
     Clear, Color, Dimension, Event, EventResponse, FlexDirection, LayoutStyle, Notifier,
-    PhysicalSize, Point, Rect, Size, Tree, Viewport, Widget, WidgetId, WindowConfig, WindowId,
+    PhysicalSize, Point, Rect, Rectangle, Size, Tree, Viewport, Widget, WidgetId, WindowConfig,
+    WindowId,
 };
 
 /// Common imports for applications.
 pub mod prelude {
     pub use crate::{
-        App, Clear, Color, Dimension, Event, EventResponse, FlexDirection, LayoutStyle, Size,
-        Viewport, Widget, WindowConfig,
+        App, Clear, Color, Dimension, Event, EventResponse, FlexDirection, LayoutStyle, Rectangle,
+        Size, Tree, Viewport, Widget, WindowConfig,
     };
 }

@@ -54,6 +54,16 @@ impl App {
         let window = self.window.clone();
         opale_runner_winit::run_with(window, self)
     }
+
+    /// Run the event loop with a prebuilt tree.
+    ///
+    /// Use this when the UI has more than one node; [`Tree::add_child`] builds
+    /// the hierarchy before the window is created.
+    pub fn run_tree(mut self, tree: Tree) -> Result<(), Box<dyn Error>> {
+        self.tree = Some(tree);
+        let window = self.window.clone();
+        opale_runner_winit::run_with(window, self)
+    }
 }
 
 impl Default for App {
