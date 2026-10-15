@@ -1,1 +1,1 @@
-//! opale-signal
+//! Reactive signal runtime.

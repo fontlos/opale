@@ -1,1 +1,1 @@
-//! opale-text
+//! Text measurement and layout.

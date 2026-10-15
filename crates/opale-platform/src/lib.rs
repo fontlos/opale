@@ -1,1 +1,1 @@
-//! opale-platform
+//! Platform service contracts.

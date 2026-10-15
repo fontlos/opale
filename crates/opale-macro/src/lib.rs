@@ -1,1 +1,1 @@
-//! opale-macro
+//! Proc-macros for Opale.

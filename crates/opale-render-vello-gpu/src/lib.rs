@@ -1,1 +1,1 @@
-//! opale-render-vello-gpu
+//! GPU renderer placeholder.

@@ -1,1 +1,1 @@
-//! opale-platform-native
+//! Native platform service implementations.
