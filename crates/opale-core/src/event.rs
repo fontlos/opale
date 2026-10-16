@@ -173,7 +173,7 @@ pub struct Modifiers {
     pub meta: bool,
 }
 
-// TODO(T10, 0.6): 目前只有 handled/redraw; 事件路由、焦点、指针捕获需要更多响应字段.
+// TODO(T10): 目前只有 handled/redraw; 事件路由、焦点、指针捕获需要更多响应字段.
 /// How an event was handled.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EventResponse {

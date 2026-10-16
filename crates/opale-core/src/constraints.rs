@@ -1,6 +1,7 @@
 //! Layout constraints.
 
-// TODO(T8, 0.6): 目前只是词汇, 布局/taffy 接入时才真正使用.
+// TODO(T8, 文本阶段): 目前只是词汇, `Widget::measure` 还没有消费它;
+// 文本测量接入时才真正使用, 同时需要缓存.
 
 use kurbo::Size;
 

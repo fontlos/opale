@@ -25,7 +25,8 @@ pub use winit::window::Window;
 mod event;
 use event::{map_event, map_modifiers};
 
-// TODO(T1, 0.6): RunnerHandler 是 winit 专用回调, 不是可移植 runner 抽象; 0.6 由 App 接管.
+// TODO(T1): RunnerHandler 仍是 winit 专用回调, 不是可移植 runner 抽象.
+// 第二个 runner 出现时再抽 `Runner` + `AppHandler`; 现在 App 已接管树/渲染器.
 /// A handler receiving normalized events and lifecycle callbacks.
 ///
 /// The native window is passed to [`resumed`](RunnerHandler::resumed) so the

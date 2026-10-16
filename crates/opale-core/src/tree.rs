@@ -102,10 +102,15 @@ impl Tree {
         widget: impl Widget + 'static,
         style: LayoutStyle,
     ) -> Option<WidgetId> {
+        // 先确认 parent 存在, 避免无效调用消耗一个 id.
+        find_node(&self.root, parent)?;
+
         let id = self.next_id();
         let node = Node::new(Box::new(widget), id, style);
-        let parent = find_node_mut(&mut self.root, parent)?;
-        parent.children.push(node);
+        find_node_mut(&mut self.root, parent)
+            .expect("parent was checked above")
+            .children
+            .push(node);
         Some(id)
     }
 

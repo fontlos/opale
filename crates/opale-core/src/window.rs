@@ -1,6 +1,6 @@
 //! Window configuration.
 
-// TODO(T9, 多窗口): 当前单窗口; 多窗口/根组件时收口成 LaunchConfig + with_window.
+// TODO(T9): 当前只支持单窗口; 多窗口/根组件时收口成 `LaunchConfig` + `WindowConfig`.
 
 use kurbo::Size;
 

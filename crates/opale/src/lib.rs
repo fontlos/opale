@@ -1,7 +1,7 @@
 //! Opale, a reactive GUI framework.
 
 // 门面是唯一知道具体后端并做 feature 组合的地方.
-// 0.6 起 App 持有树、窗口和渲染器; 0.9 再接 Signal.
+// 当前 App 持有窗口配置、树和 CPU 渲染器; 反应式绑定在 Signal 阶段接入.
 
 mod app;
 

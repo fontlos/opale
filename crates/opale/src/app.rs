@@ -14,13 +14,14 @@ use opale_render::{Frame, NativeWindow, Renderer, SurfaceId, SurfaceSize};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
+// TODO(T4): App 目前硬编码 winit runner 与 CPU renderer.
+// 出现第二个 runner/后端时再抽 trait, 由 feature 选择.
 /// The application entry point.
 ///
-/// `App` owns the window configuration, the root widget and, for the CPU
+/// `App` owns the window configuration, the widget tree and, for the CPU
 /// backend, the renderer. Call [`run`](App::run) to start the event loop.
 pub struct App {
     window: WindowConfig,
-    root: Option<Box<dyn Widget>>,
     tree: Option<Tree>,
     #[cfg(feature = "render-vello-cpu")]
     renderer: CpuRenderer,
@@ -33,7 +34,6 @@ impl App {
     pub fn new() -> Self {
         Self {
             window: WindowConfig::default(),
-            root: None,
             tree: None,
             #[cfg(feature = "render-vello-cpu")]
             renderer: CpuRenderer::new(),
@@ -50,7 +50,7 @@ impl App {
 
     /// Run the event loop with `root` as the root widget.
     pub fn run<W: Widget + 'static>(mut self, root: W) -> Result<(), Box<dyn Error>> {
-        self.root = Some(Box::new(root));
+        self.tree = Some(Tree::new(root));
         let window = self.window.clone();
         opale_runner_winit::run_with(window, self)
     }
@@ -78,13 +78,8 @@ impl RunnerHandler for App {
         window: &Arc<Window>,
         _context: &WindowContext,
     ) -> Result<(), Box<dyn Error>> {
-        // 根节点只创建一次; runner 在 Android 上可能重复 resumed.
-        if self.tree.is_none()
-            && let Some(root) = self.root.take()
-        {
-            self.tree = Some(Tree::from_boxed(root));
-        }
-
+        // 根节点在 run 时已创建; runner 在 Android 上可能重复 resumed,
+        // 因此这里只重建 surface, 不重建树.
         #[cfg(feature = "render-vello-cpu")]
         {
             if let Some(previous) = self.surface.take() {
