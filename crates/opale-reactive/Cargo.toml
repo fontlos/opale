@@ -1,5 +1,5 @@
 [package]
-name = "opale-signal"
+name = "opale-reactive"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true

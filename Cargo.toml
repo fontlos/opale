@@ -2,18 +2,14 @@
 members = [
     "crates/opale",
     "crates/opale-core",
-    "crates/opale-macro",
+    "crates/opale-host-winit",
     "crates/opale-platform",
-    "crates/opale-platform-native",
+    "crates/opale-reactive",
     "crates/opale-render",
     "crates/opale-render-vello-cpu",
-    "crates/opale-render-vello-gpu",
-    "crates/opale-runner-winit",
     "crates/opale-scene",
-    "crates/opale-signal",
-    "crates/opale-text",
 
-    "examples/empty"
+    "examples/empty",
 ]
 resolver = "3"
 
@@ -47,9 +43,11 @@ winit = "0.30.13"
 # workspace crates
 opale = { path = "crates/opale" }
 opale-core = { path = "crates/opale-core" }
+opale-host-winit = { path = "crates/opale-host-winit" }
+opale-platform = { path = "crates/opale-platform" }
+opale-reactive = { path = "crates/opale-reactive" }
 opale-render = { path = "crates/opale-render" }
 opale-render-vello-cpu = { path = "crates/opale-render-vello-cpu" }
-opale-runner-winit = { path = "crates/opale-runner-winit" }
 opale-scene = { path = "crates/opale-scene" }
 
 [workspace.lints.rust]

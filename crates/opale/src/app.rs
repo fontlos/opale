@@ -4,7 +4,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use opale_core::{Event, EventResponse, Tree, Widget, WindowConfig, WindowContext};
-use opale_runner_winit::{RunnerHandler, Window};
+use opale_host_winit::{RunnerHandler, Window};
 
 #[cfg(feature = "render-vello-cpu")]
 use opale_core::Scene;
@@ -52,7 +52,7 @@ impl App {
     pub fn run<W: Widget + 'static>(mut self, root: W) -> Result<(), Box<dyn Error>> {
         self.tree = Some(Tree::new(root));
         let window = self.window.clone();
-        opale_runner_winit::run_with(window, self)
+        opale_host_winit::run_with(window, self)
     }
 
     /// Run the event loop with a prebuilt tree.
@@ -62,7 +62,7 @@ impl App {
     pub fn run_tree(mut self, tree: Tree) -> Result<(), Box<dyn Error>> {
         self.tree = Some(tree);
         let window = self.window.clone();
-        opale_runner_winit::run_with(window, self)
+        opale_host_winit::run_with(window, self)
     }
 }
 

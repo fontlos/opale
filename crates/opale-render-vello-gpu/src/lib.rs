@@ -1,1 +1,0 @@
-//! GPU renderer placeholder.

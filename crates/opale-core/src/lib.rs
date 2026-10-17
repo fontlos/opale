@@ -3,8 +3,8 @@
 //! This crate owns the retained widget tree, event routing, layout driving,
 //! invalidation and frame scheduling.
 
-// 作为核心, 只依赖于契约 crate (`opale-signal`, `opale-scene`, `opale-text`, `opale-platform`)
-// 不依赖 runner, renderer 或平台实现.
+// 作为纯无头引擎, 只向下依赖叶子契约 crate (`opale-platform`, `opale-scene`),
+// 不依赖 host, renderer, reactive 实现或具体平台库.
 
 mod clear;
 mod constraints;

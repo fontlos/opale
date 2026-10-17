@@ -1,5 +1,5 @@
 [package]
-name = "opale-text"
+name = "opale-host-winit"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -11,6 +11,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+opale-core = { workspace = true }
+winit = { workspace = true }
 
 [lints]
 workspace = true
