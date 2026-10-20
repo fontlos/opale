@@ -1,28 +1,39 @@
-//! The application driver: window, tree and renderer composition.
+//! The application driver: host, tree, and renderer composition.
 
 use std::error::Error;
 use std::sync::Arc;
 
-use opale_core::{Event, EventResponse, Tree, Widget, WindowConfig, WindowContext};
-use opale_host_winit::{RunnerHandler, Window};
+use opale_core::{
+    ElementState as CoreElementState, Event as CoreEvent, Key as CoreKey,
+    Modifiers as CoreModifiers, NamedKey as CoreNamedKey, Notifier, NotifierBackend,
+    PhysicalSize as CorePhysicalSize, PointerButton as CorePointerButton, Tree,
+    Viewport as CoreViewport, WheelDelta as CoreWheelDelta, Widget, WindowConfig,
+};
+use opale_host_winit::HostHandler;
+use opale_platform::{
+    ElementState, HostCommand, LogicalKey, Modifiers, NamedKey, NativeWindow, PlatformEvent,
+    PointerButton, ScrollDelta, Viewport, WakeHandle, WindowDescriptor, WindowId,
+};
 
 #[cfg(feature = "render-vello-cpu")]
 use opale_core::Scene;
 
 #[cfg(feature = "render-vello-cpu")]
-use opale_render::{Frame, NativeWindow, Renderer, SurfaceId, SurfaceSize};
+use opale_render::{Frame, Renderer, SurfaceId, SurfaceSize};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
-// TODO(T4): App 目前硬编码 winit runner 与 CPU renderer.
-// 出现第二个 runner/后端时再抽 trait, 由 feature 选择.
+// TODO(Batch 6/7): opale-core 重构为直接消费 opale-platform 并支持多窗口后,
+// 移除此处的临时事件桥接与单窗口状态字段.
 /// The application entry point.
 ///
-/// `App` owns the window configuration, the widget tree and, for the CPU
-/// backend, the renderer. Call [`run`](App::run) to start the event loop.
+/// `App` is the composition root wiring the platform host, the widget tree,
+/// and the rendering backend. Call [`run`](App::run) to start the event loop.
 pub struct App {
     window: WindowConfig,
     tree: Option<Tree>,
+    viewport: Option<Viewport>,
+    wake: Option<WakeHandle>,
     #[cfg(feature = "render-vello-cpu")]
     renderer: CpuRenderer,
     #[cfg(feature = "render-vello-cpu")]
@@ -35,6 +46,8 @@ impl App {
         Self {
             window: WindowConfig::default(),
             tree: None,
+            viewport: None,
+            wake: None,
             #[cfg(feature = "render-vello-cpu")]
             renderer: CpuRenderer::new(),
             #[cfg(feature = "render-vello-cpu")]
@@ -51,8 +64,8 @@ impl App {
     /// Run the event loop with `root` as the root widget.
     pub fn run<W: Widget + 'static>(mut self, root: W) -> Result<(), Box<dyn Error>> {
         self.tree = Some(Tree::new(root));
-        let window = self.window.clone();
-        opale_host_winit::run_with(window, self)
+        let descriptor = to_window_descriptor(&self.window);
+        opale_host_winit::run_with(descriptor, self)
     }
 
     /// Run the event loop with a prebuilt tree.
@@ -61,8 +74,8 @@ impl App {
     /// the hierarchy before the window is created.
     pub fn run_tree(mut self, tree: Tree) -> Result<(), Box<dyn Error>> {
         self.tree = Some(tree);
-        let window = self.window.clone();
-        opale_host_winit::run_with(window, self)
+        let descriptor = to_window_descriptor(&self.window);
+        opale_host_winit::run_with(descriptor, self)
     }
 }
 
@@ -72,24 +85,28 @@ impl Default for App {
     }
 }
 
-impl RunnerHandler for App {
-    fn resumed(
+impl HostHandler for App {
+    fn on_ready(&mut self, wake: WakeHandle) {
+        self.wake = Some(wake);
+    }
+
+    fn on_window_surface_created(
         &mut self,
-        window: &Arc<Window>,
-        _context: &WindowContext,
+        _window_id: WindowId,
+        window: Arc<dyn NativeWindow>,
+        viewport: Viewport,
     ) -> Result<(), Box<dyn Error>> {
-        // 根节点在 run 时已创建; runner 在 Android 上可能重复 resumed,
-        // 因此这里只重建 surface, 不重建树.
+        self.viewport = Some(viewport);
+
         #[cfg(feature = "render-vello-cpu")]
         {
             if let Some(previous) = self.surface.take() {
                 self.renderer.destroy_surface(previous);
             }
-            let size = window.inner_size();
-            let native: Arc<dyn NativeWindow> = window.clone();
+            let size = viewport.physical_size();
             self.surface = Some(
                 self.renderer
-                    .create_surface(native, SurfaceSize::new(size.width, size.height))?,
+                    .create_surface(window, SurfaceSize::new(size.width(), size.height()))?,
             );
         }
         #[cfg(not(feature = "render-vello-cpu"))]
@@ -98,39 +115,76 @@ impl RunnerHandler for App {
         Ok(())
     }
 
-    fn event(
-        &mut self,
-        context: &WindowContext,
-        event: Event,
-    ) -> Result<EventResponse, Box<dyn Error>> {
-        let mut response = if let Some(tree) = self.tree.as_mut() {
-            tree.event(context.viewport(), context.notifier(), &event)
-        } else {
-            EventResponse::ignored()
-        };
+    fn on_window_surface_destroyed(&mut self, _window_id: WindowId) {
+        self.viewport = None;
+        #[cfg(feature = "render-vello-cpu")]
+        if let Some(surface) = self.surface.take() {
+            self.renderer.destroy_surface(surface);
+        }
+    }
 
-        match event {
-            Event::Resized(size) => {
-                #[cfg(feature = "render-vello-cpu")]
-                if let Some(surface) = self.surface {
-                    self.renderer
-                        .resize(surface, SurfaceSize::new(size.width(), size.height()))?;
-                }
-                #[cfg(not(feature = "render-vello-cpu"))]
-                let _ = size;
-                // resize 后必须重绘; 事件本身不需要组件再处理.
-                response = EventResponse::redraw();
-            }
-            Event::ScaleFactorChanged { .. } => {
-                response = EventResponse::redraw();
+    fn on_event(
+        &mut self,
+        event: PlatformEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> Result<(), Box<dyn Error>> {
+        match &event {
+            PlatformEvent::WindowCreated { viewport, .. }
+            | PlatformEvent::WindowResized { viewport, .. }
+            | PlatformEvent::WindowScaleChanged { viewport, .. } => {
+                self.viewport = Some(*viewport);
             }
             _ => {}
         }
 
-        Ok(response)
+        if let (Some(tree), Some(viewport), Some(core_event)) = (
+            self.tree.as_mut(),
+            self.viewport,
+            bridge_platform_event(&event),
+        ) {
+            let notifier = self.wake.clone().map_or_else(
+                || Notifier::new(NoopNotifier),
+                |wake| Notifier::new(WakeNotifier(wake)),
+            );
+            let response = tree.event(to_core_viewport(viewport), &notifier, &core_event);
+            if response.is_redraw_requested()
+                && let Some(window) = event.window_id()
+            {
+                commands.push(HostCommand::RequestRedraw(window));
+            }
+        }
+
+        match event {
+            PlatformEvent::WindowResized { window, viewport } => {
+                #[cfg(feature = "render-vello-cpu")]
+                if let Some(surface) = self.surface {
+                    let size = viewport.physical_size();
+                    self.renderer
+                        .resize(surface, SurfaceSize::new(size.width(), size.height()))?;
+                }
+                #[cfg(not(feature = "render-vello-cpu"))]
+                let _ = viewport;
+                commands.push(HostCommand::RequestRedraw(window));
+            }
+            PlatformEvent::WindowScaleChanged { window, .. } => {
+                commands.push(HostCommand::RequestRedraw(window));
+            }
+            PlatformEvent::WindowCloseRequested { .. } => {
+                commands.push(HostCommand::ExitApp);
+            }
+            _ => {}
+        }
+
+        Ok(())
     }
 
-    fn redraw(&mut self, context: &WindowContext) -> Result<(), Box<dyn Error>> {
+    fn on_redraw(
+        &mut self,
+        _window_id: WindowId,
+        viewport: Viewport,
+    ) -> Result<(), Box<dyn Error>> {
+        self.viewport = Some(viewport);
+
         #[cfg(feature = "render-vello-cpu")]
         {
             let Some(surface) = self.surface else {
@@ -140,8 +194,7 @@ impl RunnerHandler for App {
                 return Ok(());
             };
 
-            let viewport = context.viewport();
-            tree.layout(viewport);
+            tree.layout(to_core_viewport(viewport));
 
             let mut scene = Scene::new();
             tree.paint(&mut scene);
@@ -150,16 +203,136 @@ impl RunnerHandler for App {
             self.renderer.render(surface, &frame)?;
             self.renderer.present(surface)?;
         }
-        #[cfg(not(feature = "render-vello-cpu"))]
-        let _ = context;
 
         Ok(())
     }
+}
 
-    fn suspended(&mut self) {
-        #[cfg(feature = "render-vello-cpu")]
-        if let Some(surface) = self.surface.take() {
-            self.renderer.destroy_surface(surface);
+fn to_window_descriptor(config: &WindowConfig) -> WindowDescriptor {
+    let size = config.size();
+    WindowDescriptor::new()
+        .with_title(config.title())
+        .with_size(size.width, size.height)
+        .with_resizable(config.resizable())
+}
+
+fn to_core_viewport(viewport: Viewport) -> CoreViewport {
+    let size = viewport.physical_size();
+    CoreViewport::new(
+        CorePhysicalSize::new(size.width(), size.height()),
+        viewport.scale_factor(),
+    )
+}
+
+struct WakeNotifier(WakeHandle);
+
+impl NotifierBackend for WakeNotifier {
+    fn request_redraw(&self) {
+        self.0.wake();
+    }
+}
+
+struct NoopNotifier;
+
+impl NotifierBackend for NoopNotifier {
+    fn request_redraw(&self) {}
+}
+
+// TODO(Batch 6): opale-core 重构为直接消费 PlatformEvent 后删除此临时转换函数.
+fn bridge_platform_event(event: &PlatformEvent) -> Option<CoreEvent> {
+    match event {
+        PlatformEvent::WindowResized { viewport, .. } => {
+            let size = viewport.physical_size();
+            Some(CoreEvent::Resized(CorePhysicalSize::new(
+                size.width(),
+                size.height(),
+            )))
         }
+        PlatformEvent::WindowScaleChanged { viewport, .. } => Some(CoreEvent::ScaleFactorChanged {
+            scale_factor: viewport.scale_factor(),
+        }),
+        PlatformEvent::WindowCloseRequested { .. } => Some(CoreEvent::CloseRequested),
+        PlatformEvent::WindowFocused { focused, .. } => Some(CoreEvent::Focused(*focused)),
+        PlatformEvent::PointerMove { position, .. } => Some(CoreEvent::CursorMoved {
+            position: *position,
+        }),
+        PlatformEvent::PointerLeave { .. } => Some(CoreEvent::CursorLeft),
+        PlatformEvent::PointerDown { button, .. } => Some(CoreEvent::MouseInput {
+            state: CoreElementState::Pressed,
+            button: bridge_button(*button),
+        }),
+        PlatformEvent::PointerUp { button, .. } => Some(CoreEvent::MouseInput {
+            state: CoreElementState::Released,
+            button: bridge_button(*button),
+        }),
+        PlatformEvent::Scroll { delta, .. } => Some(CoreEvent::MouseWheel {
+            delta: match *delta {
+                ScrollDelta::Lines { x, y } => CoreWheelDelta::Lines { x, y },
+                ScrollDelta::Pixels { x, y } => CoreWheelDelta::Pixels { x, y },
+                _ => CoreWheelDelta::Pixels { x: 0.0, y: 0.0 },
+            },
+        }),
+        PlatformEvent::KeyInput { event, .. } => Some(CoreEvent::KeyboardInput {
+            key: bridge_key(&event.logical_key),
+            state: match event.state {
+                ElementState::Pressed => CoreElementState::Pressed,
+                ElementState::Released => CoreElementState::Released,
+            },
+            repeat: event.repeat,
+            modifiers: bridge_modifiers(event.modifiers),
+        }),
+        PlatformEvent::ModifiersChanged { modifiers, .. } => {
+            Some(CoreEvent::ModifiersChanged(bridge_modifiers(*modifiers)))
+        }
+        _ => None,
+    }
+}
+
+fn bridge_button(button: PointerButton) -> CorePointerButton {
+    match button {
+        PointerButton::Left => CorePointerButton::Left,
+        PointerButton::Right => CorePointerButton::Right,
+        PointerButton::Middle => CorePointerButton::Middle,
+        PointerButton::Back => CorePointerButton::Back,
+        PointerButton::Forward => CorePointerButton::Forward,
+        PointerButton::Other(code) => CorePointerButton::Other(code),
+        _ => CorePointerButton::Other(0),
+    }
+}
+
+fn bridge_modifiers(modifiers: Modifiers) -> CoreModifiers {
+    CoreModifiers {
+        shift: modifiers.shift,
+        control: modifiers.control,
+        alt: modifiers.alt,
+        meta: modifiers.meta,
+    }
+}
+
+fn bridge_key(key: &LogicalKey) -> CoreKey {
+    match key {
+        LogicalKey::Character(text) => CoreKey::Character(text.clone()),
+        LogicalKey::Named(named) => match named {
+            NamedKey::Escape => CoreKey::Named(CoreNamedKey::Escape),
+            NamedKey::Enter => CoreKey::Named(CoreNamedKey::Enter),
+            NamedKey::Tab => CoreKey::Named(CoreNamedKey::Tab),
+            NamedKey::Backspace => CoreKey::Named(CoreNamedKey::Backspace),
+            NamedKey::Delete => CoreKey::Named(CoreNamedKey::Delete),
+            NamedKey::Space => CoreKey::Named(CoreNamedKey::Space),
+            NamedKey::ArrowLeft => CoreKey::Named(CoreNamedKey::ArrowLeft),
+            NamedKey::ArrowRight => CoreKey::Named(CoreNamedKey::ArrowRight),
+            NamedKey::ArrowUp => CoreKey::Named(CoreNamedKey::ArrowUp),
+            NamedKey::ArrowDown => CoreKey::Named(CoreNamedKey::ArrowDown),
+            NamedKey::Home => CoreKey::Named(CoreNamedKey::Home),
+            NamedKey::End => CoreKey::Named(CoreNamedKey::End),
+            NamedKey::PageUp => CoreKey::Named(CoreNamedKey::PageUp),
+            NamedKey::PageDown => CoreKey::Named(CoreNamedKey::PageDown),
+            NamedKey::Shift => CoreKey::Named(CoreNamedKey::Shift),
+            NamedKey::Control => CoreKey::Named(CoreNamedKey::Control),
+            NamedKey::Alt => CoreKey::Named(CoreNamedKey::Alt),
+            NamedKey::Meta => CoreKey::Named(CoreNamedKey::Meta),
+            _ => CoreKey::Unidentified,
+        },
+        _ => CoreKey::Unidentified,
     }
 }

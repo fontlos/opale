@@ -16,7 +16,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use opale_scene::{Color, Rect, Scene};
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+
+pub use opale_platform::NativeWindow;
 
 // surface 尺寸用物理像素: 最终分配/清除/呈现的都是像素缓冲, 不是逻辑布局.
 // 用 u32 和窗口系统对齐; 具体后端有上限时在 Capabilities 里报告, 并在 create/resize 时自行 clamp.
@@ -60,16 +61,6 @@ impl SurfaceId {
         self.0
     }
 }
-
-// 创建 surface 通常同时需要 window handle 和 display handle, 如 wgpu.
-/// A native window that can back a render surface.
-///
-/// This is a convenience supertrait over [`HasWindowHandle`] and
-/// [`HasDisplayHandle`], so a backend can obtain both handles from one object.
-/// Platform window types implement it automatically.
-pub trait NativeWindow: HasWindowHandle + HasDisplayHandle {}
-
-impl<T: HasWindowHandle + HasDisplayHandle + ?Sized> NativeWindow for T {}
 
 // capabilities 是后端自述, 不是保证. 上层用它决定是否启用局部重绘优化和限制最大大小等
 /// Optional features supported by a renderer.

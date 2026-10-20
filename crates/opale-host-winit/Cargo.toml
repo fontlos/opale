@@ -11,7 +11,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-opale-core = { workspace = true }
+opale-platform = { workspace = true }
 winit = { workspace = true }
 
 [lints]

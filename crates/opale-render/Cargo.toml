@@ -11,8 +11,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+opale-platform = { workspace = true }
 opale-scene = { workspace = true }
-raw-window-handle = { workspace = true }
 
 [lints]
 workspace = true

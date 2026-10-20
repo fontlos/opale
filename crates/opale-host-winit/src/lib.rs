@@ -1,261 +1,359 @@
-//! The winit runner for Opale.
+//! The winit host adapter for Opale.
 //!
-//! The runner owns the platform event loop, creates the native window and
-//! normalizes platform events into [`opale_core::Event`] values. The handler
-//! still receives the native window on `resumed`, because the renderer needs a
-//! `raw-window-handle` handle to create its surface.
+//! This crate bridges `winit` and [`opale_platform`] exclusively: it translates
+//! OS events into [`PlatformEvent`] values, executes [`HostCommand`] outputs,
+//! and exposes native windows as [`Arc<dyn NativeWindow>`] without leaking any
+//! `winit` types to upper layers.
 
-// 负责平台事件循环与窗口创建.
-// 事件在这里归一化成 core 的 Event; 窗口句柄只在 resumed 时交给上层.
-// handler 和窗口都在 UI 线程, 所以这里不要求 Send.
-
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Instant;
 
-use opale_core::{
-    Event, EventResponse, Modifiers, Notifier, NotifierBackend, PhysicalSize, Viewport,
-    WindowConfig, WindowContext, WindowId,
+use opale_platform::{
+    HostCommand, NativeWindow, PhysicalSize, PlatformEvent, TimerId, Viewport, WakeBackend,
+    WakeHandle, WindowDescriptor, WindowId,
 };
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-pub use winit::window::Window;
+use winit::window::Window;
 
 mod event;
-use event::{map_event, map_modifiers};
+use event::{WindowInputState, map_cursor, map_window_event};
 
-// TODO(T1): RunnerHandler 仍是 winit 专用回调, 不是可移植 runner 抽象.
-// 第二个 runner 出现时再抽 `Runner` + `AppHandler`; 现在 App 已接管树/渲染器.
-/// A handler receiving normalized events and lifecycle callbacks.
+/// Default identifier assigned to the initial window created on startup.
+pub const INITIAL_WINDOW_ID: WindowId = WindowId::new(1);
+
+/// Application callbacks invoked by the winit host.
 ///
-/// The native window is passed to [`resumed`](RunnerHandler::resumed) so the
-/// renderer can create a surface; all input events use core types.
-pub trait RunnerHandler {
-    /// The window was created or recreated.
-    fn resumed(
+/// All methods execute on the UI thread and communicate purely through
+/// `opale-platform` types.
+pub trait HostHandler {
+    /// Called once before the event loop starts, supplying a cross-thread wake handle.
+    fn on_ready(&mut self, _wake: WakeHandle) {}
+
+    /// Called after a native OS window has been created and is ready for surface creation.
+    fn on_window_surface_created(
         &mut self,
-        window: &Arc<Window>,
-        context: &WindowContext,
+        window_id: WindowId,
+        window: Arc<dyn NativeWindow>,
+        viewport: Viewport,
     ) -> Result<(), Box<dyn Error>>;
 
-    /// A normalized event arrived.
-    fn event(
+    /// Called before a native OS window is dropped (e.g. close or app suspension).
+    fn on_window_surface_destroyed(&mut self, window_id: WindowId);
+
+    /// Deliver a normalized platform event and collect commands for the host to execute.
+    fn on_event(
         &mut self,
-        context: &WindowContext,
-        event: Event,
-    ) -> Result<EventResponse, Box<dyn Error>>;
+        event: PlatformEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> Result<(), Box<dyn Error>>;
 
-    /// The window should draw and present a frame.
-    fn redraw(&mut self, context: &WindowContext) -> Result<(), Box<dyn Error>>;
-
-    /// The window is going away (for example the app was suspended).
-    fn suspended(&mut self) {}
+    /// Render and present a frame for `window_id`.
+    fn on_redraw(&mut self, window_id: WindowId, viewport: Viewport) -> Result<(), Box<dyn Error>>;
 }
 
-/// Run the event loop with the window configuration and no renderer.
-pub fn run(config: WindowConfig) -> Result<(), Box<dyn Error>> {
-    run_with(config, EmptyHandler)
-}
-
-/// Run the event loop with the window configuration and a handler.
-pub fn run_with<H: RunnerHandler>(config: WindowConfig, handler: H) -> Result<(), Box<dyn Error>> {
+/// Run the winit event loop with an initial window descriptor and a [`HostHandler`].
+pub fn run_with<H: HostHandler>(
+    initial_window: WindowDescriptor,
+    mut handler: H,
+) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-    // 没有事件时等待, 避免忙轮询
+    // 没有活跃定时器时阻塞等待事件, 避免空转耗电.
     event_loop.set_control_flow(ControlFlow::Wait);
 
-    let notifier = Notifier::new(WinitNotifier {
+    let wake = WakeHandle::new(WinitWakeBackend {
         proxy: event_loop.create_proxy(),
     });
-    let mut app = RunnerApp {
-        window: None,
-        context: None,
-        notifier,
-        error: None,
-        config,
-        handler,
-        modifiers: Modifiers::default(),
-    };
-    event_loop.run_app(&mut app)?;
+    handler.on_ready(wake);
 
-    if let Some(error) = app.error {
+    let mut host = WinitHost {
+        initial_window,
+        handler,
+        windows: HashMap::new(),
+        winit_to_opale: HashMap::new(),
+        timers: HashMap::new(),
+        commands: Vec::new(),
+        error: None,
+    };
+
+    event_loop.run_app(&mut host)?;
+
+    if let Some(error) = host.error {
         return Err(error);
     }
 
     Ok(())
 }
 
-// 空 handler: 0.0 的纯窗口路径, 不渲染.
-struct EmptyHandler;
-
-impl RunnerHandler for EmptyHandler {
-    fn resumed(
-        &mut self,
-        _window: &Arc<Window>,
-        _context: &WindowContext,
-    ) -> Result<(), Box<dyn Error>> {
-        Ok(())
-    }
-
-    fn event(
-        &mut self,
-        _context: &WindowContext,
-        _event: Event,
-    ) -> Result<EventResponse, Box<dyn Error>> {
-        Ok(EventResponse::ignored())
-    }
-
-    fn redraw(&mut self, _context: &WindowContext) -> Result<(), Box<dyn Error>> {
-        Ok(())
-    }
+struct WindowEntry {
+    window: Arc<Window>,
+    input: WindowInputState,
 }
 
-// 运行状态
-struct RunnerApp<H> {
-    // 窗口句柄
-    window: Option<Arc<Window>>,
-    // 窗口上下文; suspended 时释放
-    context: Option<WindowContext>,
-    // 跨线程唤醒
-    notifier: Notifier,
-    // 暂存错误, 交给上层 run 返回
-    error: Option<Box<dyn Error>>,
-    config: WindowConfig,
+struct WinitHost<H> {
+    initial_window: WindowDescriptor,
     handler: H,
-    // 当前按下的修饰键, 键盘事件需要带上
-    modifiers: Modifiers,
+    windows: HashMap<WindowId, WindowEntry>,
+    winit_to_opale: HashMap<winit::window::WindowId, WindowId>,
+    timers: HashMap<TimerId, Instant>,
+    commands: Vec<HostCommand>,
+    error: Option<Box<dyn Error>>,
 }
 
-impl<H: RunnerHandler> ApplicationHandler<UserEvent> for RunnerApp<H> {
-    // 应用进入可运行状态
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        // 窗口只创建一次, Android 上 resumed 可能重复触发
-        if self.window.is_some() {
-            return;
-        }
-
-        // 设置窗口属性
-        let size = self.config.size();
-        let attributes = Window::default_attributes()
-            .with_title(self.config.title())
-            // 设置逻辑尺寸, 约束非法值, 若 core 中的 config 小于 1, 则约束到 1
-            .with_inner_size(LogicalSize::new(size.width.max(1.0), size.height.max(1.0)))
-            .with_resizable(self.config.resizable());
-
-        let window = match event_loop.create_window(attributes) {
-            Ok(window) => Arc::new(window),
-            Err(error) => {
-                self.error = Some(error.into());
-                event_loop.exit();
-                return;
-            }
-        };
-
-        let viewport = Viewport::new(
-            PhysicalSize::new(window.inner_size().width, window.inner_size().height),
-            window.scale_factor(),
-        );
-        // TODO(T2, 多窗口): 当前单窗口固定 id; 多窗口时由 runner 分配.
-        let context = WindowContext::new(WindowId::new(0), viewport, self.notifier.clone());
-
-        if let Err(error) = self.handler.resumed(&window, &context) {
-            self.error = Some(error);
-            event_loop.exit();
-            return;
-        }
-
-        window.request_redraw();
-        self.context = Some(context);
-        self.window = Some(window);
-    }
-
-    // 窗口事件
-    fn window_event(
+impl<H: HostHandler> WinitHost<H> {
+    fn open_window(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _window_id: winit::window::WindowId,
-        event: WindowEvent,
-    ) {
-        let (Some(window), Some(context)) = (self.window.as_ref(), self.context.as_mut()) else {
-            return;
-        };
-
-        // 先更新 viewport, 再让 handler 看到事件
-        match &event {
-            WindowEvent::Resized(size) => context.set_viewport(Viewport::new(
-                PhysicalSize::new(size.width, size.height),
-                context.viewport().scale_factor(),
-            )),
-            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                context.set_viewport(Viewport::new(context.viewport().size(), *scale_factor));
-            }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.modifiers = map_modifiers(modifiers.state());
-            }
-            _ => {}
+        id: WindowId,
+        descriptor: &WindowDescriptor,
+    ) -> Result<(), Box<dyn Error>> {
+        if self.windows.contains_key(&id) {
+            return Ok(());
         }
 
-        if let Some(event) = map_event(&event, context.viewport().scale_factor(), self.modifiers) {
-            match self.handler.event(context, event) {
-                Ok(response) => {
-                    if response.is_redraw_requested() {
-                        window.request_redraw();
+        let size = descriptor.size();
+        let mut attributes = Window::default_attributes()
+            .with_title(descriptor.title())
+            .with_inner_size(LogicalSize::new(size.width.max(1.0), size.height.max(1.0)))
+            .with_resizable(descriptor.resizable())
+            .with_decorations(descriptor.decorations())
+            .with_transparent(descriptor.transparent())
+            .with_visible(descriptor.visible());
+
+        if let Some(min) = descriptor.min_size() {
+            attributes = attributes
+                .with_min_inner_size(LogicalSize::new(min.width.max(1.0), min.height.max(1.0)));
+        }
+        if let Some(max) = descriptor.max_size() {
+            attributes = attributes
+                .with_max_inner_size(LogicalSize::new(max.width.max(1.0), max.height.max(1.0)));
+        }
+
+        let window = Arc::new(event_loop.create_window(attributes)?);
+        let physical = window.inner_size();
+        let viewport = Viewport::new(
+            PhysicalSize::new(physical.width, physical.height),
+            window.scale_factor(),
+        );
+        let native: Arc<dyn NativeWindow> = window.clone();
+
+        self.handler
+            .on_window_surface_created(id, native, viewport)?;
+
+        let winit_id = window.id();
+        window.request_redraw();
+
+        self.winit_to_opale.insert(winit_id, id);
+        self.windows.insert(
+            id,
+            WindowEntry {
+                window,
+                input: WindowInputState::new(viewport),
+            },
+        );
+
+        self.dispatch_event(
+            event_loop,
+            PlatformEvent::WindowCreated {
+                window: id,
+                viewport,
+            },
+        );
+
+        Ok(())
+    }
+
+    fn close_window(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        if let Some(entry) = self.windows.remove(&id) {
+            self.winit_to_opale.remove(&entry.window.id());
+            // 先通知释放渲染 surface, 再允许 OS 窗口被 drop.
+            self.handler.on_window_surface_destroyed(id);
+            drop(entry);
+            self.dispatch_event(event_loop, PlatformEvent::WindowClosed { window: id });
+        }
+    }
+
+    fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
+        self.commands.clear();
+        if let Err(error) = self.handler.on_event(event, &mut self.commands) {
+            self.fail(event_loop, error);
+            return;
+        }
+        self.execute_commands(event_loop);
+    }
+
+    fn execute_commands(&mut self, event_loop: &ActiveEventLoop) {
+        // 取出本批命令, 避免命令执行期间再派发事件引发借用冲突.
+        let commands = std::mem::take(&mut self.commands);
+        for command in commands {
+            match command {
+                HostCommand::RequestRedraw(id) => {
+                    if let Some(entry) = self.windows.get(&id) {
+                        entry.window.request_redraw();
                     }
                 }
-                Err(error) => {
-                    self.error = Some(error);
+                HostCommand::SetCursor { window, cursor } => {
+                    if let Some(entry) = self.windows.get(&window) {
+                        entry.window.set_cursor(map_cursor(cursor));
+                    }
+                }
+                HostCommand::SetTitle { window, title } => {
+                    if let Some(entry) = self.windows.get(&window) {
+                        entry.window.set_title(&title);
+                    }
+                }
+                HostCommand::SetImeAllowed { window, allowed } => {
+                    if let Some(entry) = self.windows.get(&window) {
+                        entry.window.set_ime_allowed(allowed);
+                    }
+                }
+                HostCommand::SetImeArea { window, area } => {
+                    if let Some(entry) = self.windows.get(&window) {
+                        entry.window.set_ime_cursor_area(
+                            LogicalPosition::new(area.x0, area.y0),
+                            LogicalSize::new(area.width().max(1.0), area.height().max(1.0)),
+                        );
+                    }
+                }
+                HostCommand::OpenWindow { window, descriptor } => {
+                    if let Err(error) = self.open_window(event_loop, window, &descriptor) {
+                        self.fail(event_loop, error);
+                        return;
+                    }
+                }
+                HostCommand::CloseWindow(id) => {
+                    self.close_window(event_loop, id);
+                }
+                HostCommand::ScheduleTimer { id, after } => {
+                    self.timers.insert(id, Instant::now() + after);
+                }
+                HostCommand::CancelTimer(id) => {
+                    self.timers.remove(&id);
+                }
+                HostCommand::ExitApp => {
                     event_loop.exit();
                     return;
                 }
-            }
-        }
-
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => {
-                if let Err(error) = self.handler.redraw(context) {
-                    self.error = Some(error);
-                    event_loop.exit();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // 跨线程唤醒
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: UserEvent) {
-        match event {
-            UserEvent::RequestRedraw => {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
+                _ => {}
             }
         }
     }
 
-    // 挂起时释放窗口句柄, 如后台运行. 通过 resumed 可重新创建窗口
-    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
-        self.handler.suspended();
-        self.context = None;
-        self.window = None;
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: Box<dyn Error>) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+        event_loop.exit();
     }
 }
 
-// 事件循环的自定义用户事件
+impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.dispatch_event(event_loop, PlatformEvent::Resumed);
+        if self.error.is_some() {
+            return;
+        }
+
+        if self.windows.is_empty() {
+            let descriptor = self.initial_window.clone();
+            if let Err(error) = self.open_window(event_loop, INITIAL_WINDOW_ID, &descriptor) {
+                self.fail(event_loop, error);
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        winit_window_id: winit::window::WindowId,
+        event: WindowEvent,
+    ) {
+        let Some(&window_id) = self.winit_to_opale.get(&winit_window_id) else {
+            return;
+        };
+
+        let mapped = {
+            let Some(entry) = self.windows.get_mut(&window_id) else {
+                return;
+            };
+            map_window_event(window_id, &event, &mut entry.input)
+        };
+
+        let is_redraw = matches!(event, WindowEvent::RedrawRequested);
+
+        if let Some(platform_event) = mapped {
+            self.dispatch_event(event_loop, platform_event);
+            if self.error.is_some() {
+                return;
+            }
+        }
+
+        if is_redraw && let Some(entry) = self.windows.get(&window_id) {
+            let viewport = entry.input.viewport;
+            if let Err(error) = self.handler.on_redraw(window_id, viewport) {
+                self.fail(event_loop, error);
+            }
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Wake => self.dispatch_event(event_loop, PlatformEvent::Wake),
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let expired: Vec<TimerId> = self
+            .timers
+            .iter()
+            .filter_map(|(&id, &deadline)| (deadline <= now).then_some(id))
+            .collect();
+
+        for id in expired {
+            self.timers.remove(&id);
+            self.dispatch_event(event_loop, PlatformEvent::TimerFired(id));
+            if self.error.is_some() {
+                return;
+            }
+        }
+
+        if let Some(&next_deadline) = self.timers.values().min() {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next_deadline));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        // 挂起时先销毁全部渲染 surface 再释放窗口句柄, 兼容 Android/iOS 生命周期.
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.handler.on_window_surface_destroyed(id);
+        }
+        self.windows.clear();
+        self.winit_to_opale.clear();
+        self.dispatch_event(event_loop, PlatformEvent::Suspended);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum UserEvent {
-    RequestRedraw,
+    Wake,
 }
 
-// 把 core 的 Notifier 适配到 winit 的 proxy
 #[derive(Clone)]
-struct WinitNotifier {
+struct WinitWakeBackend {
     proxy: EventLoopProxy<UserEvent>,
 }
 
-impl NotifierBackend for WinitNotifier {
-    fn request_redraw(&self) {
-        // 事件循环已关闭时无法唤醒, 忽略即可
-        let _ = self.proxy.send_event(UserEvent::RequestRedraw);
+impl WakeBackend for WinitWakeBackend {
+    fn wake(&self) {
+        // 事件循环退出后发送失败属于正常关闭路径, 直接忽略.
+        let _ = self.proxy.send_event(UserEvent::Wake);
     }
 }
