@@ -3,7 +3,7 @@
 // 命名 `Rectangle` 而不是 `Rect`, 是因为 `Rect` 已经是 kurbo 的几何类型, 也在公开 API 里.
 // 圆角是可选能力; 0.8 只做纯色填充, 渐变/描边以后再加.
 
-use kurbo::{RoundedRect, Shape};
+use kurbo::RoundedRect;
 
 use crate::{Color, Widget, context::PaintCx};
 
@@ -58,7 +58,7 @@ impl Widget for Rectangle {
                 bounds.y1,
                 self.corner_radius,
             );
-            cx.scene().fill_path(rounded.to_path(0.1), self.color);
+            cx.scene().fill_rounded_rect(rounded, self.color);
         } else {
             cx.scene().fill_rect(bounds, self.color);
         }
@@ -69,7 +69,7 @@ impl Widget for Rectangle {
 mod tests {
     use super::*;
     use crate::{Clear, Dimension, LayoutStyle, PhysicalSize, Point, Rect, Size, Tree, Viewport};
-    use opale_scene::{Op, Scene};
+    use opale_scene::{DrawOp, Scene};
 
     fn viewport() -> Viewport {
         Viewport::new(PhysicalSize::new(200, 100), 1.0)
@@ -84,11 +84,11 @@ mod tests {
         let mut scene = Scene::new();
         tree.paint(&mut scene);
 
-        assert!(matches!(scene.ops(), [Op::FillRect { .. }]));
+        assert!(matches!(scene.ops(), [DrawOp::FillRect { .. }]));
     }
 
     #[test]
-    fn paints_a_rounded_path() {
+    fn paints_a_rounded_rectangle() {
         let color = Color::from_rgb8(10, 20, 30);
         let mut tree = Tree::new(Rectangle::new(color).with_corner_radius(8.0));
         tree.layout(viewport());
@@ -96,7 +96,7 @@ mod tests {
         let mut scene = Scene::new();
         tree.paint(&mut scene);
 
-        assert!(matches!(scene.ops(), [Op::FillPath { .. }]));
+        assert!(matches!(scene.ops(), [DrawOp::FillRoundedRect { .. }]));
     }
 
     #[test]

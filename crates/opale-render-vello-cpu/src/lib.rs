@@ -11,7 +11,8 @@ mod surface;
 use std::collections::HashMap;
 
 use opale_render::{Capabilities, Frame, RenderError, Renderer, SurfaceId, SurfaceSize};
-use opale_scene::{Affine, Brush, Color, Op};
+use opale_scene::{Affine, Brush, ClipShape, Color, DrawOp};
+use vello_cpu::kurbo::Shape;
 use vello_cpu::{
     RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources, TargetInit,
 };
@@ -122,7 +123,7 @@ impl Renderer for CpuRenderer {
 
         for op in frame.scene.ops() {
             match op {
-                Op::FillRect {
+                DrawOp::FillRect {
                     rect,
                     brush,
                     transform,
@@ -131,32 +132,49 @@ impl Renderer for CpuRenderer {
                     context.set_transform(scale * *transform);
                     context.fill_rect(rect);
                 }
-                Op::FillPath {
-                    path,
+                DrawOp::FillRoundedRect {
+                    rrect,
                     brush,
                     transform,
                 } => {
                     set_brush(context, brush);
                     context.set_transform(scale * *transform);
-                    context.fill_path(path);
+                    context.fill_path(&rrect.to_path(0.1));
                 }
-                Op::StrokePath {
+                DrawOp::FillPath {
+                    path,
+                    brush,
+                    transform,
+                    ..
+                } => {
+                    if let Some(bez_path) = frame.scene.path(*path) {
+                        set_brush(context, brush);
+                        context.set_transform(scale * *transform);
+                        context.fill_path(bez_path);
+                    }
+                }
+                DrawOp::StrokePath {
                     path,
                     stroke,
                     brush,
                     transform,
                 } => {
-                    set_brush(context, brush);
-                    context.set_stroke(stroke.clone());
-                    context.set_transform(scale * *transform);
-                    context.stroke_path(path);
+                    if let Some(bez_path) = frame.scene.path(*path) {
+                        set_brush(context, brush);
+                        context.set_stroke(stroke.clone());
+                        context.set_transform(scale * *transform);
+                        context.stroke_path(bez_path);
+                    }
                 }
-                Op::PushClip { rect, transform } => {
+                DrawOp::PushLayer { layer, transform } => {
+                    // TODO(Batch 4): 完整接入 vello_cpu 的透明度, 混合模式与圆角/路径裁切图层.
                     context.set_transform(scale * *transform);
-                    context.push_clip_rect(rect);
+                    if let ClipShape::Rect(rect) = layer.clip {
+                        context.push_clip_rect(&rect);
+                    }
                 }
-                Op::PopClip => context.pop_clip(),
-                // non_exhaustive: 新 op 由后端按需支持, 未知 op 先忽略.
+                DrawOp::PopLayer => context.pop_clip(),
+                // non_exhaustive: 其余新原语将在 Batch 4 的 CPU 后端升级中完整实现.
                 _ => {}
             }
         }
