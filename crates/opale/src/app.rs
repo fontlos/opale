@@ -19,7 +19,7 @@ use opale_platform::{
 use opale_core::Scene;
 
 #[cfg(feature = "render-vello-cpu")]
-use opale_render::{Frame, Renderer, SurfaceId, SurfaceSize};
+use opale_render::{Frame, RenderTarget, Renderer, SurfaceId, SurfaceSize};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
@@ -160,7 +160,7 @@ impl HostHandler for App {
                 if let Some(surface) = self.surface {
                     let size = viewport.physical_size();
                     self.renderer
-                        .resize(surface, SurfaceSize::new(size.width(), size.height()))?;
+                        .resize_surface(surface, SurfaceSize::new(size.width(), size.height()))?;
                 }
                 #[cfg(not(feature = "render-vello-cpu"))]
                 let _ = viewport;
@@ -200,7 +200,8 @@ impl HostHandler for App {
             tree.paint(&mut scene);
 
             let frame = Frame::new(&scene, None, viewport.scale_factor(), None);
-            self.renderer.render(surface, &frame)?;
+            self.renderer
+                .render(RenderTarget::Window(surface), &frame)?;
             self.renderer.present(surface)?;
         }
 
