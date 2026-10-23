@@ -4,21 +4,21 @@
 // 线程: Renderer 在 UI 线程使用; vello_cpu 内部可以开 worker, 但 trait 本身不要求 Send.
 
 mod pixel;
+mod replay;
 mod surface;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use opale_render::{
     Capabilities, Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId,
     SurfaceSize,
 };
-use opale_scene::{Affine, Brush, ClipShape, Color, DrawOp, ImageData, ImageId};
-use vello_cpu::kurbo::Shape;
-use vello_cpu::{
-    RasterizerSettings, RenderContext, RenderMode, RenderSettings, Resources, TargetInit,
-};
+use opale_scene::{ImageData, ImageId};
+use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
 
-use crate::pixel::{clear_pixmap, pack_pixel, softbuffer_error};
+use crate::pixel::{clear_pixmap, pack_pixel, premul_pixmap_from_rgba8, softbuffer_error};
+use crate::replay::replay_scene;
 use crate::surface::{CpuSurface, WindowHandle};
 
 // vello_cpu 的 Pixmap 尺寸是 u16, 但内部按 tile 向上取整, 直接给 u16::MAX 会溢出.
@@ -34,8 +34,8 @@ pub struct CpuRenderer {
     resources: Resources,
     surfaces: HashMap<SurfaceId, CpuSurface>,
     offscreens: HashMap<OffscreenId, CpuSurface>,
-    // 暂存已上传图像数据, Batch 4b 接入 DrawImage 光栅化时直接消费.
-    images: HashMap<ImageId, ImageData>,
+    // 图像在 upload_image 时一次性转为预乘 Pixmap, 绘制期零拷贝引用.
+    images: HashMap<ImageId, Arc<Pixmap>>,
     next_surface_id: u64,
     next_offscreen_id: u64,
     settings: RenderSettings,
@@ -142,7 +142,17 @@ impl Renderer for CpuRenderer {
     }
 
     fn upload_image(&mut self, id: ImageId, image: &ImageData) -> Result<(), RenderError> {
-        self.images.insert(id, image.clone());
+        let size = SurfaceSize::new(image.width(), image.height());
+        let width =
+            u16::try_from(image.width()).map_err(|_| RenderError::InvalidSurfaceSize(size))?;
+        let height =
+            u16::try_from(image.height()).map_err(|_| RenderError::InvalidSurfaceSize(size))?;
+        if width == 0 || height == 0 {
+            return Err(RenderError::InvalidSurfaceSize(size));
+        }
+
+        let pixmap = premul_pixmap_from_rgba8(width, height, image.pixels());
+        self.images.insert(id, Arc::new(pixmap));
         Ok(())
     }
 
@@ -173,65 +183,7 @@ impl Renderer for CpuRenderer {
         }
 
         context.reset();
-        let scale = Affine::scale(frame.scale_factor);
-
-        for op in frame.scene.ops() {
-            match op {
-                DrawOp::FillRect {
-                    rect,
-                    brush,
-                    transform,
-                } => {
-                    set_brush(context, brush);
-                    context.set_transform(scale * *transform);
-                    context.fill_rect(rect);
-                }
-                DrawOp::FillRoundedRect {
-                    rrect,
-                    brush,
-                    transform,
-                } => {
-                    set_brush(context, brush);
-                    context.set_transform(scale * *transform);
-                    context.fill_path(&rrect.to_path(0.1));
-                }
-                DrawOp::FillPath {
-                    path,
-                    brush,
-                    transform,
-                    ..
-                } => {
-                    if let Some(bez_path) = frame.scene.path(*path) {
-                        set_brush(context, brush);
-                        context.set_transform(scale * *transform);
-                        context.fill_path(bez_path);
-                    }
-                }
-                DrawOp::StrokePath {
-                    path,
-                    stroke,
-                    brush,
-                    transform,
-                } => {
-                    if let Some(bez_path) = frame.scene.path(*path) {
-                        set_brush(context, brush);
-                        context.set_stroke(stroke.clone());
-                        context.set_transform(scale * *transform);
-                        context.stroke_path(bez_path);
-                    }
-                }
-                DrawOp::PushLayer { layer, transform } => {
-                    // TODO(Batch 4b): 完整接入 vello_cpu 的透明度, 混合模式与圆角/路径裁切图层.
-                    context.set_transform(scale * *transform);
-                    if let ClipShape::Rect(rect) = layer.clip {
-                        context.push_clip_rect(&rect);
-                    }
-                }
-                DrawOp::PopLayer => context.pop_clip(),
-                // non_exhaustive: 其余新原语将在 Batch 4b 完整实现.
-                _ => {}
-            }
-        }
+        replay_scene(context, &self.images, frame.scene, frame.scale_factor);
 
         // 多线程 dispatcher 必须在 rasterize 前 flush.
         context.flush();
@@ -298,23 +250,15 @@ fn clamped_size(size: SurfaceSize) -> SurfaceSize {
     )
 }
 
-fn set_brush(context: &mut RenderContext, brush: &Brush) {
-    match brush {
-        Brush::Solid(color) => context.set_paint(*color),
-        // TODO(Batch 4b): 渐变和图片画刷接入前先用透明避免误复用上次 paint.
-        _ => context.set_paint(Color::TRANSPARENT),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
-    use opale_scene::Scene;
+    use opale_scene::{Affine, BoxShadow, Color, Layer, Rect, RoundedRect, Scene, Vec2};
     use vello_cpu::Level;
 
-    // 测试固定用 fallback + 单线程, 保证像素结果确定.
+    // 测试固定用 baseline + 单线程, 保证像素结果完全确定.
     fn test_renderer() -> CpuRenderer {
         CpuRenderer::with_settings(RenderSettings {
             level: Level::baseline(),
@@ -326,23 +270,44 @@ mod tests {
         Color::from_rgb8(255, 0, 0)
     }
 
+    fn green() -> Color {
+        Color::from_rgb8(0, 255, 0)
+    }
+
+    fn blue() -> Color {
+        Color::from_rgb8(0, 0, 255)
+    }
+
     fn expected_rgba(color: Color) -> [u8; 4] {
         let p = color.premultiply().to_rgba8();
         [p.r, p.g, p.b, p.a]
     }
 
-    #[test]
-    fn offscreen_clear_fills_the_whole_target() {
-        let mut renderer = test_renderer();
-        let id = renderer.create_offscreen(SurfaceSize::new(32, 24)).unwrap();
-        let scene = Scene::new();
-        let frame = Frame::new(&scene, None, 1.0, Some(red()));
-
+    fn render_offscreen(
+        renderer: &mut CpuRenderer,
+        width: u32,
+        height: u32,
+        scale: f64,
+        clear: Color,
+        scene: &Scene,
+    ) -> RgbaImage {
+        let id = renderer
+            .create_offscreen(SurfaceSize::new(width, height))
+            .unwrap();
+        let frame = Frame::new(scene, None, scale, Some(clear));
         renderer
             .render(RenderTarget::Offscreen(id), &frame)
             .unwrap();
-
         let image = renderer.readback_rgba(id).unwrap();
+        renderer.destroy_offscreen(id);
+        image
+    }
+
+    #[test]
+    fn offscreen_clear_fills_the_whole_target() {
+        let mut renderer = test_renderer();
+        let image = render_offscreen(&mut renderer, 32, 24, 1.0, red(), &Scene::new());
+
         assert_eq!(image.width(), 32);
         assert_eq!(image.height(), 24);
         assert!(
@@ -358,15 +323,7 @@ mod tests {
     #[test]
     fn transparent_clear_zeroes_offscreen_target() {
         let mut renderer = test_renderer();
-        let id = renderer.create_offscreen(SurfaceSize::new(4, 3)).unwrap();
-        let scene = Scene::new();
-        let frame = Frame::new(&scene, None, 1.0, Some(Color::TRANSPARENT));
-
-        renderer
-            .render(RenderTarget::Offscreen(id), &frame)
-            .unwrap();
-
-        let image = renderer.readback_rgba(id).unwrap();
+        let image = render_offscreen(&mut renderer, 4, 3, 1.0, Color::TRANSPARENT, &Scene::new());
         assert!(image.pixels().iter().all(|&b| b == 0));
     }
 
@@ -399,16 +356,10 @@ mod tests {
     #[test]
     fn fill_rect_is_scaled_by_frame_scale_factor() {
         let mut renderer = test_renderer();
-        let id = renderer.create_offscreen(SurfaceSize::new(20, 20)).unwrap();
         let mut scene = Scene::new();
-        scene.fill_rect(opale_scene::Rect::new(0.0, 0.0, 10.0, 10.0), red());
-        let frame = Frame::new(&scene, None, 2.0, Some(Color::TRANSPARENT));
+        scene.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), red());
+        let image = render_offscreen(&mut renderer, 20, 20, 2.0, Color::TRANSPARENT, &scene);
 
-        renderer
-            .render(RenderTarget::Offscreen(id), &frame)
-            .unwrap();
-
-        let image = renderer.readback_rgba(id).unwrap();
         assert!(
             image
                 .pixels()
@@ -417,6 +368,118 @@ mod tests {
                 .iter()
                 .all(|&px| px == expected_rgba(red()))
         );
+    }
+
+    #[test]
+    fn rounded_rect_leaves_outer_corner_untouched_and_fills_interior() {
+        let mut renderer = test_renderer();
+        let mut scene = Scene::new();
+        scene.fill_rounded_rect(RoundedRect::new(0.0, 0.0, 40.0, 40.0, 14.0), blue());
+
+        let image = render_offscreen(&mut renderer, 40, 40, 1.0, Color::WHITE, &scene);
+
+        // 左上角 (0, 0) 在圆角之外应保持白色背景, 中心 (20, 20) 应为纯蓝色.
+        assert_eq!(image.pixel(0, 0), Some(expected_rgba(Color::WHITE)));
+        assert_eq!(image.pixel(20, 20), Some(expected_rgba(blue())));
+    }
+
+    #[test]
+    fn stroke_rounded_rect_paints_border_without_filling_center() {
+        let mut renderer = test_renderer();
+        let mut scene = Scene::new();
+        scene.stroke_rounded_rect(RoundedRect::new(4.0, 4.0, 36.0, 36.0, 6.0), 4.0, red());
+
+        let image = render_offscreen(&mut renderer, 40, 40, 1.0, Color::WHITE, &scene);
+
+        assert_eq!(image.pixel(20, 20), Some(expected_rgba(Color::WHITE)));
+        assert_eq!(image.pixel(20, 4), Some(expected_rgba(red())));
+    }
+
+    #[test]
+    fn push_layer_clips_and_applies_group_opacity() {
+        let mut renderer = test_renderer();
+        let mut scene = Scene::new();
+        scene.push_layer(Layer::clip_rect(Rect::new(10.0, 10.0, 30.0, 30.0)).with_opacity(0.5));
+        scene.fill_rect(Rect::new(0.0, 0.0, 40.0, 40.0), red());
+        scene.pop_layer();
+
+        let image = render_offscreen(&mut renderer, 40, 40, 1.0, Color::BLACK, &scene);
+
+        // 裁切区域外必须保持纯黑背景.
+        assert_eq!(image.pixel(2, 2), Some(expected_rgba(Color::BLACK)));
+        // 裁切区域内半透明红叠在黑底上, R 通道应接近 128.
+        let center = image.pixel(20, 20).unwrap();
+        assert!(
+            (120..=136).contains(&center[0]),
+            "expected half red, got {center:?}"
+        );
+        assert_eq!(center[1], 0);
+        assert_eq!(center[2], 0);
+    }
+
+    #[test]
+    fn box_shadow_darkens_offset_pixels_around_box() {
+        let mut renderer = test_renderer();
+        let mut scene = Scene::new();
+        let rrect = RoundedRect::new(12.0, 12.0, 36.0, 36.0, 6.0);
+        scene.box_shadow(
+            rrect,
+            BoxShadow::new(Vec2::new(6.0, 6.0), 8.0, Color::from_rgba8(0, 0, 0, 180)),
+        );
+        scene.fill_rounded_rect(rrect, Color::WHITE);
+
+        let image = render_offscreen(&mut renderer, 60, 60, 1.0, Color::WHITE, &scene);
+
+        // 远离阴影的左上角保持纯白; 盒体右下方阴影偏移处应明显变暗.
+        assert_eq!(image.pixel(2, 2), Some(expected_rgba(Color::WHITE)));
+        let shadow_px = image.pixel(38, 38).unwrap();
+        assert!(
+            shadow_px[0] < 220,
+            "expected darkened shadow pixel at (38, 38), got {shadow_px:?}"
+        );
+    }
+
+    #[test]
+    fn draw_image_renders_uploaded_pixels_and_respects_drop() {
+        let mut renderer = test_renderer();
+        let image_id = ImageId::new(7);
+        // 2x2 纯绿色图像.
+        let green_bytes: Vec<u8> = [0, 255, 0, 255].repeat(4);
+        let data = ImageData::new(2, 2, green_bytes).unwrap();
+        renderer.upload_image(image_id, &data).unwrap();
+
+        let mut scene = Scene::new();
+        scene.draw_image(image_id, Rect::new(4.0, 4.0, 16.0, 16.0), 1.0);
+        let rendered = render_offscreen(&mut renderer, 20, 20, 1.0, Color::BLACK, &scene);
+
+        assert_eq!(rendered.pixel(0, 0), Some(expected_rgba(Color::BLACK)));
+        assert_eq!(rendered.pixel(10, 10), Some(expected_rgba(green())));
+
+        // drop_image 后再次绘制不会崩溃, 且区域保持清屏颜色.
+        renderer.drop_image(image_id);
+        let after_drop = render_offscreen(&mut renderer, 20, 20, 1.0, Color::BLACK, &scene);
+        assert_eq!(after_drop.pixel(10, 10), Some(expected_rgba(Color::BLACK)));
+    }
+
+    #[test]
+    fn include_fragment_matches_direct_scene_pixel_for_pixel() {
+        let mut renderer = test_renderer();
+
+        let mut direct = Scene::new();
+        direct.push_transform(Affine::translate((8.0, 6.0)));
+        direct.fill_rounded_rect(RoundedRect::new(0.0, 0.0, 16.0, 16.0, 4.0), blue());
+        let direct_img = render_offscreen(&mut renderer, 32, 32, 1.0, Color::WHITE, &direct);
+
+        let mut sub = Scene::new();
+        sub.fill_rounded_rect(RoundedRect::new(0.0, 0.0, 16.0, 16.0, 4.0), blue());
+        let fragment = sub.into_fragment();
+
+        let mut composed = Scene::new();
+        composed.push_transform(Affine::translate((8.0, 6.0)));
+        composed.include_fragment(fragment);
+        let fragment_img = render_offscreen(&mut renderer, 32, 32, 1.0, Color::WHITE, &composed);
+
+        assert_eq!(direct_img, fragment_img);
     }
 
     #[test]
@@ -446,18 +509,6 @@ mod tests {
             renderer.readback_rgba(OffscreenId::new(999)),
             Err(RenderError::OffscreenNotFound(_))
         ));
-    }
-
-    #[test]
-    fn upload_and_drop_image_succeed() {
-        let mut renderer = test_renderer();
-        let img = ImageData::new(2, 2, vec![255; 16]).unwrap();
-        let id = ImageId::new(1);
-
-        renderer.upload_image(id, &img).unwrap();
-        assert!(renderer.images.contains_key(&id));
-        renderer.drop_image(id);
-        assert!(!renderer.images.contains_key(&id));
     }
 
     #[test]

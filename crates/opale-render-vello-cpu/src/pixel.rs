@@ -25,3 +25,21 @@ pub(crate) fn softbuffer_error(error: softbuffer::SoftBufferError) -> RenderErro
 pub(crate) fn pack_pixel(pixel: PremulRgba8) -> u32 {
     (u32::from(pixel.r) << 16) | (u32::from(pixel.g) << 8) | u32::from(pixel.b)
 }
+
+// 把直通 sRGB RGBA8 图像数据转换为 vello_cpu 所需的预乘 Pixmap.
+pub(crate) fn premul_pixmap_from_rgba8(width: u16, height: u16, rgba: &[u8]) -> Pixmap {
+    let mut pixmap = Pixmap::new(width, height);
+    for (dst, chunk) in pixmap.data_mut().iter_mut().zip(rgba.as_chunks::<4>().0) {
+        let a = u16::from(chunk[3]);
+        let r = ((u16::from(chunk[0]) * a + 127) / 255) as u8;
+        let g = ((u16::from(chunk[1]) * a + 127) / 255) as u8;
+        let b = ((u16::from(chunk[2]) * a + 127) / 255) as u8;
+        *dst = PremulRgba8 {
+            r,
+            g,
+            b,
+            a: chunk[3],
+        };
+    }
+    pixmap
+}
