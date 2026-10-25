@@ -1,0 +1,140 @@
+//! Lazy, glitch-free, equality-short-circuiting derived [`Memo<T>`] handle.
+
+use std::fmt;
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+use crate::arena::SlotKey;
+use crate::graph::SourceKey;
+use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
+
+/// A lightweight `Copy` handle to a lazily cached derived computation.
+///
+/// `Memo<T>` only recomputes when read and at least one upstream dependency
+/// actually changed. If the recomputed value equals the previous cached value
+/// (`PartialEq`), downstream memos and effects skip re-running.
+///
+/// ```compile_fail
+/// use opale_reactive::Memo;
+/// fn assert_send<T: Send>() {}
+/// assert_send::<Memo<i32>>();
+/// ```
+///
+/// ```compile_fail
+/// use opale_reactive::Memo;
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<Memo<i32>>();
+/// ```
+pub struct Memo<T> {
+    runtime_id: RuntimeId,
+    key: SlotKey,
+    _marker: PhantomData<fn() -> T>,
+    _not_send_sync: PhantomData<*const ()>,
+}
+
+impl<T> Copy for Memo<T> {}
+
+impl<T> Clone for Memo<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> PartialEq for Memo<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.runtime_id == other.runtime_id && self.key == other.key
+    }
+}
+
+impl<T> Eq for Memo<T> {}
+
+impl<T> fmt::Debug for Memo<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Memo")
+            .field("runtime_id", &self.runtime_id)
+            .field("key", &self.key)
+            .finish()
+    }
+}
+
+impl<T: 'static> Memo<T> {
+    pub(crate) const fn new(runtime_id: RuntimeId, key: SlotKey) -> Self {
+        Self {
+            runtime_id,
+            key,
+            _marker: PhantomData,
+            _not_send_sync: PhantomData,
+        }
+    }
+
+    /// Read a clone of the derived value, refreshing if stale and subscribing the active observer.
+    pub fn get(self) -> T
+    where
+        T: Clone,
+    {
+        self.with(Clone::clone)
+    }
+
+    /// Read a clone of the derived value without subscribing the active observer.
+    pub fn get_untracked(self) -> T
+    where
+        T: Clone,
+    {
+        self.with_untracked(Clone::clone)
+    }
+
+    /// Read a clone of the derived value if this memo is alive in the active runtime.
+    pub fn try_get(self) -> Option<T>
+    where
+        T: Clone,
+    {
+        if !self.is_alive() {
+            return None;
+        }
+        Some(self.get_untracked())
+    }
+
+    /// Borrow the cached derived value inside `f`, refreshing if stale and subscribing.
+    pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
+        let (compute, version) = with_active_runtime(self.runtime_id, |rt| {
+            let version = rt.ensure_memo_fresh(self.key);
+            rt.track_source(SourceKey::Memo(self.key), version);
+            let graph = rt.graph.borrow();
+            let Some(node) = graph.memos.get(self.key) else {
+                panic!("cannot access a disposed Memo");
+            };
+            (Rc::clone(&node.compute), version)
+        });
+        let _ = version;
+        let borrowed = compute.borrow();
+        let Some(value) = borrowed.value_any().and_then(|v| v.downcast_ref::<T>()) else {
+            unreachable!("memo slot value must be populated and match Memo<T>");
+        };
+        f(value)
+    }
+
+    /// Borrow the cached derived value inside `f` without subscribing the active observer.
+    pub fn with_untracked<R>(self, f: impl FnOnce(&T) -> R) -> R {
+        let compute = with_active_runtime(self.runtime_id, |rt| {
+            let _ = rt.ensure_memo_fresh(self.key);
+            let graph = rt.graph.borrow();
+            let Some(node) = graph.memos.get(self.key) else {
+                panic!("cannot access a disposed Memo");
+            };
+            Rc::clone(&node.compute)
+        });
+        let borrowed = compute.borrow();
+        let Some(value) = borrowed.value_any().and_then(|v| v.downcast_ref::<T>()) else {
+            unreachable!("memo slot value must be populated and match Memo<T>");
+        };
+        f(value)
+    }
+
+    /// Whether this memo is still alive in the active runtime.
+    pub fn is_alive(self) -> bool {
+        try_with_active_runtime(self.runtime_id, |rt| {
+            Some(rt.graph.borrow().memos.contains(self.key))
+        })
+        .unwrap_or(false)
+    }
+}

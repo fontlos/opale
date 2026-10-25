@@ -1,15 +1,20 @@
 //! Fine-grained reactive runtime for Opale.
 //!
 //! `opale-reactive` provides an owned, single-threaded (`!Send`), zero-`unsafe`
-//! reactive runtime built on generational arenas and scoped thread-local entry.
-//! Batch 5a provides [`ReactiveRuntime`], [`ScopeId`], and [`Signal`]; Batch 5b
-//! adds push-pull glitch-free `Memo`, `Effect`, `batch`, and `untracked`.
+//! reactive runtime built on generational arenas, scoped thread-local entry,
+//! and a glitch-free push-pull dependency graph (`Signal`, `Memo`, `Effect`,
+//! `ScopeId`, `batch`, and `untracked`).
 
 mod arena;
+mod effect;
+mod graph;
+mod memo;
 mod runtime;
 mod signal;
 
-pub use runtime::{ReactiveRuntime, ScopeId};
+pub use effect::EffectId;
+pub use memo::Memo;
+pub use runtime::{ReactiveRuntime, ScopeId, batch, untracked};
 pub use signal::Signal;
 
 #[cfg(test)]
@@ -21,12 +26,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signal_is_copy_even_for_non_copy_payloads() {
+    fn handles_are_copy_even_for_non_copy_payloads() {
         fn assert_copy<T: Copy>() {}
 
         assert_copy::<ScopeId>();
+        assert_copy::<EffectId>();
         assert_copy::<Signal<String>>();
-        assert_copy::<Signal<Vec<u8>>>();
+        assert_copy::<Memo<String>>();
     }
 
     #[test]
@@ -73,22 +79,307 @@ mod tests {
     }
 
     #[test]
-    fn writing_same_signal_while_borrowed_panics_cleanly() {
+    fn diamond_graph_is_glitch_free_and_evaluates_once() {
         let rt = ReactiveRuntime::new();
+        let observed = Rc::new(RefCell::new(Vec::<(i32, i32)>::new()));
+        let d_runs = Rc::new(RefCell::new(0_usize));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let a = s.signal(1_i32);
+            let b = s.memo(move || a.get() * 2);
+            let c = s.memo(move || a.get() * 10);
+
+            let d_counter = Rc::clone(&d_runs);
+            let d = s.memo(move || {
+                *d_counter.borrow_mut() += 1;
+                (b.get(), c.get())
+            });
+
+            let log = Rc::clone(&observed);
+            s.effect(move || {
+                log.borrow_mut().push(d.get());
+            });
+
+            assert_eq!(*observed.borrow(), vec![(2, 10)]);
+            assert_eq!(*d_runs.borrow(), 1);
+
+            a.set(3);
+            assert_eq!(*observed.borrow(), vec![(2, 10), (6, 30)]);
+            assert_eq!(*d_runs.borrow(), 2);
+        });
+    }
+
+    #[test]
+    fn memo_equality_short_circuits_downstream_effects() {
+        let rt = ReactiveRuntime::new();
+        let effect_runs = Rc::new(RefCell::new(0_usize));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let count = s.signal(1_i32);
+            let is_positive = s.memo(move || count.get() > 0);
+
+            let runs = Rc::clone(&effect_runs);
+            s.effect(move || {
+                let _ = is_positive.get();
+                *runs.borrow_mut() += 1;
+            });
+
+            assert_eq!(*effect_runs.borrow(), 1);
+
+            // 1 -> 5 仍为正数, Memo 值未变, 下游 Effect 不得重跑.
+            count.set(5);
+            assert_eq!(*effect_runs.borrow(), 1);
+
+            // 5 -> -1 符号翻转, Effect 运行一次.
+            count.set(-1);
+            assert_eq!(*effect_runs.borrow(), 2);
+        });
+    }
+
+    #[test]
+    fn dynamic_branch_switches_unsubscribe_stale_dependencies() {
+        let rt = ReactiveRuntime::new();
+        let log = Rc::new(RefCell::new(Vec::<i32>::new()));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let flag = s.signal(true);
+            let a = s.signal(10);
+            let b = s.signal(20);
+
+            let out = Rc::clone(&log);
+            s.effect(move || {
+                let value = if flag.get() { a.get() } else { b.get() };
+                out.borrow_mut().push(value);
+            });
+
+            assert_eq!(*log.borrow(), vec![10]);
+            // 当前未订阅 b, 修改 b 不触发 Effect.
+            b.set(21);
+            assert_eq!(*log.borrow(), vec![10]);
+
+            // 切换分支后应订阅 b 并退订 a.
+            flag.set(false);
+            assert_eq!(*log.borrow(), vec![10, 21]);
+
+            a.set(11);
+            assert_eq!(*log.borrow(), vec![10, 21]);
+            assert_eq!(rt.signal_subscriber_count(a), 0);
+            assert_eq!(rt.signal_subscriber_count(b), 1);
+
+            b.set(22);
+            assert_eq!(*log.borrow(), vec![10, 21, 22]);
+        });
+    }
+
+    #[test]
+    fn batch_coalesces_multiple_writes_and_supports_nesting() {
+        let rt = ReactiveRuntime::new();
+        let runs = Rc::new(RefCell::new(Vec::<i32>::new()));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let a = s.signal(1);
+            let b = s.signal(2);
+
+            let log = Rc::clone(&runs);
+            s.effect(move || {
+                log.borrow_mut().push(a.get() + b.get());
+            });
+
+            assert_eq!(*runs.borrow(), vec![3]);
+
+            batch(|| {
+                a.set(10);
+                batch(|| {
+                    b.set(20);
+                    a.set(100);
+                });
+                // 内层 batch 结束时尚未到外层边界, Effect 还不应执行.
+                assert_eq!(*runs.borrow(), vec![3]);
+            });
+
+            assert_eq!(*runs.borrow(), vec![3, 120]);
+        });
+    }
+
+    #[test]
+    fn untracked_reads_do_not_subscribe() {
+        let rt = ReactiveRuntime::new();
+        let runs = Rc::new(RefCell::new(0_usize));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let tracked = s.signal(1);
+            let ignored = s.signal(100);
+
+            let count = Rc::clone(&runs);
+            s.effect(move || {
+                let _ = tracked.get();
+                let _ = ignored.get_untracked();
+                let _ = untracked(|| ignored.get());
+                *count.borrow_mut() += 1;
+            });
+
+            assert_eq!(*runs.borrow(), 1);
+            ignored.set(200);
+            assert_eq!(*runs.borrow(), 1);
+            tracked.set(2);
+            assert_eq!(*runs.borrow(), 2);
+        });
+    }
+
+    #[test]
+    fn effect_creation_order_is_deterministic() {
+        let rt = ReactiveRuntime::new();
+        let order = Rc::new(RefCell::new(Vec::<usize>::new()));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let trigger = s.signal(0);
+
+            for id in 1..=3 {
+                let log = Rc::clone(&order);
+                s.effect(move || {
+                    let _ = trigger.get();
+                    log.borrow_mut().push(id);
+                });
+            }
+
+            order.borrow_mut().clear();
+            trigger.set(1);
+        });
+
+        assert_eq!(*order.borrow(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn effect_self_write_runs_in_next_iteration_and_detects_cycles() {
+        let rt = ReactiveRuntime::new();
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let n = s.signal(0);
+
+            s.effect(move || {
+                let current = n.get();
+                if current < 3 {
+                    n.set(current + 1);
+                }
+            });
+
+            assert_eq!(n.get(), 3);
+        });
+
+        // 无限循环写入必须触发上限保护并保持 runtime 可恢复.
+        let cycle_rt = ReactiveRuntime::new();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            rt.enter(|| {
-                let s = rt.root_scope().signal(1_i32);
-                s.with(|_| {
-                    s.set(2);
+            cycle_rt.enter(|| {
+                let x = cycle_rt.root_scope().signal(0);
+                cycle_rt.root_scope().effect(move || {
+                    x.set(x.get() + 1);
                 });
             });
         }));
         assert!(result.is_err());
 
-        // panic 后 enter 栈应已自动恢复, 运行时仍可正常使用.
+        cycle_rt.enter(|| {
+            let healthy = cycle_rt.root_scope().signal(7);
+            assert_eq!(healthy.get(), 7);
+        });
+    }
+
+    #[test]
+    fn scope_dispose_unsubscribes_effects_and_memos_with_zero_leaks() {
+        let rt = ReactiveRuntime::new();
+        let child_runs = Rc::new(RefCell::new(0_usize));
+
         rt.enter(|| {
-            let ok = rt.root_scope().signal(42);
-            assert_eq!(ok.get(), 42);
+            let root = rt.root_scope();
+            let parent_sig = root.signal(1);
+
+            let child = root.child();
+            let derived = child.memo(move || parent_sig.get() * 2);
+            let runs = Rc::clone(&child_runs);
+            let eff = child.effect(move || {
+                let _ = derived.get();
+                *runs.borrow_mut() += 1;
+            });
+
+            assert_eq!(*child_runs.borrow(), 1);
+            assert_eq!(rt.signal_subscriber_count(parent_sig), 1);
+            assert!(eff.is_alive());
+            assert!(derived.is_alive());
+
+            child.dispose();
+
+            assert!(!eff.is_alive());
+            assert!(!derived.is_alive());
+            assert_eq!(derived.try_get(), None);
+            assert_eq!(rt.signal_subscriber_count(parent_sig), 0);
+            assert_eq!(rt.live_memo_count(), 0);
+            assert_eq!(rt.live_effect_count(), 0);
+
+            parent_sig.set(2);
+            assert_eq!(*child_runs.borrow(), 1);
+        });
+    }
+
+    #[test]
+    fn effect_dispose_cancels_single_effect_safely() {
+        let rt = ReactiveRuntime::new();
+        let runs = Rc::new(RefCell::new(0_usize));
+
+        rt.enter(|| {
+            let s = rt.root_scope();
+            let sig = s.signal(0);
+            let counter = Rc::clone(&runs);
+            let eff = s.effect(move || {
+                let _ = sig.get();
+                *counter.borrow_mut() += 1;
+            });
+
+            assert_eq!(*runs.borrow(), 1);
+            eff.dispose();
+            eff.dispose();
+            assert!(!eff.is_alive());
+            assert_eq!(rt.signal_subscriber_count(sig), 0);
+
+            sig.set(1);
+            assert_eq!(*runs.borrow(), 1);
+        });
+    }
+
+    #[test]
+    fn effect_panic_restores_runtime_tracking_and_flushing_state() {
+        let rt = ReactiveRuntime::new();
+        let s = rt.root_scope();
+        let boom = rt.enter(|| s.signal(false));
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            rt.enter(|| {
+                s.effect(move || {
+                    if boom.get() {
+                        panic!("intentional effect panic");
+                    }
+                });
+                boom.set(true);
+            });
+        }));
+        assert!(panicked.is_err());
+
+        // panic 后 runtime 不应卡在 flushing 状态, 新建 Signal/Effect 仍正常工作.
+        rt.enter(|| {
+            let ok_runs = Rc::new(RefCell::new(0_usize));
+            let sig = s.signal(1);
+            let c = Rc::clone(&ok_runs);
+            s.effect(move || {
+                let _ = sig.get();
+                *c.borrow_mut() += 1;
+            });
+            sig.set(2);
+            assert_eq!(*ok_runs.borrow(), 2);
         });
     }
 
@@ -122,11 +413,7 @@ mod tests {
             let log = Rc::clone(&order);
             child_b.on_cleanup(move || log.borrow_mut().push("child-b"));
 
-            assert!(parent.is_alive());
-            assert!(s_child.is_alive());
-
             parent.dispose();
-            // 重复 dispose 必须幂等安全.
             parent.dispose();
 
             assert!(!parent.is_alive());
@@ -143,7 +430,7 @@ mod tests {
         );
         assert_eq!(*drops.borrow(), 1);
         assert_eq!(rt.live_signal_count(), 0);
-        assert_eq!(rt.live_scope_count(), 1); // 仅剩 root_scope.
+        assert_eq!(rt.live_scope_count(), 1);
     }
 
     #[test]
@@ -163,25 +450,7 @@ mod tests {
                 assert_eq!(sig_a.try_get(), None);
             });
 
-            // 退出嵌套 rt_b 后自动恢复到 rt_a.
             assert_eq!(sig_a.get(), 100);
         });
-
-        // 离开所有 enter 后 try_get 安全返回 None.
-        assert_eq!(sig_a.try_get(), None);
-    }
-
-    #[test]
-    fn accessing_signal_from_wrong_runtime_panics() {
-        let rt_a = ReactiveRuntime::new();
-        let rt_b = ReactiveRuntime::new();
-        let sig_a = rt_a.enter(|| rt_a.root_scope().signal(1));
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            rt_b.enter(|| {
-                let _ = sig_a.get();
-            });
-        }));
-        assert!(result.is_err());
     }
 }

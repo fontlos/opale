@@ -6,8 +6,9 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::Signal;
 use crate::arena::{Arena, SlotKey};
+use crate::graph::{DepGraph, MemoCompute, ObserverKey, TypedMemo};
+use crate::{EffectId, Memo, Signal};
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -35,6 +36,8 @@ pub(crate) struct ScopeNode {
     parent: Option<SlotKey>,
     children: Vec<SlotKey>,
     signals: Vec<SlotKey>,
+    memos: Vec<SlotKey>,
+    effects: Vec<SlotKey>,
     cleanups: Vec<Box<dyn FnOnce()>>,
 }
 
@@ -44,6 +47,8 @@ impl ScopeNode {
             parent,
             children: Vec::new(),
             signals: Vec::new(),
+            memos: Vec::new(),
+            effects: Vec::new(),
             cleanups: Vec::new(),
         }
     }
@@ -55,6 +60,8 @@ pub(crate) struct RuntimeInner {
     pub(crate) id: RuntimeId,
     pub(crate) signals: RefCell<Arena<SignalSlot>>,
     pub(crate) scopes: RefCell<Arena<ScopeNode>>,
+    pub(crate) graph: RefCell<DepGraph>,
+    pub(crate) tracking: RefCell<Vec<Option<ObserverKey>>>,
 }
 
 impl RuntimeInner {
@@ -65,6 +72,8 @@ impl RuntimeInner {
             id,
             signals: RefCell::new(Arena::new()),
             scopes: RefCell::new(scopes),
+            graph: RefCell::new(DepGraph::new()),
+            tracking: RefCell::new(Vec::new()),
         };
         (inner, root_key)
     }
@@ -82,11 +91,44 @@ impl RuntimeInner {
         key
     }
 
+    pub(crate) fn create_memo<T: PartialEq + 'static>(
+        &self,
+        scope: SlotKey,
+        f: impl Fn() -> T + 'static,
+    ) -> SlotKey {
+        let mut scopes = self.scopes.borrow_mut();
+        let Some(scope_node) = scopes.get_mut(scope) else {
+            panic!("cannot create memo in a disposed ScopeId");
+        };
+        let compute: Rc<RefCell<dyn MemoCompute>> = Rc::new(RefCell::new(TypedMemo::new(f)));
+        let key = self.graph.borrow_mut().insert_memo(compute);
+        scope_node.memos.push(key);
+        key
+    }
+
+    pub(crate) fn create_effect(&self, scope: SlotKey, f: impl FnMut() + 'static) -> SlotKey {
+        let key = {
+            let mut scopes = self.scopes.borrow_mut();
+            let Some(scope_node) = scopes.get_mut(scope) else {
+                panic!("cannot create effect in a disposed ScopeId");
+            };
+            let callback: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(f));
+            let key = self.graph.borrow_mut().insert_effect(callback);
+            scope_node.effects.push(key);
+            key
+        };
+        // 首次注册 Effect 时若不在 batch/flush 中, 立即执行一次以建立初始依赖订阅.
+        self.maybe_flush();
+        key
+    }
+
     pub(crate) fn dispose_scope(&self, root: SlotKey) {
         // 先在极短借用期内把整棵子作用域树从 arena 中拆出, 再执行用户清理与 Drop,
         // 避免 on_cleanup 或 Drop 内部重入访问 runtime 引发 RefCell 借用冲突.
         let mut cleanups_lifo: Vec<Box<dyn FnOnce()>> = Vec::new();
         let mut signal_keys: Vec<SlotKey> = Vec::new();
+        let mut memo_keys: Vec<SlotKey> = Vec::new();
+        let mut effect_keys: Vec<SlotKey> = Vec::new();
 
         {
             let mut scopes = self.scopes.borrow_mut();
@@ -109,16 +151,34 @@ impl RuntimeInner {
                     while let Some(cleanup) = node.cleanups.pop() {
                         cleanups_lifo.push(cleanup);
                     }
+                    effect_keys.extend(node.effects);
+                    memo_keys.extend(node.memos);
                     signal_keys.extend(node.signals);
                 }
             }
         }
 
+        // 先注销 Effect 与 Memo 及其依赖边, 确保后续清理或信号释放不会误触发已卸载的 Effect.
+        let (removed_effects, removed_memos) = {
+            let mut graph = self.graph.borrow_mut();
+            let effects: Vec<_> = effect_keys
+                .into_iter()
+                .filter_map(|key| graph.remove_effect(key))
+                .collect();
+            let memos: Vec<_> = memo_keys
+                .into_iter()
+                .filter_map(|key| graph.remove_memo(key))
+                .collect();
+            for &sig_key in &signal_keys {
+                graph.remove_signal_subscribers(sig_key);
+            }
+            (effects, memos)
+        };
+
         for cleanup in cleanups_lifo {
             cleanup();
         }
 
-        // 先把 Rc<RefCell<dyn Any>> 移出 arena 再统一释放, 确保值 Drop 时 arena 借用已归还.
         let removed_values: Vec<Rc<RefCell<dyn Any>>> = {
             let mut signals = self.signals.borrow_mut();
             signal_keys
@@ -126,6 +186,9 @@ impl RuntimeInner {
                 .filter_map(|key| signals.remove(key).map(|slot| slot.value))
                 .collect()
         };
+
+        drop(removed_effects);
+        drop(removed_memos);
         drop(removed_values);
     }
 }
@@ -150,23 +213,27 @@ impl Drop for EnterGuard {
     }
 }
 
+pub(crate) fn with_current_runtime<R>(f: impl FnOnce(&RuntimeInner) -> R) -> R {
+    let runtime = ACTIVE_RUNTIMES.with(|stack| {
+        let stack = stack.borrow();
+        let Some(active) = stack.last() else {
+            panic!("reactive operation called outside ReactiveRuntime::enter");
+        };
+        Rc::clone(active)
+    });
+    f(&runtime)
+}
+
 pub(crate) fn with_active_runtime<R>(
     expected_id: RuntimeId,
     f: impl FnOnce(&RuntimeInner) -> R,
 ) -> R {
-    let runtime = ACTIVE_RUNTIMES.with(|stack| {
-        let stack = stack.borrow();
-        let Some(active) = stack.last() else {
-            panic!("reactive handle accessed outside ReactiveRuntime::enter");
-        };
-        Rc::clone(active)
-    });
-
-    if runtime.id != expected_id {
-        panic!("reactive handle belongs to a different ReactiveRuntime");
-    }
-
-    f(&runtime)
+    with_current_runtime(|runtime| {
+        if runtime.id != expected_id {
+            panic!("reactive handle belongs to a different ReactiveRuntime");
+        }
+        f(runtime)
+    })
 }
 
 pub(crate) fn try_with_active_runtime<R>(
@@ -183,6 +250,20 @@ pub(crate) fn try_with_active_runtime<R>(
     }
 
     f(&runtime)
+}
+
+/// Execute `f` while coalescing all signal writes into a single flush on exit.
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn batch<R>(f: impl FnOnce() -> R) -> R {
+    with_current_runtime(|rt| rt.run_batch(f))
+}
+
+/// Execute `f` with automatic dependency tracking suspended.
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn untracked<R>(f: impl FnOnce() -> R) -> R {
+    with_current_runtime(|rt| rt.run_untracked(f))
 }
 
 /// An owned, single-threaded reactive runtime.
@@ -231,6 +312,16 @@ impl ReactiveRuntime {
         f()
     }
 
+    /// Enter this runtime and coalesce all signal writes inside `f` into a single flush.
+    pub fn batch<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.enter(|| self.inner.run_batch(f))
+    }
+
+    /// Enter this runtime and flush any queued effects immediately.
+    pub fn flush(&self) {
+        self.enter(|| self.inner.flush());
+    }
+
     #[cfg(test)]
     pub(crate) fn live_signal_count(&self) -> usize {
         self.inner.signals.borrow().len()
@@ -239,6 +330,26 @@ impl ReactiveRuntime {
     #[cfg(test)]
     pub(crate) fn live_scope_count(&self) -> usize {
         self.inner.scopes.borrow().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_memo_count(&self) -> usize {
+        self.inner.graph.borrow().memos.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_effect_count(&self) -> usize {
+        self.inner.graph.borrow().effects.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signal_subscriber_count<T: 'static>(&self, signal: Signal<T>) -> usize {
+        self.inner
+            .graph
+            .borrow()
+            .subscribers
+            .get(&crate::graph::SourceKey::Signal(signal.key()))
+            .map_or(0, Vec::len)
     }
 }
 
@@ -250,7 +361,7 @@ impl Default for ReactiveRuntime {
 
 impl Drop for ReactiveRuntime {
     fn drop(&mut self) {
-        // 销毁运行时时自动级联清理根作用域下的全部回调与值.
+        // 销毁运行时时自动级联清理根作用域下的全部回调, 订阅与值.
         self.enter(|| {
             self.inner.dispose_scope(self.root_scope.key);
         });
@@ -259,9 +370,9 @@ impl Drop for ReactiveRuntime {
 
 /// A lightweight `Copy` handle identifying a lifetime scope in a [`ReactiveRuntime`].
 ///
-/// Disposing a `ScopeId` cascades bottom-up to all child scopes, runs
-/// registered [`on_cleanup`](ScopeId::on_cleanup) callbacks in LIFO order, and
-/// frees all owned signals.
+/// Disposing a `ScopeId` cascades bottom-up to all child scopes, unsubscribes
+/// owned effects and memos, runs [`on_cleanup`](ScopeId::on_cleanup) callbacks
+/// in LIFO order, and frees all owned signals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ScopeId {
     runtime_id: RuntimeId,
@@ -298,6 +409,25 @@ impl ScopeId {
         with_active_runtime(self.runtime_id, |rt| {
             let key = rt.create_signal(self.key, value);
             Signal::new(self.runtime_id, key)
+        })
+    }
+
+    /// Allocate a lazy, glitch-free derived [`Memo`] owned by this scope.
+    pub fn memo<T: PartialEq + 'static>(self, f: impl Fn() -> T + 'static) -> Memo<T> {
+        with_active_runtime(self.runtime_id, |rt| {
+            let key = rt.create_memo(self.key, f);
+            Memo::new(self.runtime_id, key)
+        })
+    }
+
+    /// Register a reactive side effect owned by this scope.
+    ///
+    /// Runs once immediately (or at the end of an active `batch`) to record
+    /// initial dependencies, and re-runs whenever any dependency changes.
+    pub fn effect(self, f: impl FnMut() + 'static) -> EffectId {
+        with_active_runtime(self.runtime_id, |rt| {
+            let key = rt.create_effect(self.key, f);
+            EffectId::new(self.runtime_id, key)
         })
     }
 

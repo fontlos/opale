@@ -7,6 +7,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::arena::SlotKey;
+use crate::graph::SourceKey;
 use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
 
 /// A lightweight `Copy` handle to a reactive value owned by a [`ScopeId`](crate::ScopeId).
@@ -67,6 +68,11 @@ impl<T: 'static> Signal<T> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn key(self) -> SlotKey {
+        self.key
+    }
+
     /// Read a clone of the signal's value, subscribing the active observer if any.
     pub fn get(self) -> T
     where
@@ -96,13 +102,17 @@ impl<T: 'static> Signal<T> {
     /// Reading or writing *other* signals inside `f` is always safe because
     /// the outer arena borrow is released before `f` runs.
     pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
-        // TODO(Batch 5b): 接入当前 tracking 栈, 在 Memo/Effect 求值期内自动登记依赖边.
-        self.with_untracked(f)
+        let cell = self.clone_cell_and_track(true);
+        let borrowed = cell.borrow();
+        let Some(value) = borrowed.downcast_ref::<T>() else {
+            unreachable!("signal slot type must match Signal<T>");
+        };
+        f(value)
     }
 
     /// Borrow the signal's value inside `f` without subscribing to changes.
     pub fn with_untracked<R>(self, f: impl FnOnce(&T) -> R) -> R {
-        let cell = self.clone_cell();
+        let cell = self.clone_cell_and_track(false);
         let borrowed = cell.borrow();
         let Some(value) = borrowed.downcast_ref::<T>() else {
             unreachable!("signal slot type must match Signal<T>");
@@ -133,7 +143,7 @@ impl<T: 'static> Signal<T> {
     where
         T: PartialEq,
     {
-        let cell = self.clone_cell();
+        let cell = self.clone_cell_and_track(false);
         let changed = {
             let mut borrowed = cell.try_borrow_mut().unwrap_or_else(|_| {
                 panic!("cannot write to a Signal while it is already borrowed");
@@ -150,14 +160,14 @@ impl<T: 'static> Signal<T> {
         };
 
         if changed {
-            self.bump_version();
+            self.notify_changed();
         }
         changed
     }
 
-    /// Mutate the signal's value in place and advance its version.
+    /// Mutate the signal's value in place and notify dependents.
     pub fn update(self, f: impl FnOnce(&mut T)) {
-        let cell = self.clone_cell();
+        let cell = self.clone_cell_and_track(false);
         {
             let mut borrowed = cell.try_borrow_mut().unwrap_or_else(|_| {
                 panic!("cannot write to a Signal while it is already borrowed");
@@ -167,7 +177,7 @@ impl<T: 'static> Signal<T> {
             };
             f(slot);
         }
-        self.bump_version();
+        self.notify_changed();
     }
 
     /// Return the monotonic write version of this signal.
@@ -189,25 +199,38 @@ impl<T: 'static> Signal<T> {
         .unwrap_or(false)
     }
 
-    fn clone_cell(self) -> Rc<RefCell<dyn Any>> {
+    fn clone_cell_and_track(self, track: bool) -> Rc<RefCell<dyn Any>> {
         // 瞬时借用外层 arena 并克隆出该槽位的 Rc, 随后立刻释放外层借用,
         // 保证用户闭包内部嵌套读写其他任意信号绝不触发外层 RefCell 冲突.
         with_active_runtime(self.runtime_id, |rt| {
-            let signals = rt.signals.borrow();
-            let Some(slot) = signals.get(self.key) else {
-                panic!("cannot access a disposed Signal");
+            let (cell, version) = {
+                let signals = rt.signals.borrow();
+                let Some(slot) = signals.get(self.key) else {
+                    panic!("cannot access a disposed Signal");
+                };
+                (Rc::clone(&slot.value), slot.version)
             };
-            Rc::clone(&slot.value)
+            if track {
+                rt.track_source(SourceKey::Signal(self.key), version);
+            }
+            cell
         })
     }
 
-    fn bump_version(self) {
+    fn notify_changed(self) {
         with_active_runtime(self.runtime_id, |rt| {
-            let mut signals = rt.signals.borrow_mut();
-            if let Some(slot) = signals.get_mut(self.key) {
-                slot.version = slot.version.wrapping_add(1);
+            {
+                let mut signals = rt.signals.borrow_mut();
+                if let Some(slot) = signals.get_mut(self.key) {
+                    slot.version = slot.version.wrapping_add(1);
+                } else {
+                    return;
+                }
             }
+            rt.graph
+                .borrow_mut()
+                .propagate_dirty(SourceKey::Signal(self.key));
+            rt.maybe_flush();
         });
-        // TODO(Batch 5b): 推送脏标记给下游 Memo/Effect 并触发微队列 flush.
     }
 }
