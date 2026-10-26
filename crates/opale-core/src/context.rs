@@ -1,31 +1,66 @@
-//! Contexts passed to widgets during layout, painting and event handling.
+//! Scoped contexts passed to widgets during layout, painting, and event dispatch.
 
-// Widgets 接收到的来自引擎的短期借用, 不应该储存上下文, 只保留它们拥有的数据.
-
-use kurbo::Rect;
+use kurbo::{Point, Rect, Size};
 use opale_scene::Scene;
 
-use crate::{Notifier, Viewport};
+use crate::{BoxConstraints, NodeId, Notifier, UiTree, Viewport};
 
-/// Context available while a widget computes its layout.
+/// Context available while a widget computes its layout and places its children.
 pub struct LayoutCx<'a> {
+    tree: &'a mut UiTree,
+    node_id: NodeId,
     viewport: &'a Viewport,
 }
 
 impl<'a> LayoutCx<'a> {
-    // 0.7 由 taffy 驱动布局; measure 回调在文本接入时才会用到, 先保留构造器.
-    #[allow(dead_code)]
-    pub(crate) fn new(viewport: &'a Viewport) -> Self {
-        Self { viewport }
+    pub(crate) fn new(tree: &'a mut UiTree, node_id: NodeId, viewport: &'a Viewport) -> Self {
+        Self {
+            tree,
+            node_id,
+            viewport,
+        }
     }
 
     /// The window viewport for this layout pass.
     pub fn viewport(&self) -> &Viewport {
         self.viewport
     }
+
+    /// The identifier of the widget currently being laid out.
+    pub fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
+    /// Snapshot of this node's direct child identifiers in visual order.
+    pub fn children(&self) -> Vec<NodeId> {
+        self.tree
+            .children(self.node_id)
+            .map(ToOwned::to_owned)
+            .unwrap_or_default()
+    }
+
+    /// Query the flex grow factor reported by a direct child widget.
+    pub fn child_flex(&self, child: NodeId) -> f64 {
+        self.tree.node_flex_factor(child)
+    }
+
+    /// Lay out a child under `bc`, returning its cached size in O(1) if clean and unchanged.
+    pub fn layout_child(&mut self, child: NodeId, bc: BoxConstraints) -> Size {
+        self.tree.layout_node(child, bc, self.viewport)
+    }
+
+    /// Position a child relative to this node's top-left corner.
+    pub fn place_child(&mut self, child: NodeId, origin: Point) {
+        self.tree.set_relative_origin(child, origin);
+    }
+
+    /// Read the last computed size of `child`.
+    pub fn child_size(&self, child: NodeId) -> Size {
+        self.tree.node_size(child)
+    }
 }
 
-/// Context available while a widget paints into the scene.
+/// Context available while a widget records drawing operations into a [`Scene`].
 pub struct PaintCx<'a> {
     scene: &'a mut Scene,
     bounds: Rect,
@@ -41,7 +76,7 @@ impl<'a> PaintCx<'a> {
         self.scene
     }
 
-    /// The widget's layout rectangle in logical pixels.
+    /// The widget's laid-out rectangle in logical window coordinates.
     pub fn bounds(&self) -> Rect {
         self.bounds
     }

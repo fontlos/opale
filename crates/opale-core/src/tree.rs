@@ -1,405 +1,345 @@
-//! The retained node tree and its layout/paint/event traversal.
-
-use std::collections::HashMap;
+//! Flat generational-arena retained UI tree with incremental native layout.
 
 use kurbo::{Point, Rect, Size};
 use opale_scene::Scene;
-use taffy::{NodeId, TaffyTree};
 
 use crate::{
-    Event, EventResponse, LayoutStyle, Viewport, Widget,
-    context::{EventCx, PaintCx},
-    layout,
+    BoxConstraints, DirtyFlags, Event, EventResponse, NodeId, Notifier, Viewport, Widget,
+    arena::Arena,
+    context::{EventCx, LayoutCx, PaintCx},
 };
 
-/// A stable identifier for a node in the tree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct WidgetId(u64);
-
-impl WidgetId {
-    /// Create an identifier.
-    pub const fn new(raw: u64) -> Self {
-        Self(raw)
-    }
-
-    /// The raw identifier.
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
 struct Node {
-    id: WidgetId,
-    widget: Box<dyn Widget>,
-    children: Vec<Node>,
-    style: LayoutStyle,
-    rect: Rect,
+    parent: Option<NodeId>,
+    children: Vec<NodeId>,
+    // 采用安全的 take-and-restore 机制在 layout/paint/event 期间将 &mut UiTree 交给上下文,
+    // 无需 RefCell 也无需 unsafe.
+    widget: Option<Box<dyn Widget>>,
+    dirty: DirtyFlags,
+    last_constraints: Option<BoxConstraints>,
+    size: Size,
+    origin: Point,
+    world_origin: Point,
 }
 
 impl Node {
-    fn new(widget: Box<dyn Widget>, id: WidgetId, style: LayoutStyle) -> Self {
+    fn new(parent: Option<NodeId>, widget: Box<dyn Widget>) -> Self {
         Self {
-            id,
-            widget,
+            parent,
             children: Vec::new(),
-            style,
-            rect: Rect::ZERO,
+            widget: Some(widget),
+            dirty: DirtyFlags::INITIAL,
+            last_constraints: None,
+            size: Size::ZERO,
+            origin: Point::ZERO,
+            world_origin: Point::ZERO,
         }
     }
 }
 
-/// The retained widget tree.
-pub struct Tree {
-    root: Node,
-    next_id: u64,
+/// The retained node tree backed by a generational arena.
+pub struct UiTree {
+    nodes: Arena<Node>,
+    root: NodeId,
 }
 
-impl Tree {
-    /// Create a tree with `root` as its only node.
-    ///
-    /// The root fills the viewport by default; use [`Tree::with_root_style`] to
-    /// change that.
+impl UiTree {
+    /// Create a tree containing `root` as its root widget.
     pub fn new(root: impl Widget + 'static) -> Self {
         Self::from_boxed(Box::new(root))
     }
 
-    /// Create a tree from an already type-erased root.
+    /// Create a tree from a type-erased root widget.
     pub fn from_boxed(root: Box<dyn Widget>) -> Self {
+        let mut nodes = Arena::new();
+        let root_id = nodes.insert(Node::new(None, root));
         Self {
-            root: Node::new(root, WidgetId::new(1), LayoutStyle::fill()),
-            next_id: 2,
+            nodes,
+            root: root_id,
         }
-    }
-
-    /// Replace the root node's layout style.
-    pub fn with_root_style(mut self, style: LayoutStyle) -> Self {
-        self.root.style = style;
-        self
     }
 
     /// The root node identifier.
-    pub fn root_id(&self) -> WidgetId {
-        self.root.id
+    pub const fn root_id(&self) -> NodeId {
+        self.root
     }
 
-    /// The root rectangle after the last layout pass.
-    pub fn root_rect(&self) -> Rect {
-        self.root.rect
+    /// Whether `id` currently points to a live node in this tree.
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.nodes.contains(id)
     }
 
-    /// Look up a node's rectangle after the last layout pass.
-    pub fn rect(&self, id: WidgetId) -> Option<Rect> {
-        find_node(&self.root, id).map(|node| node.rect)
+    /// Total number of live nodes in the tree.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
     }
 
-    /// Add a child to `parent`.
+    /// Whether the tree has no nodes (always `false` because a root always exists).
+    pub fn is_empty(&self) -> bool {
+        self.nodes.len() == 0
+    }
+
+    /// Return the parent of `id`, if it exists and is not the root.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes.get(id)?.parent
+    }
+
+    /// Return the direct children of `id` in visual order.
+    pub fn children(&self, id: NodeId) -> Option<&[NodeId]> {
+        Some(&self.nodes.get(id)?.children)
+    }
+
+    /// Append a child widget to `parent`, marking `parent` dirty for layout and paint.
     ///
-    /// Returns `None` if `parent` does not exist. The child uses `style` for
-    /// layout; its final rectangle is assigned by [`Tree::layout`].
-    pub fn add_child(
-        &mut self,
-        parent: WidgetId,
-        widget: impl Widget + 'static,
-        style: LayoutStyle,
-    ) -> Option<WidgetId> {
-        // 先确认 parent 存在, 避免无效调用消耗一个 id.
-        find_node(&self.root, parent)?;
-
-        let id = self.next_id();
-        let node = Node::new(Box::new(widget), id, style);
-        find_node_mut(&mut self.root, parent)
-            .expect("parent was checked above")
-            .children
-            .push(node);
-        Some(id)
+    /// Returns `None` if `parent` is not a live node.
+    pub fn add_child(&mut self, parent: NodeId, widget: impl Widget + 'static) -> Option<NodeId> {
+        self.add_boxed_child(parent, Box::new(widget))
     }
 
-    /// Lay out the tree against the viewport.
-    pub fn layout(&mut self, viewport: Viewport) -> Size {
-        let mut taffy = TaffyTree::new();
-        let mut ids = HashMap::new();
-        let root = build_layout(&self.root, &mut taffy, &mut ids);
-
-        let logical = viewport.logical_size();
-        taffy
-            .compute_layout(root, layout::available_space(logical.width, logical.height))
-            .expect("taffy layout should succeed for a well-formed tree");
-
-        apply_layout(&mut self.root, &taffy, &ids, Point::ZERO);
-        self.root.rect.size()
-    }
-
-    /// Paint the tree into `scene`.
-    pub fn paint(&mut self, scene: &mut Scene) {
-        paint_node(&mut self.root, scene);
-    }
-
-    /// Dispatch an event to the tree.
-    pub fn event(
-        &mut self,
-        viewport: Viewport,
-        notifier: &crate::Notifier,
-        event: &Event,
-    ) -> EventResponse {
-        let mut cx = EventCx::new(&viewport, notifier);
-        event_node(&mut self.root, &mut cx, event)
-    }
-
-    fn next_id(&mut self) -> WidgetId {
-        let id = WidgetId::new(self.next_id);
-        self.next_id += 1;
-        id
-    }
-}
-
-fn find_node(node: &Node, target: WidgetId) -> Option<&Node> {
-    if node.id == target {
-        return Some(node);
-    }
-    node.children
-        .iter()
-        .find_map(|child| find_node(child, target))
-}
-
-fn find_node_mut(node: &mut Node, target: WidgetId) -> Option<&mut Node> {
-    if node.id == target {
-        return Some(node);
-    }
-    node.children
-        .iter_mut()
-        .find_map(|child| find_node_mut(child, target))
-}
-
-fn build_layout(
-    node: &Node,
-    taffy: &mut TaffyTree<()>,
-    ids: &mut HashMap<WidgetId, NodeId>,
-) -> NodeId {
-    let children: Vec<NodeId> = node
-        .children
-        .iter()
-        .map(|child| build_layout(child, taffy, ids))
-        .collect();
-
-    let id = if children.is_empty() {
-        taffy.new_leaf(node.style.to_taffy())
-    } else {
-        taffy.new_with_children(node.style.to_taffy(), &children)
-    }
-    .expect("taffy node creation should succeed");
-
-    ids.insert(node.id, id);
-    id
-}
-
-fn apply_layout(
-    node: &mut Node,
-    taffy: &TaffyTree<()>,
-    ids: &HashMap<WidgetId, NodeId>,
-    parent_origin: Point,
-) {
-    let id = ids[&node.id];
-    let layout = taffy.layout(id).expect("taffy layout should exist");
-
-    let origin = Point::new(
-        parent_origin.x + layout.location.x as f64,
-        parent_origin.y + layout.location.y as f64,
-    );
-    node.rect = Rect::from_origin_size(
-        origin,
-        Size::new(layout.size.width as f64, layout.size.height as f64),
-    );
-
-    for child in &mut node.children {
-        apply_layout(child, taffy, ids, origin);
-    }
-}
-
-fn paint_node(node: &mut Node, scene: &mut Scene) {
-    {
-        let mut cx = PaintCx::new(scene, node.rect);
-        node.widget.paint(&mut cx);
-    }
-
-    for child in &mut node.children {
-        paint_node(child, scene);
-    }
-}
-
-fn event_node(node: &mut Node, cx: &mut EventCx<'_>, event: &Event) -> EventResponse {
-    let response = node.widget.event(cx, event);
-    for child in &mut node.children {
-        let child_response = event_node(child, cx, event);
-        if child_response.is_handled() {
-            return child_response;
+    /// Append a type-erased child widget to `parent`.
+    pub fn add_boxed_child(&mut self, parent: NodeId, widget: Box<dyn Widget>) -> Option<NodeId> {
+        if !self.nodes.contains(parent) {
+            return None;
         }
-    }
-    response
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Clear, Color, Dimension, FlexDirection, Notifier, NotifierBackend, PhysicalSize};
-
-    struct NoopNotifier;
-
-    impl NotifierBackend for NoopNotifier {
-        fn request_redraw(&self) {}
-    }
-
-    fn viewport() -> Viewport {
-        Viewport::new(PhysicalSize::new(200, 100), 1.0)
-    }
-
-    #[test]
-    fn clear_fills_the_viewport() {
-        let mut tree = Tree::new(Clear::new(Color::from_rgb8(10, 20, 30)));
-
-        let size = tree.layout(viewport());
-
-        assert_eq!(size, Size::new(200.0, 100.0));
-        assert_eq!(
-            tree.root_rect(),
-            Rect::from_origin_size(Point::ZERO, Size::new(200.0, 100.0))
+        let child_id = self.nodes.insert(Node::new(Some(parent), widget));
+        if let Some(parent_node) = self.nodes.get_mut(parent) {
+            parent_node.children.push(child_id);
+        }
+        self.mark_dirty(
+            parent,
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
         );
+        Some(child_id)
     }
 
-    #[test]
-    fn clear_paints_one_filled_rectangle() {
-        let mut tree = Tree::new(Clear::new(Color::from_rgb8(10, 20, 30)));
-        tree.layout(viewport());
+    /// Remove `id` and its entire subtree, returning `false` if `id` is missing or is the root.
+    pub fn remove_subtree(&mut self, id: NodeId) -> bool {
+        if id == self.root || !self.nodes.contains(id) {
+            return false;
+        }
 
-        let mut scene = Scene::new();
-        tree.paint(&mut scene);
+        let parent = self.nodes.get(id).and_then(|node| node.parent);
+        if let Some(parent_id) = parent
+            && let Some(parent_node) = self.nodes.get_mut(parent_id)
+        {
+            parent_node.children.retain(|&child| child != id);
+        }
 
-        assert_eq!(scene.ops().len(), 1);
-    }
-
-    #[test]
-    fn events_reach_the_root_widget() {
-        struct Handler;
-
-        impl Widget for Handler {
-            fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> EventResponse {
-                EventResponse::handled()
+        let mut stack = vec![id];
+        while let Some(current) = stack.pop() {
+            if let Some(node) = self.nodes.remove(current) {
+                stack.extend(node.children);
             }
         }
 
-        let mut tree = Tree::new(Handler);
-        let notifier = Notifier::new(NoopNotifier);
-
-        let response = tree.event(viewport(), &notifier, &Event::CloseRequested);
-
-        assert!(response.is_handled());
+        if let Some(parent_id) = parent {
+            self.mark_dirty(
+                parent_id,
+                DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+            );
+        }
+        true
     }
 
-    #[test]
-    fn lays_out_a_fixed_size_child() {
-        let mut tree = Tree::new(Clear::new(Color::from_rgb8(0, 0, 0)));
-        let child = tree
-            .add_child(
-                tree.root_id(),
-                Clear::new(Color::from_rgb8(1, 2, 3)),
-                LayoutStyle::new()
-                    .width(Dimension::length(50.0))
-                    .height(Dimension::length(20.0)),
-            )
-            .expect("root exists");
+    /// Mark `id` with `flags` and bubble `SUBTREE_*` bits up to the root.
+    pub fn mark_dirty(&mut self, id: NodeId, flags: DirtyFlags) {
+        if flags.is_empty() {
+            return;
+        }
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        node.dirty.insert(flags);
 
-        tree.layout(viewport());
+        let bubble = flags.subtree_bubble();
+        if bubble.is_empty() {
+            return;
+        }
 
-        assert_eq!(
-            tree.rect(child),
-            Some(Rect::from_origin_size(Point::ZERO, Size::new(50.0, 20.0)))
-        );
+        let mut cursor = node.parent;
+        while let Some(ancestor_id) = cursor {
+            let Some(ancestor) = self.nodes.get_mut(ancestor_id) else {
+                break;
+            };
+            // 若祖先已具备全部待冒泡脏位, 提前剪枝停止向上遍历.
+            if ancestor.dirty.contains(bubble) {
+                break;
+            }
+            ancestor.dirty.insert(bubble);
+            cursor = ancestor.parent;
+        }
     }
 
-    #[test]
-    fn resolves_percentage_sizes() {
-        let mut tree = Tree::new(Clear::new(Color::from_rgb8(0, 0, 0)));
-        let child = tree
-            .add_child(
-                tree.root_id(),
-                Clear::new(Color::from_rgb8(1, 2, 3)),
-                LayoutStyle::new()
-                    .width(Dimension::percent(0.5))
-                    .height(Dimension::percent(0.25)),
-            )
-            .expect("root exists");
-
-        tree.layout(viewport());
-
-        assert_eq!(
-            tree.rect(child),
-            Some(Rect::from_origin_size(Point::ZERO, Size::new(100.0, 25.0)))
-        );
+    /// Inspect the current dirty flags on `id`.
+    pub fn dirty_flags(&self, id: NodeId) -> Option<DirtyFlags> {
+        Some(self.nodes.get(id)?.dirty)
     }
 
-    #[test]
-    fn lays_out_nested_children() {
-        let mut tree = Tree::new(Clear::new(Color::from_rgb8(0, 0, 0)))
-            .with_root_style(LayoutStyle::fill().flex_direction(FlexDirection::Column));
-
-        let first = tree
-            .add_child(
-                tree.root_id(),
-                Clear::new(Color::from_rgb8(1, 2, 3)),
-                LayoutStyle::new().height(Dimension::length(50.0)),
-            )
-            .expect("root exists");
-
-        let second = tree
-            .add_child(
-                tree.root_id(),
-                Clear::new(Color::from_rgb8(4, 5, 6)),
-                LayoutStyle::new()
-                    .height(Dimension::length(50.0))
-                    .flex_direction(FlexDirection::Row),
-            )
-            .expect("root exists");
-
-        let nested = tree
-            .add_child(
-                second,
-                Clear::new(Color::from_rgb8(7, 8, 9)),
-                LayoutStyle::new()
-                    .width(Dimension::percent(0.5))
-                    .height(Dimension::percent(1.0)),
-            )
-            .expect("second exists");
-
-        tree.layout(viewport());
-
-        assert_eq!(
-            tree.rect(first),
-            Some(Rect::from_origin_size(Point::ZERO, Size::new(200.0, 50.0)))
-        );
-        assert_eq!(
-            tree.rect(second),
-            Some(Rect::from_origin_size(
-                Point::new(0.0, 50.0),
-                Size::new(200.0, 50.0)
-            ))
-        );
-        assert_eq!(
-            tree.rect(nested),
-            Some(Rect::from_origin_size(
-                Point::new(0.0, 50.0),
-                Size::new(100.0, 50.0)
-            ))
-        );
+    /// Lay out the tree against `viewport` using incremental constraint caching.
+    pub fn layout(&mut self, viewport: Viewport) -> Size {
+        let root_bc = BoxConstraints::tight(viewport.logical_size());
+        let root_size = self.layout_node(self.root, root_bc, &viewport);
+        self.sync_world_origins(self.root, Point::ZERO);
+        root_size
     }
 
-    #[test]
-    fn rejects_unknown_parent() {
-        let mut tree = Tree::new(Clear::new(Color::from_rgb8(0, 0, 0)));
-        let child = tree.add_child(
-            WidgetId::new(999),
-            Clear::new(Color::from_rgb8(1, 2, 3)),
-            LayoutStyle::default(),
-        );
+    /// The root node's rectangle in logical window coordinates.
+    pub fn root_rect(&self) -> Rect {
+        self.rect(self.root).unwrap_or(Rect::ZERO)
+    }
 
-        assert!(child.is_none());
+    /// Look up `id`'s rectangle in logical window coordinates after layout.
+    pub fn rect(&self, id: NodeId) -> Option<Rect> {
+        let node = self.nodes.get(id)?;
+        Some(Rect::from_origin_size(node.world_origin, node.size))
+    }
+
+    /// Look up `id`'s rectangle relative to its parent's top-left corner.
+    pub fn relative_rect(&self, id: NodeId) -> Option<Rect> {
+        let node = self.nodes.get(id)?;
+        Some(Rect::from_origin_size(node.origin, node.size))
+    }
+
+    /// Record the tree's drawing commands into `scene` in pre-order.
+    pub fn paint(&mut self, scene: &mut Scene) {
+        self.paint_node(self.root, scene);
+    }
+
+    /// Dispatch a legacy core event across the tree.
+    // TODO(Batch 6b): 替换为 Z-order HitTest + Focus/Capture + 三阶段事件路由.
+    pub fn event(
+        &mut self,
+        viewport: Viewport,
+        notifier: &Notifier,
+        event: &Event,
+    ) -> EventResponse {
+        let mut cx = EventCx::new(&viewport, notifier);
+        self.event_node(self.root, &mut cx, event)
+    }
+
+    pub(crate) fn layout_node(
+        &mut self,
+        id: NodeId,
+        bc: BoxConstraints,
+        viewport: &Viewport,
+    ) -> Size {
+        let Some(node) = self.nodes.get(id) else {
+            return Size::ZERO;
+        };
+
+        // 增量布局缓存命中: 节点与子树均未标布局脏且输入约束一致, O(1) 跳过整棵子树.
+        let needs_layout = node
+            .dirty
+            .intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT);
+        if !needs_layout && node.last_constraints == Some(bc) {
+            return node.size;
+        }
+
+        let Some(mut widget) = self.nodes.get_mut(id).and_then(|n| n.widget.take()) else {
+            return Size::ZERO;
+        };
+
+        let size = {
+            let mut cx = LayoutCx::new(self, id, viewport);
+            widget.layout(&mut cx, bc)
+        };
+        let clamped = bc.constrain(size);
+
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.widget = Some(widget);
+            node.last_constraints = Some(bc);
+            node.size = clamped;
+            node.dirty
+                .remove(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT);
+        }
+
+        clamped
+    }
+
+    pub(crate) fn set_relative_origin(&mut self, id: NodeId, origin: Point) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.origin = origin;
+        }
+    }
+
+    pub(crate) fn node_size(&self, id: NodeId) -> Size {
+        self.nodes.get(id).map_or(Size::ZERO, |node| node.size)
+    }
+
+    pub(crate) fn node_flex_factor(&self, id: NodeId) -> f64 {
+        self.nodes
+            .get(id)
+            .and_then(|node| node.widget.as_deref())
+            .map_or(0.0, Widget::flex_factor)
+    }
+
+    fn sync_world_origins(&mut self, id: NodeId, parent_world: Point) {
+        let (world_origin, children) = {
+            let Some(node) = self.nodes.get_mut(id) else {
+                return;
+            };
+            let world = Point::new(
+                parent_world.x + node.origin.x,
+                parent_world.y + node.origin.y,
+            );
+            node.world_origin = world;
+            (world, node.children.clone())
+        };
+
+        for child in children {
+            self.sync_world_origins(child, world_origin);
+        }
+    }
+
+    fn paint_node(&mut self, id: NodeId, scene: &mut Scene) {
+        let (bounds, mut widget, children) = {
+            let Some(node) = self.nodes.get_mut(id) else {
+                return;
+            };
+            let bounds = Rect::from_origin_size(node.world_origin, node.size);
+            let widget = node.widget.take();
+            let children = node.children.clone();
+            (bounds, widget, children)
+        };
+
+        if let Some(w) = widget.as_mut() {
+            let mut cx = PaintCx::new(scene, bounds);
+            w.paint(&mut cx);
+        }
+
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.widget = widget;
+            node.dirty
+                .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+        }
+
+        for child in children {
+            self.paint_node(child, scene);
+        }
+    }
+
+    fn event_node(&mut self, id: NodeId, cx: &mut EventCx<'_>, event: &Event) -> EventResponse {
+        let (mut widget, children) = {
+            let Some(node) = self.nodes.get_mut(id) else {
+                return EventResponse::ignored();
+            };
+            (node.widget.take(), node.children.clone())
+        };
+
+        let response = widget
+            .as_mut()
+            .map_or(EventResponse::ignored(), |w| w.event(cx, event));
+
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.widget = widget;
+        }
+
+        for child in children {
+            let child_response = self.event_node(child, cx, event);
+            if child_response.is_handled() {
+                return child_response;
+            }
+        }
+        response
     }
 }

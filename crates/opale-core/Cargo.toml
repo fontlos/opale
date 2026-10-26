@@ -13,7 +13,6 @@ rust-version.workspace = true
 [dependencies]
 kurbo = { workspace = true }
 opale-scene = { workspace = true }
-taffy = { workspace = true }
 
 [lints]
 workspace = true

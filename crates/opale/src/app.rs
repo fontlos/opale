@@ -6,7 +6,7 @@ use std::sync::Arc;
 use opale_core::{
     ElementState as CoreElementState, Event as CoreEvent, Key as CoreKey,
     Modifiers as CoreModifiers, NamedKey as CoreNamedKey, Notifier, NotifierBackend,
-    PhysicalSize as CorePhysicalSize, PointerButton as CorePointerButton, Tree,
+    PhysicalSize as CorePhysicalSize, PointerButton as CorePointerButton, UiTree,
     Viewport as CoreViewport, WheelDelta as CoreWheelDelta, Widget, WindowConfig,
 };
 use opale_host_winit::HostHandler;
@@ -31,7 +31,7 @@ use opale_render_vello_cpu::CpuRenderer;
 /// and the rendering backend. Call [`run`](App::run) to start the event loop.
 pub struct App {
     window: WindowConfig,
-    tree: Option<Tree>,
+    tree: Option<UiTree>,
     viewport: Option<Viewport>,
     wake: Option<WakeHandle>,
     #[cfg(feature = "render-vello-cpu")]
@@ -63,16 +63,16 @@ impl App {
 
     /// Run the event loop with `root` as the root widget.
     pub fn run<W: Widget + 'static>(mut self, root: W) -> Result<(), Box<dyn Error>> {
-        self.tree = Some(Tree::new(root));
+        self.tree = Some(UiTree::new(root));
         let descriptor = to_window_descriptor(&self.window);
         opale_host_winit::run_with(descriptor, self)
     }
 
     /// Run the event loop with a prebuilt tree.
     ///
-    /// Use this when the UI has more than one node; [`Tree::add_child`] builds
+    /// Use this when the UI has more than one node; [`UiTree::add_child`] builds
     /// the hierarchy before the window is created.
-    pub fn run_tree(mut self, tree: Tree) -> Result<(), Box<dyn Error>> {
+    pub fn run_tree(mut self, tree: UiTree) -> Result<(), Box<dyn Error>> {
         self.tree = Some(tree);
         let descriptor = to_window_descriptor(&self.window);
         opale_host_winit::run_with(descriptor, self)
