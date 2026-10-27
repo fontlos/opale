@@ -1,10 +1,16 @@
-//! Flat generational-arena retained UI tree with incremental native layout.
+//! Flat generational-arena retained UI tree with incremental layout and 3-phase event routing.
+
+use std::collections::HashMap;
 
 use kurbo::{Point, Rect, Size};
+use opale_platform::{
+    ElementState, HostCommand, LogicalKey, NamedKey, PlatformEvent, PointerId, PointerType,
+    Viewport, WindowId,
+};
 use opale_scene::Scene;
 
 use crate::{
-    BoxConstraints, DirtyFlags, Event, EventResponse, NodeId, Notifier, Viewport, Widget,
+    BoxConstraints, DirtyFlags, EventPhase, NodeId, UiEvent, Widget,
     arena::Arena,
     context::{EventCx, LayoutCx, PaintCx},
 };
@@ -12,7 +18,7 @@ use crate::{
 struct Node {
     parent: Option<NodeId>,
     children: Vec<NodeId>,
-    // 采用安全的 take-and-restore 机制在 layout/paint/event 期间将 &mut UiTree 交给上下文,
+    // 采用安全的 take-and-restore 机制在 layout/paint/event 期间把 &mut UiTree 交给上下文,
     // 无需 RefCell 也无需 unsafe.
     widget: Option<Box<dyn Widget>>,
     dirty: DirtyFlags,
@@ -35,12 +41,22 @@ impl Node {
             world_origin: Point::ZERO,
         }
     }
+
+    fn world_rect(&self) -> Rect {
+        Rect::from_origin_size(self.world_origin, self.size)
+    }
 }
 
 /// The retained node tree backed by a generational arena.
+///
+/// Owns layout caching, Z-order hit-testing, keyboard focus, pointer capture,
+/// hover synthesis, and Capture -> Target -> Bubble event dispatch.
 pub struct UiTree {
     nodes: Arena<Node>,
     root: NodeId,
+    focused: Option<NodeId>,
+    pointer_captures: HashMap<PointerId, NodeId>,
+    hovered_path: Vec<NodeId>,
 }
 
 impl UiTree {
@@ -56,6 +72,9 @@ impl UiTree {
         Self {
             nodes,
             root: root_id,
+            focused: None,
+            pointer_captures: HashMap::new(),
+            hovered_path: Vec::new(),
         }
     }
 
@@ -89,6 +108,21 @@ impl UiTree {
         Some(&self.nodes.get(id)?.children)
     }
 
+    /// The currently focused node, if any.
+    pub const fn focused(&self) -> Option<NodeId> {
+        self.focused
+    }
+
+    /// The node currently capturing events for `pointer`, if any.
+    pub fn pointer_capture(&self, pointer: PointerId) -> Option<NodeId> {
+        self.pointer_captures.get(&pointer).copied()
+    }
+
+    /// The root-to-leaf path currently hovered by the primary pointer.
+    pub fn hovered_path(&self) -> &[NodeId] {
+        &self.hovered_path
+    }
+
     /// Append a child widget to `parent`, marking `parent` dirty for layout and paint.
     ///
     /// Returns `None` if `parent` is not a live node.
@@ -112,7 +146,9 @@ impl UiTree {
         Some(child_id)
     }
 
-    /// Remove `id` and its entire subtree, returning `false` if `id` is missing or is the root.
+    /// Remove `id` and its entire subtree, clearing any dangling focus/capture/hover references.
+    ///
+    /// Returns `false` if `id` does not exist or is the root.
     pub fn remove_subtree(&mut self, id: NodeId) -> bool {
         if id == self.root || !self.nodes.contains(id) {
             return false;
@@ -128,6 +164,12 @@ impl UiTree {
         let mut stack = vec![id];
         while let Some(current) = stack.pop() {
             if let Some(node) = self.nodes.remove(current) {
+                if self.focused == Some(current) {
+                    self.focused = None;
+                }
+                self.pointer_captures
+                    .retain(|_, &mut target| target != current);
+                self.hovered_path.retain(|&hovered| hovered != current);
                 stack.extend(node.children);
             }
         }
@@ -190,8 +232,7 @@ impl UiTree {
 
     /// Look up `id`'s rectangle in logical window coordinates after layout.
     pub fn rect(&self, id: NodeId) -> Option<Rect> {
-        let node = self.nodes.get(id)?;
-        Some(Rect::from_origin_size(node.world_origin, node.size))
+        Some(self.nodes.get(id)?.world_rect())
     }
 
     /// Look up `id`'s rectangle relative to its parent's top-left corner.
@@ -200,21 +241,281 @@ impl UiTree {
         Some(Rect::from_origin_size(node.origin, node.size))
     }
 
+    /// Find the deepest front-most node at `point` (logical window coordinates),
+    /// respecting Z-order (later siblings on top) and container clip rects.
+    pub fn hit_test(&self, point: Point) -> Option<NodeId> {
+        self.hit_test_node(self.root, point)
+    }
+
+    /// Move keyboard focus to `target`, synthesizing `FocusOut` and `FocusIn` events.
+    pub fn set_focus(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        target: Option<NodeId>,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        let next = target.filter(|&id| self.nodes.contains(id));
+        if self.focused == next {
+            return;
+        }
+        let previous = self.focused;
+        self.focused = next;
+
+        if let Some(old_id) = previous {
+            self.deliver_single(
+                window_id,
+                viewport,
+                old_id,
+                old_id,
+                EventPhase::Target,
+                &UiEvent::FocusOut,
+                commands,
+            );
+        }
+        if let Some(new_id) = next {
+            self.deliver_single(
+                window_id,
+                viewport,
+                new_id,
+                new_id,
+                EventPhase::Target,
+                &UiEvent::FocusIn,
+                commands,
+            );
+        }
+    }
+
+    /// Advance focus to the next (`forward = true`) or previous (`forward = false`) focusable node.
+    pub fn move_focus(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        forward: bool,
+        commands: &mut Vec<HostCommand>,
+    ) -> Option<NodeId> {
+        let mut focusables = Vec::new();
+        self.collect_focusables(self.root, &mut focusables);
+        if focusables.is_empty() {
+            return None;
+        }
+
+        let next = match self
+            .focused
+            .and_then(|cur| focusables.iter().position(|&id| id == cur))
+        {
+            Some(idx) if forward => focusables[(idx + 1) % focusables.len()],
+            Some(idx) => focusables[(idx + focusables.len() - 1) % focusables.len()],
+            None if forward => focusables[0],
+            None => focusables[focusables.len() - 1],
+        };
+
+        self.set_focus(window_id, viewport, Some(next), commands);
+        Some(next)
+    }
+
+    /// Dispatch a normalized [`PlatformEvent`] through hit-testing, capture, focus,
+    /// hover synthesis, and Capture -> Target -> Bubble propagation.
+    ///
+    /// Returns `true` if any widget marked the event handled.
+    pub fn dispatch_event(
+        &mut self,
+        window_id: WindowId,
+        viewport: Viewport,
+        event: &PlatformEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> bool {
+        match event {
+            PlatformEvent::PointerMove {
+                pointer,
+                pointer_type,
+                position,
+                modifiers,
+                ..
+            } => {
+                let target = self
+                    .pointer_captures
+                    .get(pointer)
+                    .copied()
+                    .filter(|&id| self.nodes.contains(id))
+                    .or_else(|| self.hit_test(*position));
+
+                if *pointer == PointerId::PRIMARY {
+                    self.update_hover_path(
+                        window_id,
+                        &viewport,
+                        *pointer,
+                        *pointer_type,
+                        target,
+                        commands,
+                    );
+                }
+
+                let Some(target) = target else {
+                    return false;
+                };
+                let ui_event = UiEvent::PointerMove {
+                    pointer: *pointer,
+                    pointer_type: *pointer_type,
+                    position: *position,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::PointerDown {
+                pointer,
+                pointer_type,
+                button,
+                position,
+                modifiers,
+                ..
+            } => {
+                let target = self
+                    .pointer_captures
+                    .get(pointer)
+                    .copied()
+                    .filter(|&id| self.nodes.contains(id))
+                    .or_else(|| self.hit_test(*position));
+                let Some(target) = target else {
+                    return false;
+                };
+                let ui_event = UiEvent::PointerDown {
+                    pointer: *pointer,
+                    pointer_type: *pointer_type,
+                    button: *button,
+                    position: *position,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::PointerUp {
+                pointer,
+                pointer_type,
+                button,
+                position,
+                modifiers,
+                ..
+            } => {
+                let target = self
+                    .pointer_captures
+                    .get(pointer)
+                    .copied()
+                    .filter(|&id| self.nodes.contains(id))
+                    .or_else(|| self.hit_test(*position));
+                let handled = if let Some(target) = target {
+                    let ui_event = UiEvent::PointerUp {
+                        pointer: *pointer,
+                        pointer_type: *pointer_type,
+                        button: *button,
+                        position: *position,
+                        modifiers: *modifiers,
+                    };
+                    self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+                } else {
+                    false
+                };
+                // 抬起后自动释放该指针捕获, 防止出现永久卡死捕获状态.
+                self.pointer_captures.remove(pointer);
+                handled
+            }
+            PlatformEvent::PointerLeave {
+                pointer,
+                pointer_type,
+                ..
+            } => {
+                if *pointer == PointerId::PRIMARY {
+                    self.update_hover_path(
+                        window_id,
+                        &viewport,
+                        *pointer,
+                        *pointer_type,
+                        None,
+                        commands,
+                    );
+                }
+                false
+            }
+            PlatformEvent::Scroll {
+                position,
+                delta,
+                modifiers,
+                ..
+            } => {
+                let Some(target) = self.hit_test(*position) else {
+                    return false;
+                };
+                let ui_event = UiEvent::Scroll {
+                    position: *position,
+                    delta: *delta,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::PinchZoom {
+                position,
+                delta,
+                modifiers,
+                ..
+            } => {
+                let Some(target) = self.hit_test(*position) else {
+                    return false;
+                };
+                let ui_event = UiEvent::PinchZoom {
+                    position: *position,
+                    delta: *delta,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::KeyInput {
+                event: key_event, ..
+            } => {
+                let target = self
+                    .focused
+                    .filter(|&id| self.nodes.contains(id))
+                    .unwrap_or(self.root);
+                let ui_event = UiEvent::KeyInput(key_event.clone());
+                let handled =
+                    self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands);
+
+                // 未被组件消费的 Tab / Shift+Tab 自动触发焦点切换.
+                if !handled
+                    && key_event.state == ElementState::Pressed
+                    && key_event.logical_key == LogicalKey::Named(NamedKey::Tab)
+                    && !key_event.modifiers.control
+                    && !key_event.modifiers.alt
+                    && !key_event.modifiers.meta
+                {
+                    let forward = !key_event.modifiers.shift;
+                    return self
+                        .move_focus(window_id, &viewport, forward, commands)
+                        .is_some();
+                }
+                handled
+            }
+            PlatformEvent::Ime { event: ime, .. } => {
+                let target = self
+                    .focused
+                    .filter(|&id| self.nodes.contains(id))
+                    .unwrap_or(self.root);
+                let ui_event = UiEvent::Ime(ime.clone());
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::WindowFocused { focused, .. } => {
+                let ui_event = UiEvent::WindowFocused(*focused);
+                let target = self
+                    .focused
+                    .filter(|&id| self.nodes.contains(id))
+                    .unwrap_or(self.root);
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            _ => false,
+        }
+    }
+
     /// Record the tree's drawing commands into `scene` in pre-order.
     pub fn paint(&mut self, scene: &mut Scene) {
         self.paint_node(self.root, scene);
-    }
-
-    /// Dispatch a legacy core event across the tree.
-    // TODO(Batch 6b): 替换为 Z-order HitTest + Focus/Capture + 三阶段事件路由.
-    pub fn event(
-        &mut self,
-        viewport: Viewport,
-        notifier: &Notifier,
-        event: &Event,
-    ) -> EventResponse {
-        let mut cx = EventCx::new(&viewport, notifier);
-        self.event_node(self.root, &mut cx, event)
     }
 
     pub(crate) fn layout_node(
@@ -273,6 +574,239 @@ impl UiTree {
             .map_or(0.0, Widget::flex_factor)
     }
 
+    fn hit_test_node(&self, id: NodeId, point: Point) -> Option<NodeId> {
+        let node = self.nodes.get(id)?;
+        let bounds = node.world_rect();
+        let widget = node.widget.as_deref()?;
+
+        // 若容器定义了裁切矩形且落点在裁切外, 直接剪枝整棵子树.
+        if let Some(clip) = widget.clip_rect(bounds)
+            && !clip.contains(point)
+        {
+            return None;
+        }
+
+        // 按绘制逆序 (后画的在最上层) 优先检测子节点.
+        for &child in node.children.iter().rev() {
+            if let Some(hit) = self.hit_test_node(child, point) {
+                return Some(hit);
+            }
+        }
+
+        if widget.hit_test(bounds, point) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn ancestor_path(&self, target: NodeId) -> Vec<NodeId> {
+        let mut path = Vec::new();
+        let mut cursor = Some(target);
+        while let Some(id) = cursor {
+            path.push(id);
+            cursor = self.nodes.get(id).and_then(|node| node.parent);
+        }
+        path.reverse();
+        path
+    }
+
+    fn collect_focusables(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if node.widget.as_deref().is_some_and(Widget::focusable) {
+            out.push(id);
+        }
+        for &child in &node.children {
+            self.collect_focusables(child, out);
+        }
+    }
+
+    fn update_hover_path(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        pointer: PointerId,
+        pointer_type: PointerType,
+        target: Option<NodeId>,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        let new_path = target.map_or_else(Vec::new, |id| self.ancestor_path(id));
+        if self.hovered_path == new_path {
+            return;
+        }
+
+        let common_prefix = self
+            .hovered_path
+            .iter()
+            .zip(new_path.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+
+        let left: Vec<NodeId> = self.hovered_path[common_prefix..].to_vec();
+        let entered: Vec<NodeId> = new_path[common_prefix..].to_vec();
+        self.hovered_path = new_path;
+
+        // 离开事件按自底向上顺序派发, 进入事件按自顶向下顺序派发.
+        let leave_event = UiEvent::PointerLeave {
+            pointer,
+            pointer_type,
+        };
+        for id in left.into_iter().rev() {
+            self.deliver_single(
+                window_id,
+                viewport,
+                id,
+                id,
+                EventPhase::Target,
+                &leave_event,
+                commands,
+            );
+        }
+
+        let enter_event = UiEvent::PointerEnter {
+            pointer,
+            pointer_type,
+        };
+        for id in entered {
+            self.deliver_single(
+                window_id,
+                viewport,
+                id,
+                id,
+                EventPhase::Target,
+                &enter_event,
+                commands,
+            );
+        }
+    }
+
+    fn dispatch_to_target(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        target: NodeId,
+        event: &UiEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> bool {
+        let path = self.ancestor_path(target);
+        if path.is_empty() {
+            return false;
+        }
+
+        let mut handled = false;
+        let last_idx = path.len() - 1;
+
+        // 阶段 1: Capture (根 -> target 父节点).
+        for &node_id in &path[..last_idx] {
+            let (node_handled, stopped) = self.deliver_single(
+                window_id,
+                viewport,
+                node_id,
+                target,
+                EventPhase::Capture,
+                event,
+                commands,
+            );
+            handled |= node_handled;
+            if stopped {
+                return handled;
+            }
+        }
+
+        // 阶段 2: Target.
+        let (target_handled, stopped) = self.deliver_single(
+            window_id,
+            viewport,
+            target,
+            target,
+            EventPhase::Target,
+            event,
+            commands,
+        );
+        handled |= target_handled;
+        if stopped {
+            return handled;
+        }
+
+        // 阶段 3: Bubble (target 父节点 -> 根).
+        for &node_id in path[..last_idx].iter().rev() {
+            let (node_handled, stopped) = self.deliver_single(
+                window_id,
+                viewport,
+                node_id,
+                target,
+                EventPhase::Bubble,
+                event,
+                commands,
+            );
+            handled |= node_handled;
+            if stopped {
+                return handled;
+            }
+        }
+
+        handled
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_single(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        node_id: NodeId,
+        target: NodeId,
+        phase: EventPhase,
+        event: &UiEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> (bool, bool) {
+        let (bounds, mut widget) = {
+            let Some(node) = self.nodes.get_mut(node_id) else {
+                return (false, false);
+            };
+            let bounds = node.world_rect();
+            let Some(widget) = node.widget.take() else {
+                return (false, false);
+            };
+            (bounds, widget)
+        };
+
+        let is_focused = self.focused == Some(node_id);
+        let is_hovered = self.hovered_path.contains(&node_id);
+
+        let mut cx = EventCx::new(
+            window_id, viewport, node_id, target, phase, bounds, is_focused, is_hovered, commands,
+        );
+        widget.event(&mut cx, event);
+        let outcome = cx.into_outcome();
+
+        if let Some(node) = self.nodes.get_mut(node_id) {
+            node.widget = Some(widget);
+        }
+
+        if !outcome.dirty.is_empty() {
+            self.mark_dirty(node_id, outcome.dirty);
+        }
+
+        for (pointer, capture_target) in outcome.capture_requests {
+            match capture_target {
+                Some(id) => {
+                    self.pointer_captures.insert(pointer, id);
+                }
+                None => {
+                    self.pointer_captures.remove(&pointer);
+                }
+            }
+        }
+
+        if let Some(requested_focus) = outcome.focus_request {
+            self.set_focus(window_id, viewport, requested_focus, commands);
+        }
+
+        (outcome.handled, outcome.stop_propagation)
+    }
+
     fn sync_world_origins(&mut self, id: NodeId, parent_world: Point) {
         let (world_origin, children) = {
             let Some(node) = self.nodes.get_mut(id) else {
@@ -292,14 +826,15 @@ impl UiTree {
     }
 
     fn paint_node(&mut self, id: NodeId, scene: &mut Scene) {
-        let (bounds, mut widget, children) = {
+        let (bounds, mut widget, children, clip) = {
             let Some(node) = self.nodes.get_mut(id) else {
                 return;
             };
-            let bounds = Rect::from_origin_size(node.world_origin, node.size);
+            let bounds = node.world_rect();
+            let clip = node.widget.as_deref().and_then(|w| w.clip_rect(bounds));
             let widget = node.widget.take();
             let children = node.children.clone();
-            (bounds, widget, children)
+            (bounds, widget, children, clip)
         };
 
         if let Some(w) = widget.as_mut() {
@@ -313,33 +848,391 @@ impl UiTree {
                 .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
         }
 
+        if let Some(clip_rect) = clip {
+            scene.push_clip_rect(clip_rect);
+        }
+
         for child in children {
             self.paint_node(child, scene);
         }
+
+        if clip.is_some() {
+            scene.pop_layer();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use opale_platform::{
+        CursorIcon, ImeEvent, KeyEvent, Modifiers, PhysicalKey, PhysicalSize, PointerButton,
+    };
+    use opale_scene::Color;
+
+    use super::*;
+    use crate::{Clip, Flex, Padding, Rectangle, SizedBox, Stack};
+
+    fn viewport(w: u32, h: u32) -> Viewport {
+        Viewport::new(PhysicalSize::new(w, h), 1.0)
     }
 
-    fn event_node(&mut self, id: NodeId, cx: &mut EventCx<'_>, event: &Event) -> EventResponse {
-        let (mut widget, children) = {
-            let Some(node) = self.nodes.get_mut(id) else {
-                return EventResponse::ignored();
-            };
-            (node.widget.take(), node.children.clone())
-        };
+    fn win() -> WindowId {
+        WindowId::new(1)
+    }
 
-        let response = widget
-            .as_mut()
-            .map_or(EventResponse::ignored(), |w| w.event(cx, event));
+    struct Recorder {
+        name: &'static str,
+        size: Option<Size>,
+        focusable: bool,
+        stop_on_bubble: bool,
+        capture_on_down: bool,
+        log: Rc<RefCell<Vec<String>>>,
+    }
 
-        if let Some(node) = self.nodes.get_mut(id) {
-            node.widget = widget;
-        }
-
-        for child in children {
-            let child_response = self.event_node(child, cx, event);
-            if child_response.is_handled() {
-                return child_response;
+    impl Recorder {
+        fn new(name: &'static str, log: Rc<RefCell<Vec<String>>>) -> Self {
+            Self {
+                name,
+                size: None,
+                focusable: false,
+                stop_on_bubble: false,
+                capture_on_down: false,
+                log,
             }
         }
-        response
+
+        fn with_size(mut self, w: f64, h: f64) -> Self {
+            self.size = Some(Size::new(w, h));
+            self
+        }
+
+        fn focusable(mut self) -> Self {
+            self.focusable = true;
+            self
+        }
+
+        fn stop_on_bubble(mut self) -> Self {
+            self.stop_on_bubble = true;
+            self
+        }
+
+        fn capture_on_down(mut self) -> Self {
+            self.capture_on_down = true;
+            self
+        }
+    }
+
+    impl Widget for Recorder {
+        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            let child_bc = match self.size {
+                Some(sz) => BoxConstraints::tight(bc.constrain(sz)),
+                None => bc.loosen(),
+            };
+            let mut max_child = Size::ZERO;
+            for child in cx.children() {
+                let s = cx.layout_child(child, child_bc);
+                cx.place_child(child, Point::ZERO);
+                max_child.width = max_child.width.max(s.width);
+                max_child.height = max_child.height.max(s.height);
+            }
+            match self.size {
+                Some(sz) => bc.constrain(sz),
+                None => bc.fill_or(max_child),
+            }
+        }
+
+        fn focusable(&self) -> bool {
+            self.focusable
+        }
+
+        fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
+            let phase = match cx.phase() {
+                EventPhase::Capture => "cap",
+                EventPhase::Target => "tgt",
+                EventPhase::Bubble => "bub",
+            };
+            match event {
+                UiEvent::PointerDown { pointer, .. } => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{}:{phase}:down", self.name));
+                    if self.capture_on_down && cx.phase() == EventPhase::Target {
+                        cx.capture_pointer(*pointer);
+                        cx.set_cursor(CursorIcon::Grabbing);
+                        cx.mark_dirty(DirtyFlags::PAINT);
+                    }
+                    if self.stop_on_bubble && cx.phase() == EventPhase::Bubble {
+                        cx.stop_propagation();
+                    }
+                }
+                UiEvent::PointerMove { position, .. } => {
+                    self.log.borrow_mut().push(format!(
+                        "{}:{phase}:move({},{})",
+                        self.name, position.x, position.y
+                    ));
+                }
+                UiEvent::PointerUp { .. } => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{}:{phase}:up", self.name));
+                }
+                UiEvent::PointerEnter { .. } => {
+                    self.log.borrow_mut().push(format!("{}:enter", self.name));
+                }
+                UiEvent::PointerLeave { .. } => {
+                    self.log.borrow_mut().push(format!("{}:leave", self.name));
+                }
+                UiEvent::FocusIn => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{}:focus_in", self.name));
+                }
+                UiEvent::FocusOut => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{}:focus_out", self.name));
+                }
+                UiEvent::Ime(ImeEvent::Commit(text)) if cx.phase() == EventPhase::Target => {
+                    self.log
+                        .borrow_mut()
+                        .push(format!("{}:ime:{text}", self.name));
+                    cx.mark_handled();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn hit_test_respects_z_order_clip_and_transparent_layout_containers() {
+        let mut tree = UiTree::new(Stack::new());
+        let root = tree.root_id();
+
+        let back = tree
+            .add_child(root, Rectangle::new(Color::BLACK).with_size(100.0, 100.0))
+            .expect("root exists");
+        let pad = tree
+            .add_child(root, Padding::all(20.0))
+            .expect("root exists");
+        let clip_box = tree.add_child(pad, Clip::new()).expect("pad exists");
+        let clip_size = tree
+            .add_child(clip_box, SizedBox::exact(30.0, 30.0))
+            .expect("clip exists");
+        let front = tree
+            .add_child(
+                clip_size,
+                Rectangle::new(Color::WHITE).with_size(60.0, 60.0),
+            )
+            .expect("sized exists");
+
+        tree.layout(viewport(100, 100));
+
+        // (30, 30) 落在前层裁切区 [20..50, 20..50] 内 -> 命中前层 front.
+        assert_eq!(tree.hit_test(Point::new(30.0, 30.0)), Some(front));
+        // (5, 5) 落在透明 Padding 空白处 -> 穿透并命中底层 back.
+        assert_eq!(tree.hit_test(Point::new(5.0, 5.0)), Some(back));
+        // (55, 55) 在 front 原始尺寸外且被 Clip 裁切 -> 穿透命中底层 back.
+        assert_eq!(tree.hit_test(Point::new(55.0, 55.0)), Some(back));
+    }
+
+    #[test]
+    fn three_phase_capture_target_bubble_and_stop_propagation() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut tree = UiTree::new(Recorder::new("root", Rc::clone(&log)));
+        let mid = tree
+            .add_child(
+                tree.root_id(),
+                Recorder::new("mid", Rc::clone(&log)).stop_on_bubble(),
+            )
+            .expect("root exists");
+        let _leaf = tree
+            .add_child(
+                mid,
+                Recorder::new("leaf", Rc::clone(&log)).with_size(50.0, 50.0),
+            )
+            .expect("mid exists");
+
+        let vp = viewport(100, 100);
+        tree.layout(vp);
+
+        let mut commands = Vec::new();
+        let down = PlatformEvent::PointerDown {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        };
+        let handled = tree.dispatch_event(win(), vp, &down, &mut commands);
+
+        assert!(handled);
+        // root:bub:down 因 mid 在冒泡期 stop_propagation 被阻断.
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "root:cap:down",
+                "mid:cap:down",
+                "leaf:tgt:down",
+                "mid:bub:down"
+            ]
+        );
+    }
+
+    #[test]
+    fn hover_synthesis_and_pointer_capture_work_end_to_end() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut tree = UiTree::new(Flex::row());
+        let left = tree
+            .add_child(
+                tree.root_id(),
+                Recorder::new("left", Rc::clone(&log))
+                    .with_size(40.0, 40.0)
+                    .capture_on_down(),
+            )
+            .expect("root exists");
+        let _right = tree
+            .add_child(
+                tree.root_id(),
+                Recorder::new("right", Rc::clone(&log)).with_size(40.0, 40.0),
+            )
+            .expect("root exists");
+
+        let vp = viewport(100, 100);
+        tree.layout(vp);
+        let mut commands = Vec::new();
+
+        // 移入 left -> 合成 left:enter.
+        tree.dispatch_event(
+            win(),
+            vp,
+            &PlatformEvent::PointerMove {
+                window: win(),
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                position: Point::new(10.0, 10.0),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        assert!(log.borrow().contains(&"left:enter".to_owned()));
+
+        // 按下 left 并捕获指针 -> 产生 SetCursor 与 RequestRedraw 命令.
+        log.borrow_mut().clear();
+        tree.dispatch_event(
+            win(),
+            vp,
+            &PlatformEvent::PointerDown {
+                window: win(),
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(10.0, 10.0),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        assert_eq!(tree.pointer_capture(PointerId::PRIMARY), Some(left));
+        assert!(commands.contains(&HostCommand::SetCursor {
+            window: win(),
+            cursor: CursorIcon::Grabbing,
+        }));
+        assert!(commands.contains(&HostCommand::RequestRedraw(win())));
+
+        // 拖拽到窗口远端 (90, 90) 仍路由到被捕获的 left.
+        log.borrow_mut().clear();
+        tree.dispatch_event(
+            win(),
+            vp,
+            &PlatformEvent::PointerMove {
+                window: win(),
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                position: Point::new(90.0, 90.0),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        assert_eq!(*log.borrow(), vec!["left:tgt:move(90,90)"]);
+
+        // 抬起指针后自动释放捕获.
+        tree.dispatch_event(
+            win(),
+            vp,
+            &PlatformEvent::PointerUp {
+                window: win(),
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(90.0, 90.0),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        assert_eq!(tree.pointer_capture(PointerId::PRIMARY), None);
+    }
+
+    #[test]
+    fn tab_focus_traversal_and_ime_delivery_to_focused_node() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut tree = UiTree::new(Flex::row());
+        let first = tree
+            .add_child(
+                tree.root_id(),
+                Recorder::new("first", Rc::clone(&log))
+                    .with_size(40.0, 20.0)
+                    .focusable(),
+            )
+            .expect("root exists");
+        let second = tree
+            .add_child(
+                tree.root_id(),
+                Recorder::new("second", Rc::clone(&log))
+                    .with_size(40.0, 20.0)
+                    .focusable(),
+            )
+            .expect("root exists");
+
+        let vp = viewport(100, 100);
+        tree.layout(vp);
+        let mut commands = Vec::new();
+
+        let tab_press = PlatformEvent::KeyInput {
+            window: win(),
+            event: KeyEvent {
+                logical_key: LogicalKey::Named(NamedKey::Tab),
+                physical_key: PhysicalKey::Tab,
+                state: ElementState::Pressed,
+                repeat: false,
+                modifiers: Modifiers::default(),
+                text: None,
+            },
+        };
+
+        assert!(tree.dispatch_event(win(), vp, &tab_press, &mut commands));
+        assert_eq!(tree.focused(), Some(first));
+
+        assert!(tree.dispatch_event(win(), vp, &tab_press, &mut commands));
+        assert_eq!(tree.focused(), Some(second));
+
+        // IME 提交定向送到当前焦点 second.
+        let ime = PlatformEvent::Ime {
+            window: win(),
+            event: ImeEvent::Commit("测试".to_owned()),
+        };
+        assert!(tree.dispatch_event(win(), vp, &ime, &mut commands));
+
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "first:focus_in",
+                "first:focus_out",
+                "second:focus_in",
+                "second:ime:测试",
+            ]
+        );
     }
 }

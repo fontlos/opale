@@ -6,17 +6,19 @@ mod app;
 
 pub use app::App;
 pub use opale_core::{
-    Align, Alignment, Axis, BoxConstraints, Clear, Color, CrossAxisAlignment, DirtyFlags,
-    EdgeInsets, Event, EventResponse, Expanded, Flex, MainAxisAlignment, NodeId, Notifier, Padding,
-    PhysicalSize, Point, Rect, Rectangle, Size, SizedBox, Stack, UiTree, Viewport, Widget,
-    WindowConfig, WindowId,
+    Align, Alignment, Axis, BoxConstraints, Clear, Clip, Color, CrossAxisAlignment, CursorIcon,
+    DirtyFlags, EdgeInsets, ElementState, EventPhase, Expanded, Flex, HostCommand, ImeEvent,
+    KeyEvent, LogicalKey, MainAxisAlignment, Modifiers, NamedKey, NodeId, Padding, PhysicalKey,
+    PhysicalSize, PlatformEvent, Point, PointerButton, PointerId, PointerType, Rect, Rectangle,
+    ScrollDelta, Size, SizedBox, Stack, UiEvent, UiTree, Viewport, Widget, WindowDescriptor,
+    WindowId,
 };
 
 /// Common imports for applications.
 pub mod prelude {
     pub use crate::{
-        Align, Alignment, App, Axis, BoxConstraints, Clear, Color, CrossAxisAlignment, EdgeInsets,
-        Event, EventResponse, Expanded, Flex, MainAxisAlignment, NodeId, Padding, Rectangle, Size,
-        SizedBox, Stack, UiTree, Viewport, Widget, WindowConfig,
+        Align, Alignment, App, Axis, BoxConstraints, Clear, Clip, Color, CrossAxisAlignment,
+        CursorIcon, EdgeInsets, EventPhase, Expanded, Flex, MainAxisAlignment, NodeId, Padding,
+        Rectangle, Size, SizedBox, Stack, UiEvent, UiTree, Viewport, Widget, WindowDescriptor,
     };
 }

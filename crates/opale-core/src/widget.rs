@@ -1,19 +1,18 @@
-//! The retained widget protocol driven by native box constraints.
+//! The retained widget protocol driven by native box constraints and 3-phase events.
 
 use std::any::Any;
 
-use kurbo::{Point, Size};
+use kurbo::{Point, Rect, Size};
 
 use crate::{
-    BoxConstraints, Event, EventResponse,
+    BoxConstraints, UiEvent,
     context::{EventCx, LayoutCx, PaintCx},
 };
 
 /// A retained UI element stored inside [`UiTree`](crate::UiTree).
 ///
 /// Widgets implement native constraint-based [`layout`](Widget::layout),
-/// [`paint`](Widget::paint), and [`event`](Widget::event). All methods are
-/// object-safe so `UiTree` can store `Box<dyn Widget>` uniformly.
+/// [`paint`](Widget::paint), and three-phase [`event`](Widget::event).
 pub trait Widget {
     /// Compute this widget's size under `bc`, laying out and placing any children.
     ///
@@ -34,9 +33,26 @@ pub trait Widget {
     /// Record drawing operations for this widget into the scene.
     fn paint(&mut self, _cx: &mut PaintCx<'_>) {}
 
-    /// Handle an input event.
-    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> EventResponse {
-        EventResponse::ignored()
+    /// Handle a routed [`UiEvent`] during capture, target, or bubble phase.
+    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &UiEvent) {}
+
+    /// Whether `point` (in logical window coordinates) hits this widget itself.
+    ///
+    /// Visual and interactive widgets default to `bounds.contains(point)`.
+    /// Pure layout containers override this to `false` so empty spacing does
+    /// not block hits on underlying siblings in a [`Stack`](crate::Stack).
+    fn hit_test(&self, bounds: Rect, point: Point) -> bool {
+        bounds.contains(point)
+    }
+
+    /// Optional clip rectangle (in logical window coordinates) constraining child hit-testing.
+    fn clip_rect(&self, _bounds: Rect) -> Option<Rect> {
+        None
+    }
+
+    /// Whether this widget can receive keyboard focus via clicks or Tab traversal.
+    fn focusable(&self) -> bool {
+        false
     }
 
     /// Optional flex grow factor consumed by parent [`Flex`](crate::Flex) containers.

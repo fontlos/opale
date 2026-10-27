@@ -14,7 +14,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     App::new()
         .with_window(
-            WindowConfig::new()
+            WindowDescriptor::new()
                 .with_title("Opale / empty")
                 .with_size(960.0, 640.0),
         )

@@ -2,7 +2,7 @@
 
 use std::any::Any;
 
-use kurbo::{Point, RoundedRect, Size};
+use kurbo::{Point, Rect, RoundedRect, Size};
 use opale_scene::Color;
 
 use crate::{BoxConstraints, EdgeInsets, LayoutCx, PaintCx, Widget};
@@ -176,6 +176,10 @@ impl Widget for Padding {
         ))
     }
 
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
         Some(self)
     }
@@ -239,6 +243,10 @@ impl Widget for SizedBox {
             content.height = content.height.max(size.height);
         }
         bc.constrain(content)
+    }
+
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
@@ -328,6 +336,10 @@ impl Widget for Align {
         container
     }
 
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
         Some(self)
     }
@@ -366,6 +378,10 @@ impl Widget for Expanded {
             cx.place_child(child, Point::ZERO);
         }
         size
+    }
+
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
     }
 
     fn flex_factor(&self) -> f64 {
@@ -598,6 +614,10 @@ impl Widget for Flex {
         container_size
     }
 
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
         Some(self)
     }
@@ -641,6 +661,35 @@ impl Widget for Stack {
             cx.place_child(child, self.alignment.position(container, size));
         }
         container
+    }
+
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+}
+
+/// A container that clips both painting and pointer hit-testing to its laid-out bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Clip;
+
+impl Clip {
+    /// Create a bounds-clipping container.
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl Widget for Clip {
+    fn clip_rect(&self, bounds: Rect) -> Option<Rect> {
+        Some(bounds)
+    }
+
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
