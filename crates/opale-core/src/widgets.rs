@@ -732,8 +732,19 @@ mod tests {
 
         let mut scene = Scene::new();
         tree.paint(&mut scene);
+        // 根节点以 SceneFragment 形式录制: 递归扁平检查包含 FillRect 与 FillRoundedRect.
+        fn collect_ops<'a>(ops: &'a [DrawOp], out: &mut Vec<&'a DrawOp>) {
+            for op in ops {
+                match op {
+                    DrawOp::IncludeFragment { fragment, .. } => collect_ops(fragment.ops(), out),
+                    other => out.push(other),
+                }
+            }
+        }
+        let mut flat = Vec::new();
+        collect_ops(scene.ops(), &mut flat);
         assert!(matches!(
-            scene.ops(),
+            flat.as_slice(),
             [DrawOp::FillRect { .. }, DrawOp::FillRoundedRect { .. }]
         ));
     }

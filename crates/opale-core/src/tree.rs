@@ -1,16 +1,18 @@
 //! Flat generational-arena retained UI tree with incremental layout and 3-phase event routing.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use kurbo::{Point, Rect, Size};
+use kurbo::{Affine, Point, Rect, Size};
 use opale_platform::{
     ElementState, HostCommand, LogicalKey, NamedKey, PlatformEvent, PointerId, PointerType,
     Viewport, WindowId,
 };
-use opale_scene::Scene;
+use opale_scene::{Scene, SceneFragment};
 
 use crate::{
-    BoxConstraints, DirtyFlags, EventPhase, NodeId, UiEvent, Widget,
+    BoxConstraints, DirtyFlags, EventPhase, NodeId, PatchQueue, Semantics, TreePatch, UiEvent,
+    Widget,
     arena::Arena,
     context::{EventCx, LayoutCx, PaintCx},
 };
@@ -26,6 +28,8 @@ struct Node {
     size: Size,
     origin: Point,
     world_origin: Point,
+    semantics: Semantics,
+    cached_fragment: Option<Arc<SceneFragment>>,
 }
 
 impl Node {
@@ -39,6 +43,8 @@ impl Node {
             size: Size::ZERO,
             origin: Point::ZERO,
             world_origin: Point::ZERO,
+            semantics: Semantics::default(),
+            cached_fragment: None,
         }
     }
 
@@ -144,6 +150,122 @@ impl UiTree {
             DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
         );
         Some(child_id)
+    }
+
+    /// Allocate a detached node not yet attached to any parent (useful for dynamic lists).
+    pub fn create_detached(&mut self, widget: Box<dyn Widget>) -> NodeId {
+        self.nodes.insert(Node::new(None, widget))
+    }
+
+    /// Replace `parent`'s ordered children with `children`, updating parent links and dirty flags.
+    ///
+    /// Existing nodes omitted from `children` are detached (call [`remove_subtree`](Self::remove_subtree)
+    /// to free dropped branches). Returns `false` if `parent` is not live.
+    pub fn set_children(&mut self, parent: NodeId, children: Vec<NodeId>) -> bool {
+        if !self.nodes.contains(parent) {
+            return false;
+        }
+        let valid_children: Vec<NodeId> = children
+            .into_iter()
+            .filter(|&id| id != parent && id != self.root && self.nodes.contains(id))
+            .collect();
+
+        // 先解除旧子节点的 parent 指向, 再写入新子节点列表并建立新 parent 指向.
+        let old_children = self
+            .nodes
+            .get_mut(parent)
+            .map(|node| std::mem::take(&mut node.children))
+            .unwrap_or_default();
+        for old_child in old_children {
+            if let Some(child_node) = self.nodes.get_mut(old_child)
+                && child_node.parent == Some(parent)
+            {
+                child_node.parent = None;
+            }
+        }
+
+        for &child in &valid_children {
+            if let Some(prev_parent) = self.nodes.get(child).and_then(|n| n.parent)
+                && prev_parent != parent
+                && let Some(prev_node) = self.nodes.get_mut(prev_parent)
+            {
+                prev_node.children.retain(|&c| c != child);
+            }
+            if let Some(child_node) = self.nodes.get_mut(child) {
+                child_node.parent = Some(parent);
+            }
+        }
+
+        if let Some(parent_node) = self.nodes.get_mut(parent) {
+            parent_node.children = valid_children;
+        }
+        self.mark_dirty(
+            parent,
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+        );
+        true
+    }
+
+    /// Inspect accessibility [`Semantics`] attached to `id`.
+    pub fn semantics(&self, id: NodeId) -> Option<&Semantics> {
+        Some(&self.nodes.get(id)?.semantics)
+    }
+
+    /// Replace accessibility [`Semantics`] on `id` and mark `DirtyFlags::A11Y`.
+    pub fn set_semantics(&mut self, id: NodeId, semantics: Semantics) -> bool {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return false;
+        };
+        node.semantics = semantics;
+        self.mark_dirty(id, DirtyFlags::A11Y);
+        true
+    }
+
+    /// Apply all queued [`TreePatch`] mutations in FIFO order and return the union of dirty flags touched.
+    pub fn apply_patches(&mut self, queue: &mut PatchQueue) -> DirtyFlags {
+        let mut touched = DirtyFlags::NONE;
+        for patch in queue.take_all() {
+            match patch {
+                TreePatch::UpdateWidget { node, dirty, apply } => {
+                    let Some(mut widget) = self.nodes.get_mut(node).and_then(|n| n.widget.take())
+                    else {
+                        continue;
+                    };
+                    apply(widget.as_mut());
+                    if let Some(slot) = self.nodes.get_mut(node) {
+                        slot.widget = Some(widget);
+                    }
+                    self.mark_dirty(node, dirty);
+                    touched |= dirty;
+                }
+                TreePatch::SetSemantics { node, semantics } => {
+                    if self.set_semantics(node, semantics) {
+                        touched |= DirtyFlags::A11Y;
+                    }
+                }
+                TreePatch::ReplaceChildren { parent, children } => {
+                    if self.set_children(parent, children) {
+                        touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
+                    }
+                }
+                TreePatch::RemoveSubtree { node } => {
+                    if self.remove_subtree(node) {
+                        touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
+                    }
+                }
+                TreePatch::MarkDirty { node, flags } => {
+                    if self.nodes.contains(node) {
+                        self.mark_dirty(node, flags);
+                        touched |= flags;
+                    }
+                }
+                TreePatch::MutateTree(mutator) => {
+                    mutator(self);
+                    touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
+                }
+            }
+        }
+        touched
     }
 
     /// Remove `id` and its entire subtree, clearing any dangling focus/capture/hover references.
@@ -513,9 +635,21 @@ impl UiTree {
         }
     }
 
-    /// Record the tree's drawing commands into `scene` in pre-order.
+    /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s
+    /// for subtrees without `PAINT` or `SUBTREE_PAINT` dirty flags.
     pub fn paint(&mut self, scene: &mut Scene) {
-        self.paint_node(self.root, scene);
+        let root_fragment = self.paint_subtree_fragment(self.root);
+        let root_origin = self
+            .nodes
+            .get(self.root)
+            .map_or(Point::ZERO, |node| node.origin);
+        if root_origin != Point::ZERO {
+            scene.push_transform(Affine::translate((root_origin.x, root_origin.y)));
+            scene.include_fragment(root_fragment);
+            scene.pop_transform();
+        } else {
+            scene.include_fragment(root_fragment);
+        }
     }
 
     pub(crate) fn layout_node(
@@ -547,11 +681,16 @@ impl UiTree {
         let clamped = bc.constrain(size);
 
         if let Some(node) = self.nodes.get_mut(id) {
+            let size_changed = node.size != clamped;
             node.widget = Some(widget);
             node.last_constraints = Some(bc);
             node.size = clamped;
             node.dirty
                 .remove(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT);
+            if size_changed {
+                node.cached_fragment = None;
+                self.mark_dirty(id, DirtyFlags::PAINT);
+            }
         }
 
         clamped
@@ -825,40 +964,66 @@ impl UiTree {
         }
     }
 
-    fn paint_node(&mut self, id: NodeId, scene: &mut Scene) {
-        let (bounds, mut widget, children, clip) = {
+    fn paint_subtree_fragment(&mut self, id: NodeId) -> Arc<SceneFragment> {
+        let (local_bounds, mut widget, children, clip) = {
             let Some(node) = self.nodes.get_mut(id) else {
-                return;
+                return Arc::new(SceneFragment::default());
             };
-            let bounds = node.world_rect();
-            let clip = node.widget.as_deref().and_then(|w| w.clip_rect(bounds));
+            // 子树绘制缓存命中: 节点与子树均未标绘制脏时直接复用局部 SceneFragment.
+            let needs_paint = node
+                .dirty
+                .intersects(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+            if !needs_paint && let Some(cached) = &node.cached_fragment {
+                return Arc::clone(cached);
+            }
+
+            let local_bounds = Rect::from_origin_size(Point::ZERO, node.size);
+            let clip = node
+                .widget
+                .as_deref()
+                .and_then(|w| w.clip_rect(local_bounds));
             let widget = node.widget.take();
             let children = node.children.clone();
-            (bounds, widget, children, clip)
+            (local_bounds, widget, children, clip)
         };
 
+        let mut local_scene = Scene::new();
         if let Some(w) = widget.as_mut() {
-            let mut cx = PaintCx::new(scene, bounds);
+            let mut cx = PaintCx::new(&mut local_scene, local_bounds);
             w.paint(&mut cx);
         }
 
         if let Some(node) = self.nodes.get_mut(id) {
             node.widget = widget;
-            node.dirty
-                .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
         }
 
         if let Some(clip_rect) = clip {
-            scene.push_clip_rect(clip_rect);
+            local_scene.push_clip_rect(clip_rect);
         }
 
         for child in children {
-            self.paint_node(child, scene);
+            let child_origin = self.nodes.get(child).map_or(Point::ZERO, |n| n.origin);
+            let child_fragment = self.paint_subtree_fragment(child);
+            if child_origin != Point::ZERO {
+                local_scene.push_transform(Affine::translate((child_origin.x, child_origin.y)));
+                local_scene.include_fragment(child_fragment);
+                local_scene.pop_transform();
+            } else {
+                local_scene.include_fragment(child_fragment);
+            }
         }
 
         if clip.is_some() {
-            scene.pop_layer();
+            local_scene.pop_layer();
         }
+
+        let fragment = local_scene.into_fragment();
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.cached_fragment = Some(Arc::clone(&fragment));
+            node.dirty
+                .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+        }
+        fragment
     }
 }
 
