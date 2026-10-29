@@ -3,6 +3,8 @@
 // 门面是唯一知道具体后端并做 feature 组合的地方.
 
 mod app;
+mod view;
+mod views;
 
 pub use app::App;
 pub use opale_core::{
@@ -13,13 +15,25 @@ pub use opale_core::{
     PointerType, Rect, Rectangle, Role, Scene, SceneFragment, ScrollDelta, Semantics, Size,
     SizedBox, Stack, TreePatch, UiEvent, UiTree, Viewport, Widget, WindowDescriptor, WindowId,
 };
+pub use opale_reactive::{EffectId, Memo, ReactiveRuntime, ScopeId, Signal, batch, untracked};
+pub use opale_scene::{BoxShadow, Vec2};
+pub use view::{
+    AnyView, EmptyView, MountCx, SharedPatchQueue, View, ViewSequence,
+    drain_patches_until_quiescent, mount_root_view,
+};
+pub use views::{
+    Container, FlexView, ForEach, Show, StackView, align, box_view, clip, column, container,
+    expanded, for_each, padding, row, show, sized_box, stack,
+};
 
 /// Common imports for applications.
 pub mod prelude {
     pub use crate::{
-        Align, Alignment, App, Axis, BoxConstraints, Clear, Clip, Color, CrossAxisAlignment,
-        CursorIcon, EdgeInsets, Engine, EventPhase, Expanded, Flex, MainAxisAlignment, NodeId,
-        Padding, Rectangle, Role, Semantics, Size, SizedBox, Stack, UiEvent, UiTree, Viewport,
-        Widget, WindowDescriptor,
+        Align, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Clear, Clip, Color,
+        Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
+        Expanded, Flex, MainAxisAlignment, Memo, NodeId, Padding, ReactiveRuntime, Rectangle, Role,
+        ScopeId, Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View,
+        ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, clip, column,
+        container, expanded, for_each, padding, row, show, sized_box, stack, untracked,
     };
 }

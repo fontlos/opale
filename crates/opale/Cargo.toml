@@ -21,8 +21,10 @@ render-vello-cpu = [
 opale-core = { workspace = true }
 opale-host-winit = { workspace = true }
 opale-platform = { workspace = true }
+opale-reactive = { workspace = true }
 opale-render = { workspace = true, optional = true }
 opale-render-vello-cpu = { workspace = true, optional = true }
+opale-scene = { workspace = true }
 
 [lints]
 workspace = true

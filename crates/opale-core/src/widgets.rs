@@ -291,7 +291,8 @@ impl Alignment {
         }
     }
 
-    pub(crate) fn position(self, container: Size, child: Size) -> Point {
+    /// Compute the top-left origin to place a `child` of size `child` inside `container`.
+    pub fn position(self, container: Size, child: Size) -> Point {
         Point::new(
             (container.width - child.width).max(0.0) * self.x,
             (container.height - child.height).max(0.0) * self.y,
