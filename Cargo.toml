@@ -9,6 +9,7 @@ members = [
     "crates/opale-render-vello-cpu",
     "crates/opale-scene",
 
+    "examples/counter",
     "examples/empty",
 ]
 resolver = "3"

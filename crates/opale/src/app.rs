@@ -1,28 +1,35 @@
-//! The application driver: host, headless engine, and renderer composition.
+//! The application driver: host, reactive runtime, headless engine, and renderer composition.
 
+use std::cell::RefCell;
 #[cfg(feature = "render-vello-cpu")]
 use std::collections::HashMap;
 use std::error::Error;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use opale_core::{Engine, UiTree, Widget};
+use opale_core::{DirtyFlags, Engine, PatchQueue, UiTree, Widget};
 use opale_host_winit::{HostHandler, INITIAL_WINDOW_ID};
 use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
 };
+use opale_reactive::{ReactiveRuntime, ScopeId};
 
 #[cfg(feature = "render-vello-cpu")]
 use opale_render::{Frame, RenderTarget, Renderer, SurfaceId, SurfaceSize};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
+use crate::view::{SharedPatchQueue, View, drain_patches_until_quiescent, mount_root_view};
+
 /// The application entry point.
 ///
-/// `App` is the composition root wiring the platform host, the multi-window
-/// headless [`Engine`], and the rendering backend. Call [`run`](App::run) or
-/// [`run_tree`](App::run_tree) to start the event loop.
+/// `App` is the composition root wiring the platform host, [`ReactiveRuntime`],
+/// deferred [`PatchQueue`], multi-window headless [`Engine`], and the rendering
+/// backend. Prefer [`App::run_view`] for declarative reactive UIs.
 pub struct App {
     window: WindowDescriptor,
+    runtime: ReactiveRuntime,
+    patches: SharedPatchQueue,
     initial_tree: Option<UiTree>,
     engine: Engine,
     wake: Option<WakeHandle>,
@@ -37,6 +44,8 @@ impl App {
     pub fn new() -> Self {
         Self {
             window: WindowDescriptor::default(),
+            runtime: ReactiveRuntime::new(),
+            patches: Rc::new(RefCell::new(PatchQueue::new())),
             initial_tree: None,
             engine: Engine::new(),
             wake: None,
@@ -53,7 +62,18 @@ impl App {
         self
     }
 
-    /// Run the event loop with `root` as the initial window's root widget.
+    /// Mount a declarative reactive [`View`] and run the platform event loop.
+    pub fn run_view<V: View>(
+        mut self,
+        builder: impl FnOnce(ScopeId) -> V,
+    ) -> Result<(), Box<dyn Error>> {
+        let tree = mount_root_view(&self.runtime, &self.patches, builder);
+        self.initial_tree = Some(tree);
+        let descriptor = self.window.clone();
+        opale_host_winit::run_with(descriptor, self)
+    }
+
+    /// Run the event loop with a low-level retained `root` widget.
     pub fn run<W: Widget + 'static>(self, root: W) -> Result<(), Box<dyn Error>> {
         self.run_tree(UiTree::new(root))
     }
@@ -63,6 +83,21 @@ impl App {
         self.initial_tree = Some(tree);
         let descriptor = self.window.clone();
         opale_host_winit::run_with(descriptor, self)
+    }
+
+    fn flush_reactive_patches(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
+        if let Some(tree) = self.engine.tree_mut(window_id) {
+            let touched = drain_patches_until_quiescent(&self.runtime, tree, &self.patches);
+            if touched.intersects(
+                DirtyFlags::LAYOUT
+                    | DirtyFlags::SUBTREE_LAYOUT
+                    | DirtyFlags::PAINT
+                    | DirtyFlags::SUBTREE_PAINT
+                    | DirtyFlags::TRANSFORM,
+            ) {
+                commands.push(HostCommand::RequestRedraw(window_id));
+            }
+        }
     }
 }
 
@@ -132,7 +167,14 @@ impl HostHandler for App {
             let _ = (window, viewport);
         }
 
-        self.engine.handle_event(&event, commands);
+        // 将单次输入事件的全部信号写入自动合并在一次 batch flush 内.
+        self.runtime.batch(|| {
+            self.engine.handle_event(&event, commands);
+        });
+
+        let target_window = event.window_id().unwrap_or(INITIAL_WINDOW_ID);
+        self.flush_reactive_patches(target_window, commands);
+
         Ok(())
     }
 
@@ -159,5 +201,105 @@ impl HostHandler for App {
         let _ = window_id;
 
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "render-vello-cpu"))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use opale_platform::{Modifiers, PhysicalSize, Point, PointerButton, PointerId, PointerType};
+    use opale_scene::Color;
+
+    use super::*;
+    use crate::{Alignment, box_view, button, column, container};
+
+    #[test]
+    fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
+        let rt = ReactiveRuntime::new();
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let active = rt.enter(|| rt.root_scope().signal(false));
+
+        let blue = Color::from_rgb8(40, 120, 240);
+        let green = Color::from_rgb8(40, 210, 120);
+
+        // 顶部 80x40 指示块 + 下方 80x40 可点击按钮, 居中于 100x100 画布.
+        let tree = mount_root_view(&rt, &patches, |scope| {
+            container(
+                column((
+                    box_view()
+                        .size(80.0, 40.0)
+                        .background_reactive(move || if active.get() { green } else { blue }),
+                    button(scope, box_view().size(20.0, 20.0), move || {
+                        active.update(|v| *v = !*v);
+                    })
+                    .size(80.0, 40.0),
+                ))
+                .gap(10.0),
+            )
+            .background(Color::from_rgb8(20, 20, 30))
+            .align(Alignment::CENTER)
+        });
+
+        let win = WindowId::new(1);
+        let vp = Viewport::new(PhysicalSize::new(100, 100), 1.0);
+        let mut engine = Engine::new();
+        engine.add_window(win, tree, vp);
+
+        let mut renderer = CpuRenderer::new();
+        let target = renderer
+            .create_offscreen(SurfaceSize::new(100, 100))
+            .unwrap();
+
+        // 第一帧: 指示块中心 (50, 25) 应渲染为蓝色.
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let before = renderer.readback_rgba(target).unwrap();
+        let px_before = before.pixel(50, 25).unwrap();
+        assert_eq!(px_before, [40, 120, 240, 255]);
+
+        // 模拟点击下方按钮中心 (50, 75).
+        let mut commands = Vec::new();
+        let down = PlatformEvent::PointerDown {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(50.0, 75.0),
+            modifiers: Modifiers::default(),
+        };
+        let up = PlatformEvent::PointerUp {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(50.0, 75.0),
+            modifiers: Modifiers::default(),
+        };
+
+        rt.batch(|| {
+            engine.handle_event(&down, &mut commands);
+            engine.handle_event(&up, &mut commands);
+        });
+        let touched = drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+        assert!(touched.contains(DirtyFlags::PAINT));
+        assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+        // 第二帧: 指示块中心 (50, 25) 应变为绿色!
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let after = renderer.readback_rgba(target).unwrap();
+        let px_after = after.pixel(50, 25).unwrap();
+        assert_eq!(px_after, [40, 210, 120, 255]);
     }
 }

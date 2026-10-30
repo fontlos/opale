@@ -22,18 +22,18 @@ pub use view::{
     drain_patches_until_quiescent, mount_root_view,
 };
 pub use views::{
-    Container, FlexView, ForEach, Show, StackView, align, box_view, clip, column, container,
-    expanded, for_each, padding, row, show, sized_box, stack,
+    Button, Container, FlexView, ForEach, Show, StackView, align, box_view, button, clip, column,
+    container, expanded, for_each, padding, row, show, sized_box, stack,
 };
 
 /// Common imports for applications.
 pub mod prelude {
     pub use crate::{
-        Align, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Clear, Clip, Color,
-        Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
+        Align, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Button, Clear, Clip,
+        Color, Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
         Expanded, Flex, MainAxisAlignment, Memo, NodeId, Padding, ReactiveRuntime, Rectangle, Role,
         ScopeId, Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View,
-        ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, clip, column,
-        container, expanded, for_each, padding, row, show, sized_box, stack, untracked,
+        ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, button, clip,
+        column, container, expanded, for_each, padding, row, show, sized_box, stack, untracked,
     };
 }
