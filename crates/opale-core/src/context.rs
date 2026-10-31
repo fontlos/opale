@@ -77,7 +77,11 @@ impl<'a> PaintCx<'a> {
         self.scene
     }
 
-    /// The widget's laid-out rectangle in logical window coordinates.
+    /// The widget's local bounds (`(0, 0)` to `size`) in logical pixels.
+    ///
+    /// `UiTree::paint` applies the node's layout origin transform automatically
+    /// so recorded [`SceneFragment`](opale_scene::SceneFragment) caches stay
+    /// valid even when a subtree moves.
     pub fn bounds(&self) -> Rect {
         self.bounds
     }

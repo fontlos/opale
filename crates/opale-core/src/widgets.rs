@@ -7,46 +7,6 @@ use opale_scene::Color;
 
 use crate::{BoxConstraints, EdgeInsets, LayoutCx, PaintCx, Widget};
 
-/// A background container that fills its bounds with `color` and passes tight
-/// constraints to its children.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Clear {
-    color: Color,
-}
-
-impl Clear {
-    /// Create a solid background fill widget.
-    pub const fn new(color: Color) -> Self {
-        Self { color }
-    }
-
-    /// The fill color.
-    pub const fn color(self) -> Color {
-        self.color
-    }
-}
-
-impl Widget for Clear {
-    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        let size = bc.fill_or(Size::ZERO);
-        let child_bc = BoxConstraints::tight(size);
-        for child in cx.children() {
-            cx.layout_child(child, child_bc);
-            cx.place_child(child, Point::ZERO);
-        }
-        size
-    }
-
-    fn paint(&mut self, cx: &mut PaintCx<'_>) {
-        let bounds = cx.bounds();
-        cx.scene().fill_rect(bounds, self.color);
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
-    }
-}
-
 /// A solid or rounded rectangle leaf/container widget.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rectangle {
@@ -714,8 +674,8 @@ mod tests {
     }
 
     #[test]
-    fn clear_padding_and_rounded_rectangle_layout_and_paint() {
-        let mut tree = UiTree::new(Clear::new(Color::from_rgb8(30, 30, 46)));
+    fn padding_and_rounded_rectangle_layout_and_paint() {
+        let mut tree = UiTree::new(Rectangle::new(Color::from_rgb8(30, 30, 46)));
         let padded = tree
             .add_child(tree.root_id(), Padding::all(32.0))
             .expect("root exists");

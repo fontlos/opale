@@ -36,6 +36,6 @@ pub use semantics::{Role, Semantics};
 pub use tree::UiTree;
 pub use widget::Widget;
 pub use widgets::{
-    Align, Alignment, Axis, Clear, Clip, CrossAxisAlignment, Expanded, Flex, MainAxisAlignment,
-    Padding, Rectangle, SizedBox, Stack,
+    Align, Alignment, Axis, Clip, CrossAxisAlignment, Expanded, Flex, MainAxisAlignment, Padding,
+    Rectangle, SizedBox, Stack,
 };

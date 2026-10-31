@@ -8,7 +8,7 @@ mod views;
 
 pub use app::App;
 pub use opale_core::{
-    Align, Alignment, Axis, BoxConstraints, Clear, Clip, Color, CrossAxisAlignment, CursorIcon,
+    Align, Alignment, Axis, BoxConstraints, Clip, Color, CrossAxisAlignment, CursorIcon,
     DirtyFlags, EdgeInsets, ElementState, Engine, EventPhase, Expanded, Flex, HostCommand,
     ImeEvent, KeyEvent, LogicalKey, MainAxisAlignment, Modifiers, NamedKey, NodeId, Padding,
     PatchQueue, PhysicalKey, PhysicalSize, PlatformEvent, Point, PointerButton, PointerId,
@@ -29,8 +29,8 @@ pub use views::{
 /// Common imports for applications.
 pub mod prelude {
     pub use crate::{
-        Align, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Button, Clear, Clip,
-        Color, Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
+        Align, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Button, Clip, Color,
+        Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
         Expanded, Flex, MainAxisAlignment, Memo, NodeId, Padding, ReactiveRuntime, Rectangle, Role,
         ScopeId, Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View,
         ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, button, clip,
