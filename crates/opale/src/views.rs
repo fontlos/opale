@@ -14,6 +14,7 @@ use opale_core::{
 use opale_reactive::ScopeId;
 use opale_scene::{BoxShadow, Color, RoundedRect};
 
+use crate::prop::{IntoProp, Prop};
 use crate::view::{EmptyView, MountCx, View, ViewSequence};
 
 type PaintBinder = Box<dyn FnOnce(NodeId, &MountCx<'_>)>;
@@ -286,46 +287,51 @@ pub fn box_view() -> Container<EmptyView> {
 }
 
 impl<V: View> Container<V> {
-    /// Set a static fill color.
-    pub fn background(mut self, color: Color) -> Self {
-        self.background = Some(color);
+    /// Set a static or reactive fill color (reactive updates only `PAINT`, skipping layout).
+    pub fn background(mut self, color: impl IntoProp<Color>) -> Self {
+        match color.into_prop() {
+            Prop::Static(c) => self.background = Some(c),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_paint::<ContainerWidget, Color>(node, getter, |w, c| {
+                        w.background = Some(c);
+                    });
+                }));
+            }
+        }
         self
     }
 
-    /// Bind a reactive fill color strictly to the `PAINT` facet (skips layout).
-    pub fn background_reactive(mut self, color: impl Fn() -> Color + 'static) -> Self {
-        self.binders.push(Box::new(move |node, cx| {
-            cx.bind_paint::<ContainerWidget, Color>(node, color, |w, c| {
-                w.background = Some(c);
-            });
-        }));
+    /// Set a static or reactive corner radius in logical pixels (reactive updates only `PAINT`).
+    pub fn corner_radius(mut self, radius: impl IntoProp<f64>) -> Self {
+        match radius.into_prop() {
+            Prop::Static(r) => {
+                self.corner_radius = if r.is_finite() { r.max(0.0) } else { 0.0 };
+            }
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_paint::<ContainerWidget, f64>(node, getter, |w, r| {
+                        w.corner_radius = if r.is_finite() { r.max(0.0) } else { 0.0 };
+                    });
+                }));
+            }
+        }
         self
     }
 
-    /// Set the corner radius in logical pixels.
-    pub fn corner_radius(mut self, radius: f64) -> Self {
-        self.corner_radius = if radius.is_finite() {
-            radius.max(0.0)
-        } else {
-            0.0
-        };
-        self
-    }
-
-    /// Set a static border width and color.
-    pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.border = Some((width.max(0.0), color));
-        self
-    }
-
-    /// Bind a reactive border color strictly to the `PAINT` facet (skips layout).
-    pub fn border_reactive(mut self, width: f64, color: impl Fn() -> Color + 'static) -> Self {
+    /// Set a static or reactive border color with `width` (reactive updates only `PAINT`).
+    pub fn border(mut self, width: f64, color: impl IntoProp<Color>) -> Self {
         let width = width.max(0.0);
-        self.binders.push(Box::new(move |node, cx| {
-            cx.bind_paint::<ContainerWidget, Color>(node, color, move |w, c| {
-                w.border = Some((width, c));
-            });
-        }));
+        match color.into_prop() {
+            Prop::Static(c) => self.border = Some((width, c)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_paint::<ContainerWidget, Color>(node, getter, move |w, c| {
+                        w.border = Some((width, c));
+                    });
+                }));
+            }
+        }
         self
     }
 
@@ -347,25 +353,33 @@ impl<V: View> Container<V> {
         self
     }
 
-    /// Set a fixed width in logical pixels.
-    pub fn width(mut self, width: f64) -> Self {
-        self.width = Some(width.max(0.0));
+    /// Set a static or reactive width in logical pixels (reactive updates `LAYOUT | PAINT`).
+    pub fn width(mut self, width: impl IntoProp<f64>) -> Self {
+        match width.into_prop() {
+            Prop::Static(w) => self.width = Some(w.max(0.0)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
+                        w.width = Some(val.max(0.0));
+                    });
+                }));
+            }
+        }
         self
     }
 
-    /// Bind a reactive width to the `LAYOUT | PAINT` facet.
-    pub fn width_reactive(mut self, width: impl Fn() -> f64 + 'static) -> Self {
-        self.binders.push(Box::new(move |node, cx| {
-            cx.bind_layout::<ContainerWidget, f64>(node, width, |w, val| {
-                w.width = Some(val.max(0.0));
-            });
-        }));
-        self
-    }
-
-    /// Set a fixed height in logical pixels.
-    pub fn height(mut self, height: f64) -> Self {
-        self.height = Some(height.max(0.0));
+    /// Set a static or reactive height in logical pixels (reactive updates `LAYOUT | PAINT`).
+    pub fn height(mut self, height: impl IntoProp<f64>) -> Self {
+        match height.into_prop() {
+            Prop::Static(h) => self.height = Some(h.max(0.0)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
+                        w.height = Some(val.max(0.0));
+                    });
+                }));
+            }
+        }
         self
     }
 
@@ -553,7 +567,7 @@ impl<V: View> View for Button<V> {
             .cursor(CursorIcon::Pointer)
             .focusable(true)
             .semantics(semantics)
-            .background_reactive(move || {
+            .background(move || {
                 if pressed.get() {
                     active
                 } else if hovered.get() {
@@ -968,7 +982,7 @@ mod tests {
         let active = rt.enter(|| rt.root_scope().signal(false));
 
         let mut tree = mount_root_view(&rt, &patches, |_| {
-            container(box_view().size(40.0, 40.0)).background_reactive(move || {
+            container(box_view().size(40.0, 40.0)).background(move || {
                 if active.get() {
                     Color::from_rgb8(255, 0, 0)
                 } else {

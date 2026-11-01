@@ -3,6 +3,7 @@
 // 门面是唯一知道具体后端并做 feature 组合的地方.
 
 mod app;
+mod prop;
 mod view;
 mod views;
 
@@ -17,6 +18,7 @@ pub use opale_core::{
 };
 pub use opale_reactive::{EffectId, Memo, ReactiveRuntime, ScopeId, Signal, batch, untracked};
 pub use opale_scene::{BoxShadow, Vec2};
+pub use prop::{IntoProp, Prop};
 pub use view::{
     AnyView, EmptyView, MountCx, SharedPatchQueue, View, ViewSequence,
     drain_patches_until_quiescent, mount_root_view,
@@ -31,9 +33,10 @@ pub mod prelude {
     pub use crate::{
         Align, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Button, Clip, Color,
         Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
-        Expanded, Flex, MainAxisAlignment, Memo, NodeId, Padding, ReactiveRuntime, Rectangle, Role,
-        ScopeId, Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View,
-        ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, button, clip,
-        column, container, expanded, for_each, padding, row, show, sized_box, stack, untracked,
+        Expanded, Flex, IntoProp, MainAxisAlignment, Memo, NodeId, Padding, Prop, ReactiveRuntime,
+        Rectangle, Role, ScopeId, Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2,
+        View, ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, button,
+        clip, column, container, expanded, for_each, padding, row, show, sized_box, stack,
+        untracked,
     };
 }

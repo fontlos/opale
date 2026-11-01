@@ -37,7 +37,7 @@ fn counter_app(scope: ScopeId) -> impl View {
         box_view()
             .size(12.0, 12.0)
             .corner_radius(6.0)
-            .background_reactive(move || accent.get()),
+            .background(accent),
         box_view()
             .size(96.0, 10.0)
             .corner_radius(5.0)
@@ -60,9 +60,9 @@ fn counter_app(scope: ScopeId) -> impl View {
     let progress_bar = container(
         box_view()
             .height(14.0)
-            .width_reactive(move || (count.get() as f64 / MAX_STEPS as f64) * 360.0)
+            .width(move || (count.get() as f64 / MAX_STEPS as f64) * 360.0)
             .corner_radius(7.0)
-            .background_reactive(move || accent.get()),
+            .background(accent),
     )
     .size(360.0, 14.0)
     .corner_radius(7.0)

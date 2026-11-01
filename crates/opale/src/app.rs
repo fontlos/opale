@@ -229,7 +229,7 @@ mod tests {
                 column((
                     box_view()
                         .size(80.0, 40.0)
-                        .background_reactive(move || if active.get() { green } else { blue }),
+                        .background(move || if active.get() { green } else { blue }),
                     button(scope, box_view().size(20.0, 20.0), move || {
                         active.update(|v| *v = !*v);
                     })
