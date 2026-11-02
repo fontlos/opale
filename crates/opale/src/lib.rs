@@ -24,8 +24,8 @@ pub use view::{
     drain_patches_until_quiescent, mount_root_view,
 };
 pub use views::{
-    Button, Container, FlexView, ForEach, Show, StackView, align, box_view, button, clip, column,
-    container, expanded, for_each, padding, row, show, sized_box, stack,
+    Button, Container, FlexView, ForEach, Show, StackView, align, button, clip, column, container,
+    expanded, for_each, padding, rect, row, show, sized_box, spacer, stack,
 };
 
 /// Common imports for applications.
@@ -35,8 +35,8 @@ pub mod prelude {
         Container, CrossAxisAlignment, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase,
         Expanded, Flex, IntoProp, MainAxisAlignment, Memo, NodeId, Padding, Prop, ReactiveRuntime,
         Rectangle, Role, ScopeId, Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2,
-        View, ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, box_view, button,
-        clip, column, container, expanded, for_each, padding, row, show, sized_box, stack,
+        View, ViewSequence, Viewport, Widget, WindowDescriptor, align, batch, button, clip, column,
+        container, expanded, for_each, padding, rect, row, show, sized_box, spacer, stack,
         untracked,
     };
 }

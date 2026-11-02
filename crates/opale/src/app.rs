@@ -7,7 +7,7 @@ use std::error::Error;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use opale_core::{DirtyFlags, Engine, PatchQueue, UiTree, Widget};
+use opale_core::{DirtyFlags, Engine, PatchQueue, UiTree};
 use opale_host_winit::{HostHandler, INITIAL_WINDOW_ID};
 use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
@@ -25,7 +25,8 @@ use crate::view::{SharedPatchQueue, View, drain_patches_until_quiescent, mount_r
 ///
 /// `App` is the composition root wiring the platform host, [`ReactiveRuntime`],
 /// deferred [`PatchQueue`], multi-window headless [`Engine`], and the rendering
-/// backend. Prefer [`App::run_view`] for declarative reactive UIs.
+/// backend. Call [`App::run`] for declarative reactive UIs or [`App::run_tree`]
+/// for a low-level prebuilt [`UiTree`].
 pub struct App {
     window: WindowDescriptor,
     runtime: ReactiveRuntime,
@@ -63,7 +64,7 @@ impl App {
     }
 
     /// Mount a declarative reactive [`View`] and run the platform event loop.
-    pub fn run_view<V: View>(
+    pub fn run<V: View>(
         mut self,
         builder: impl FnOnce(ScopeId) -> V,
     ) -> Result<(), Box<dyn Error>> {
@@ -73,12 +74,7 @@ impl App {
         opale_host_winit::run_with(descriptor, self)
     }
 
-    /// Run the event loop with a low-level retained `root` widget.
-    pub fn run<W: Widget + 'static>(self, root: W) -> Result<(), Box<dyn Error>> {
-        self.run_tree(UiTree::new(root))
-    }
-
-    /// Run the event loop with a prebuilt [`UiTree`] for the initial window.
+    /// Run the event loop with a low-level prebuilt [`UiTree`] for the initial window.
     pub fn run_tree(mut self, tree: UiTree) -> Result<(), Box<dyn Error>> {
         self.initial_tree = Some(tree);
         let descriptor = self.window.clone();
@@ -212,7 +208,7 @@ mod tests {
     use opale_scene::Color;
 
     use super::*;
-    use crate::{Alignment, box_view, button, column, container};
+    use crate::{Alignment, button, column, container, rect};
 
     #[test]
     fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
@@ -224,13 +220,13 @@ mod tests {
         let green = Color::from_rgb8(40, 210, 120);
 
         // 顶部 80x40 指示块 + 下方 80x40 可点击按钮, 居中于 100x100 画布.
-        let tree = mount_root_view(&rt, &patches, |scope| {
+        let tree = mount_root_view(&rt, &patches, |_| {
             container(
                 column((
-                    box_view()
+                    rect()
                         .size(80.0, 40.0)
                         .background(move || if active.get() { green } else { blue }),
-                    button(scope, box_view().size(20.0, 20.0), move || {
+                    button(rect().size(20.0, 20.0), move || {
                         active.update(|v| *v = !*v);
                     })
                     .size(80.0, 40.0),

@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_title("Opale / counter")
                 .with_size(880.0, 560.0),
         )
-        .run_view(counter_app)
+        .run(counter_app)
 }
 
 fn counter_app(scope: ScopeId) -> impl View {
@@ -34,19 +34,19 @@ fn counter_app(scope: ScopeId) -> impl View {
 
     // 1. 顶部状态条: 动态指示灯 + 满格高亮徽标 (使用 Show).
     let status_bar = row((
-        box_view()
+        rect()
             .size(12.0, 12.0)
             .corner_radius(6.0)
             .background(accent),
-        box_view()
+        rect()
             .size(96.0, 10.0)
             .corner_radius(5.0)
             .background(Color::from_rgb8(69, 71, 90)),
-        expanded(1.0, box_view().size(1.0, 1.0)),
+        spacer(),
         show(
             move || count.get() == MAX_STEPS,
             move || {
-                box_view()
+                rect()
                     .size(56.0, 16.0)
                     .corner_radius(8.0)
                     .background(Color::from_rgb8(249, 226, 175))
@@ -58,7 +58,7 @@ fn counter_app(scope: ScopeId) -> impl View {
 
     // 2. 响应式进度条: 宽度与填充色由 Signal/Memo 细粒度驱动.
     let progress_bar = container(
-        box_view()
+        rect()
             .height(14.0)
             .width(move || (count.get() as f64 / MAX_STEPS as f64) * 360.0)
             .corner_radius(7.0)
@@ -83,7 +83,7 @@ fn counter_app(scope: ScopeId) -> impl View {
                 } else {
                     Color::from_rgb8(137, 180, 250)
                 };
-                box_view()
+                rect()
                     .size(20.0, 44.0)
                     .corner_radius(7.0)
                     .background(chip_color)
@@ -101,22 +101,22 @@ fn counter_app(scope: ScopeId) -> impl View {
     .align(Alignment::CENTER_LEFT);
 
     // 4. 底部交互按钮行 (- / Reset / +), 悬停与按压仅标 PAINT 脏位.
-    let minus_icon = box_view()
+    let minus_icon = rect()
         .size(18.0, 3.5)
         .corner_radius(2.0)
         .background(icon_fg);
 
-    let reset_icon = box_view()
+    let reset_icon = rect()
         .size(14.0, 14.0)
         .corner_radius(4.0)
         .background(Color::from_rgb8(243, 139, 168));
 
     let plus_icon = stack((
-        box_view()
+        rect()
             .size(18.0, 3.5)
             .corner_radius(2.0)
             .background(dark_fg),
-        box_view()
+        rect()
             .size(3.5, 18.0)
             .corner_radius(2.0)
             .background(dark_fg),
@@ -124,7 +124,7 @@ fn counter_app(scope: ScopeId) -> impl View {
     .alignment(Alignment::CENTER);
 
     let controls = row((
-        button(scope, minus_icon, move || {
+        button(minus_icon, move || {
             count.update(|n| *n = n.saturating_sub(1));
         })
         .size(96.0, 52.0)
@@ -136,7 +136,7 @@ fn counter_app(scope: ScopeId) -> impl View {
             Color::from_rgb8(88, 91, 112),
         )
         .label("Decrement"),
-        button(scope, reset_icon, move || {
+        button(reset_icon, move || {
             count.set_if_changed(0);
         })
         .size(96.0, 52.0)
@@ -148,7 +148,7 @@ fn counter_app(scope: ScopeId) -> impl View {
             Color::from_rgb8(80, 56, 78),
         )
         .label("Reset"),
-        button(scope, plus_icon, move || {
+        button(plus_icon, move || {
             count.update(|n| *n = (*n + 1).min(MAX_STEPS));
         })
         .size(144.0, 52.0)

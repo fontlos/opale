@@ -264,8 +264,8 @@ pub fn container<V: View>(child: V) -> Container<V> {
     }
 }
 
-/// Create an empty leaf [`Container`] (useful for styled boxes, dividers, and indicators).
-pub fn box_view() -> Container<EmptyView> {
+/// Create an empty leaf [`Container`] (useful for styled boxes, dividers, icons, and indicators).
+pub fn rect() -> Container<EmptyView> {
     Container {
         child: None,
         background: None,
@@ -466,7 +466,6 @@ impl<V: View> View for Container<V> {
 
 /// Interactive tactile button builder with reactive hover and press state transitions.
 pub struct Button<V> {
-    scope: ScopeId,
     child: V,
     on_click: Box<dyn FnMut()>,
     base_color: Color,
@@ -482,9 +481,8 @@ pub struct Button<V> {
 }
 
 /// Create an interactive [`Button`] whose hover and press transitions update only `PAINT`.
-pub fn button<V: View>(scope: ScopeId, child: V, on_click: impl FnMut() + 'static) -> Button<V> {
+pub fn button<V: View>(child: V, on_click: impl FnMut() + 'static) -> Button<V> {
     Button {
-        scope,
         child,
         on_click: Box::new(on_click),
         base_color: Color::from_rgb8(49, 50, 68),
@@ -549,8 +547,9 @@ impl<V: View> Button<V> {
 
 impl<V: View> View for Button<V> {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let hovered = self.scope.signal(false);
-        let pressed = self.scope.signal(false);
+        let scope = cx.scope();
+        let hovered = scope.signal(false);
+        let pressed = scope.signal(false);
         let base = self.base_color;
         let hover = self.hover_color;
         let active = self.active_color;
@@ -709,6 +708,11 @@ pub fn expanded<V: View>(flex: f64, child: V) -> impl View {
         widget: Expanded::new(flex),
         child,
     }
+}
+
+/// Create a flexible empty spacer claiming remaining main-axis space inside [`row`] / [`column`].
+pub fn spacer() -> impl View {
+    expanded(1.0, EmptyView)
 }
 
 /// Wrap `child` in a bounds-clipping [`Clip`] view.
@@ -982,7 +986,7 @@ mod tests {
         let active = rt.enter(|| rt.root_scope().signal(false));
 
         let mut tree = mount_root_view(&rt, &patches, |_| {
-            container(box_view().size(40.0, 40.0)).background(move || {
+            container(rect().size(40.0, 40.0)).background(move || {
                 if active.get() {
                     Color::from_rgb8(255, 0, 0)
                 } else {
@@ -1048,7 +1052,7 @@ mod tests {
         fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
             let c = self.on_cleanup;
             cx.scope().on_cleanup(move || c.set(c.get() + 1));
-            box_view().size(20.0, 20.0).mount(cx)
+            rect().size(20.0, 20.0).mount(cx)
         }
     }
 
@@ -1101,7 +1105,7 @@ mod tests {
             let log = self.disposed;
             let id = self.id;
             cx.scope().on_cleanup(move || log.borrow_mut().push(id));
-            box_view().size(16.0, 16.0).mount(cx)
+            rect().size(16.0, 16.0).mount(cx)
         }
     }
 }

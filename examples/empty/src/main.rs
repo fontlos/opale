@@ -15,26 +15,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .with_title("Opale / empty")
                 .with_size(840.0, 560.0),
         )
-        .run_view(move |_scope| {
+        .run(move |_| {
             container(
                 container(
                     column((
                         row((
-                            box_view()
+                            rect()
                                 .size(12.0, 12.0)
                                 .corner_radius(6.0)
                                 .background(Color::from_rgb8(243, 139, 168)),
-                            box_view()
+                            rect()
                                 .size(12.0, 12.0)
                                 .corner_radius(6.0)
                                 .background(Color::from_rgb8(249, 226, 175)),
-                            box_view()
+                            rect()
                                 .size(12.0, 12.0)
                                 .corner_radius(6.0)
                                 .background(Color::from_rgb8(166, 227, 161)),
                         ))
                         .gap(8.0),
-                        box_view()
+                        rect()
                             .size(320.0, 140.0)
                             .corner_radius(16.0)
                             .background(accent)
@@ -44,11 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 Color::from_rgba8(137, 180, 250, 70),
                             )),
                         row((
-                            box_view()
+                            rect()
                                 .size(140.0, 14.0)
                                 .corner_radius(7.0)
                                 .background(accent_soft),
-                            box_view()
+                            rect()
                                 .size(84.0, 14.0)
                                 .corner_radius(7.0)
                                 .background(border),
