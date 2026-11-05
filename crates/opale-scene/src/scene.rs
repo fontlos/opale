@@ -1,0 +1,337 @@
+//! Mutable [`Scene`] builder and immutable [`SceneFragment`] display list containers.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use kurbo::{Affine, BezPath, Rect, RoundedRect, Stroke};
+use peniko::{Brush, Fill};
+
+use crate::{BoxShadow, ClipShape, DrawOp, FontId, ImageId, Layer, PathId, PositionedGlyph};
+
+/// An immutable, thread-safe display list fragment cached for subtree paint reuse.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneFragment {
+    ops: Vec<DrawOp>,
+    paths: Vec<BezPath>,
+    glyphs: Vec<PositionedGlyph>,
+}
+
+impl SceneFragment {
+    /// Recorded operations inside this fragment.
+    pub fn ops(&self) -> &[DrawOp] {
+        &self.ops
+    }
+
+    /// Look up a path referenced by [`DrawOp::FillPath`], [`DrawOp::StrokePath`],
+    /// or [`ClipShape::Path`] inside this fragment.
+    pub fn path(&self, id: PathId) -> Option<&BezPath> {
+        self.paths.get(id.index())
+    }
+
+    /// Look up a glyph slice referenced by [`DrawOp::DrawGlyphRun`].
+    pub fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
+        self.glyphs.get(range.start as usize..range.end as usize)
+    }
+
+    /// Number of recorded operations.
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// Whether this fragment contains no drawing operations.
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+}
+
+/// A mutable display list builder for recording one frame or subtree fragment.
+#[derive(Clone, Debug)]
+pub struct Scene {
+    ops: Vec<DrawOp>,
+    // 路径与字形存入侧缓冲区, 保持 DrawOp 紧凑并减少热点原语的堆分配.
+    paths: Vec<BezPath>,
+    glyphs: Vec<PositionedGlyph>,
+    // revision 仅在内容变更 (含 clear) 时单调递增, 用于后端缓存键.
+    revision: u64,
+    transform: Affine,
+    transform_stack: Vec<Affine>,
+    layer_depth: usize,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            ops: Vec::new(),
+            paths: Vec::new(),
+            glyphs: Vec::new(),
+            revision: 0,
+            transform: Affine::IDENTITY,
+            transform_stack: Vec::new(),
+            layer_depth: 0,
+        }
+    }
+}
+
+impl PartialEq for Scene {
+    fn eq(&self, other: &Self) -> bool {
+        // revision 只服务于缓存, 不参与语义内容相等比较.
+        self.ops == other.ops
+            && self.paths == other.paths
+            && self.glyphs == other.glyphs
+            && self.transform == other.transform
+            && self.transform_stack == other.transform_stack
+            && self.layer_depth == other.layer_depth
+    }
+}
+
+impl Scene {
+    /// Create an empty scene.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Monotonic revision counter incremented on every content change or [`clear`](Scene::clear).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Recorded drawing operations in replay order.
+    pub fn ops(&self) -> &[DrawOp] {
+        &self.ops
+    }
+
+    /// Look up a path stored in this scene's path pool.
+    pub fn path(&self, id: PathId) -> Option<&BezPath> {
+        self.paths.get(id.index())
+    }
+
+    /// Look up a glyph slice stored in this scene's glyph pool.
+    pub fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
+        self.glyphs.get(range.start as usize..range.end as usize)
+    }
+
+    /// Number of recorded drawing operations.
+    pub fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// Whether the scene has no operations.
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// The current active transform.
+    pub fn transform(&self) -> Affine {
+        self.transform
+    }
+
+    /// The number of currently open compositing layers.
+    pub fn layer_depth(&self) -> usize {
+        self.layer_depth
+    }
+
+    /// Record a filled axis-aligned rectangle.
+    pub fn fill_rect(&mut self, rect: Rect, brush: impl Into<Brush>) {
+        self.push(DrawOp::FillRect {
+            rect,
+            brush: brush.into(),
+            transform: self.transform,
+        });
+    }
+
+    /// Record a filled rounded rectangle.
+    pub fn fill_rounded_rect(&mut self, rrect: RoundedRect, brush: impl Into<Brush>) {
+        self.push(DrawOp::FillRoundedRect {
+            rrect,
+            brush: brush.into(),
+            transform: self.transform,
+        });
+    }
+
+    /// Record a stroked rounded rectangle outline.
+    pub fn stroke_rounded_rect(
+        &mut self,
+        rrect: RoundedRect,
+        stroke_width: f64,
+        brush: impl Into<Brush>,
+    ) {
+        self.push(DrawOp::StrokeRoundedRect {
+            rrect,
+            stroke_width: stroke_width.max(0.0),
+            brush: brush.into(),
+            transform: self.transform,
+        });
+    }
+
+    /// Record a box shadow around `rrect`.
+    pub fn box_shadow(&mut self, rrect: RoundedRect, shadow: BoxShadow) {
+        self.push(DrawOp::BoxShadow {
+            rrect,
+            shadow,
+            transform: self.transform,
+        });
+    }
+
+    /// Record a filled path using the non-zero winding rule.
+    pub fn fill_path(&mut self, path: BezPath, brush: impl Into<Brush>) {
+        self.fill_path_with_rule(path, Fill::NonZero, brush);
+    }
+
+    /// Record a filled path with an explicit winding rule.
+    pub fn fill_path_with_rule(&mut self, path: BezPath, fill_rule: Fill, brush: impl Into<Brush>) {
+        let path = self.intern_path(path);
+        self.push(DrawOp::FillPath {
+            path,
+            fill_rule,
+            brush: brush.into(),
+            transform: self.transform,
+        });
+    }
+
+    /// Record a stroked path.
+    pub fn stroke_path(&mut self, path: BezPath, stroke: Stroke, brush: impl Into<Brush>) {
+        let path = self.intern_path(path);
+        self.push(DrawOp::StrokePath {
+            path,
+            stroke,
+            brush: brush.into(),
+            transform: self.transform,
+        });
+    }
+
+    /// Record drawing an uploaded image resource into `rect`.
+    pub fn draw_image(&mut self, image: ImageId, rect: Rect, opacity: f32) {
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.push(DrawOp::DrawImage {
+            image,
+            rect,
+            opacity,
+            transform: self.transform,
+        });
+    }
+
+    /// Record a positioned glyph run into the scene's glyph pool.
+    pub fn draw_glyph_run(
+        &mut self,
+        font: FontId,
+        font_size: f32,
+        glyphs: &[PositionedGlyph],
+        brush: impl Into<Brush>,
+    ) {
+        if glyphs.is_empty() {
+            return;
+        }
+        let start = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
+        self.glyphs.extend_from_slice(glyphs);
+        let end = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
+        self.push(DrawOp::DrawGlyphRun {
+            font,
+            font_size: font_size.max(0.0),
+            glyphs: start..end,
+            brush: brush.into(),
+            transform: self.transform,
+        });
+    }
+
+    /// Push a compositing layer (`clip`, `opacity`, `blend_mode`).
+    pub fn push_layer(&mut self, layer: Layer) {
+        self.push(DrawOp::PushLayer {
+            layer,
+            transform: self.transform,
+        });
+        self.layer_depth += 1;
+    }
+
+    /// Convenience helper to push a rectangular clipping layer.
+    pub fn push_clip_rect(&mut self, rect: Rect) {
+        self.push_layer(Layer::clip_rect(rect));
+    }
+
+    /// Convenience helper to push a rounded-rectangle clipping layer.
+    pub fn push_clip_rounded_rect(&mut self, rrect: RoundedRect) {
+        self.push_layer(Layer::clip_rounded_rect(rrect));
+    }
+
+    /// Convenience helper to push a path clipping layer.
+    pub fn push_clip_path(&mut self, path: BezPath) {
+        let path_id = self.intern_path(path);
+        self.push_layer(Layer::new().with_clip(ClipShape::Path(path_id)));
+    }
+
+    /// Pop the most recently pushed compositing layer.
+    ///
+    /// Returns `false` if no layer is currently open.
+    pub fn pop_layer(&mut self) -> bool {
+        if self.layer_depth == 0 {
+            return false;
+        }
+        self.layer_depth -= 1;
+        self.push(DrawOp::PopLayer);
+        true
+    }
+
+    /// Push a transform composed on the right of the current transform (`current * transform`).
+    ///
+    /// Does not emit a [`DrawOp`] or increment [`revision`](Scene::revision).
+    pub fn push_transform(&mut self, transform: Affine) {
+        self.transform_stack.push(self.transform);
+        self.transform *= transform;
+    }
+
+    /// Pop the most recently pushed transform.
+    ///
+    /// Returns `false` if the transform stack is empty.
+    pub fn pop_transform(&mut self) -> bool {
+        let Some(previous) = self.transform_stack.pop() else {
+            return false;
+        };
+        self.transform = previous;
+        true
+    }
+
+    /// Include a cached immutable [`SceneFragment`] under the current transform.
+    pub fn include_fragment(&mut self, fragment: Arc<SceneFragment>) {
+        if fragment.is_empty() {
+            return;
+        }
+        self.push(DrawOp::IncludeFragment {
+            fragment,
+            transform: self.transform,
+        });
+    }
+
+    /// Consume this scene and produce an immutable [`SceneFragment`] for subtree caching.
+    pub fn into_fragment(self) -> Arc<SceneFragment> {
+        Arc::new(SceneFragment {
+            ops: self.ops,
+            paths: self.paths,
+            glyphs: self.glyphs,
+        })
+    }
+
+    /// Clear all recorded operations and reset builder stacks, advancing `revision`.
+    pub fn clear(&mut self) {
+        self.ops.clear();
+        self.paths.clear();
+        self.glyphs.clear();
+        self.transform = Affine::IDENTITY;
+        self.transform_stack.clear();
+        self.layer_depth = 0;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn intern_path(&mut self, path: BezPath) -> PathId {
+        let index = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
+        self.paths.push(path);
+        PathId::new(index)
+    }
+
+    fn push(&mut self, op: DrawOp) {
+        self.ops.push(op);
+        self.revision = self.revision.wrapping_add(1);
+    }
+}
