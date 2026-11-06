@@ -1,0 +1,54 @@
+//! Error types returned by [`Renderer`](crate::Renderer) backends.
+
+use std::error::Error;
+use std::fmt;
+
+use crate::{OffscreenId, SurfaceId, SurfaceSize};
+
+/// Errors returned by a [`Renderer`](crate::Renderer).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RenderError {
+    /// The window surface identifier is not known to this renderer.
+    SurfaceNotFound(SurfaceId),
+    /// The offscreen target identifier is not known to this renderer.
+    OffscreenNotFound(OffscreenId),
+    /// The requested target size is invalid (zero, or above backend limit).
+    InvalidSurfaceSize(SurfaceSize),
+    /// The backend does not support the requested operation.
+    Unsupported(String),
+    /// An error from the underlying graphics or presentation API.
+    Backend(Box<dyn Error + Send + Sync + 'static>),
+}
+
+impl RenderError {
+    /// Wrap an error from the underlying graphics API.
+    pub fn backend(error: impl Into<Box<dyn Error + Send + Sync + 'static>>) -> Self {
+        Self::Backend(error.into())
+    }
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SurfaceNotFound(id) => write!(f, "surface {id:?} not found"),
+            Self::OffscreenNotFound(id) => write!(f, "offscreen target {id:?} not found"),
+            Self::InvalidSurfaceSize(size) => {
+                write!(f, "invalid surface size {}x{}", size.width, size.height)
+            }
+            Self::Unsupported(message) => {
+                write!(f, "unsupported renderer operation: {message}")
+            }
+            Self::Backend(error) => write!(f, "renderer backend error: {error}"),
+        }
+    }
+}
+
+impl Error for RenderError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Backend(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
