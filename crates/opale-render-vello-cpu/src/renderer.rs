@@ -1,0 +1,235 @@
+//! [`CpuRenderer`] implementation backed by `vello_cpu` and `softbuffer`.
+
+// 坐标: 收到的是逻辑坐标的 Scene, 用 Frame::scale_factor 乘到物理像素, RenderContext 与 Pixmap 都是物理尺寸.
+// 线程: Renderer 在 UI 线程使用; vello_cpu 内部可以开 worker, 但 trait 本身不要求 Send.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use opale_render::{
+    Capabilities, Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId,
+    SurfaceSize,
+};
+use opale_scene::{ImageData, ImageId};
+use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
+
+use crate::pixel::{clear_pixmap, pack_pixel, premul_pixmap_from_rgba8, softbuffer_error};
+use crate::replay::replay_scene;
+use crate::surface::{CpuSurface, MAX_SURFACE_DIMENSION, WindowHandle};
+
+/// A CPU rasterizer implementing the [`Renderer`] contract.
+///
+/// Supports both native window presentation (`softbuffer`) and headless
+/// offscreen pixel readback for deterministic visual tests.
+pub struct CpuRenderer {
+    // Resources 必须跨帧保留: 图片注册表和 glyph cache 都挂在它上面.
+    resources: Resources,
+    surfaces: HashMap<SurfaceId, CpuSurface>,
+    offscreens: HashMap<OffscreenId, CpuSurface>,
+    // 图像在 upload_image 时一次性转为预乘 Pixmap, 绘制期零拷贝引用.
+    images: HashMap<ImageId, Arc<Pixmap>>,
+    next_surface_id: u64,
+    next_offscreen_id: u64,
+    settings: RenderSettings,
+}
+
+impl CpuRenderer {
+    /// Create a CPU renderer with detected SIMD level and default thread count.
+    pub fn new() -> Self {
+        Self::with_settings(RenderSettings::default())
+    }
+
+    /// Create a CPU renderer with explicit `vello_cpu` settings.
+    pub fn with_settings(settings: RenderSettings) -> Self {
+        Self {
+            resources: Resources::new(),
+            surfaces: HashMap::new(),
+            offscreens: HashMap::new(),
+            images: HashMap::new(),
+            next_surface_id: 1,
+            next_offscreen_id: 1,
+            settings,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_windowless_surface(&mut self, size: SurfaceSize) -> SurfaceId {
+        let id = SurfaceId::new(self.next_surface_id);
+        self.next_surface_id += 1;
+        self.surfaces
+            .insert(id, CpuSurface::new(size, self.settings));
+        id
+    }
+}
+
+impl Default for CpuRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Renderer for CpuRenderer {
+    fn create_surface(
+        &mut self,
+        window: WindowHandle,
+        size: SurfaceSize,
+    ) -> Result<SurfaceId, RenderError> {
+        let surface = CpuSurface::with_window(window, size, self.settings)?;
+        let id = SurfaceId::new(self.next_surface_id);
+        self.next_surface_id += 1;
+        self.surfaces.insert(id, surface);
+        Ok(id)
+    }
+
+    fn resize_surface(&mut self, id: SurfaceId, size: SurfaceSize) -> Result<(), RenderError> {
+        let surface = self
+            .surfaces
+            .get_mut(&id)
+            .ok_or(RenderError::SurfaceNotFound(id))?;
+
+        surface.resize(size, self.settings)
+    }
+
+    fn destroy_surface(&mut self, id: SurfaceId) {
+        self.surfaces.remove(&id);
+    }
+
+    fn create_offscreen(&mut self, size: SurfaceSize) -> Result<OffscreenId, RenderError> {
+        let id = OffscreenId::new(self.next_offscreen_id);
+        self.next_offscreen_id += 1;
+        self.offscreens
+            .insert(id, CpuSurface::new(size, self.settings));
+        Ok(id)
+    }
+
+    fn resize_offscreen(&mut self, id: OffscreenId, size: SurfaceSize) -> Result<(), RenderError> {
+        let target = self
+            .offscreens
+            .get_mut(&id)
+            .ok_or(RenderError::OffscreenNotFound(id))?;
+
+        target.resize(size, self.settings)
+    }
+
+    fn readback_rgba(&self, id: OffscreenId) -> Result<RgbaImage, RenderError> {
+        let target = self
+            .offscreens
+            .get(&id)
+            .ok_or(RenderError::OffscreenNotFound(id))?;
+
+        let width = u32::from(target.pixmap.width());
+        let height = u32::from(target.pixmap.height());
+        let mut bytes = Vec::with_capacity(target.pixmap.data().len() * 4);
+        for pixel in target.pixmap.data() {
+            bytes.extend_from_slice(&[pixel.r, pixel.g, pixel.b, pixel.a]);
+        }
+
+        RgbaImage::new(width, height, bytes).ok_or_else(|| {
+            RenderError::backend(std::io::Error::other("pixmap dimensions overflow"))
+        })
+    }
+
+    fn destroy_offscreen(&mut self, id: OffscreenId) {
+        self.offscreens.remove(&id);
+    }
+
+    fn upload_image(&mut self, id: ImageId, image: &ImageData) -> Result<(), RenderError> {
+        let size = SurfaceSize::new(image.width(), image.height());
+        let width =
+            u16::try_from(image.width()).map_err(|_| RenderError::InvalidSurfaceSize(size))?;
+        let height =
+            u16::try_from(image.height()).map_err(|_| RenderError::InvalidSurfaceSize(size))?;
+        if width == 0 || height == 0 {
+            return Err(RenderError::InvalidSurfaceSize(size));
+        }
+
+        let pixmap = premul_pixmap_from_rgba8(width, height, image.pixels());
+        self.images.insert(id, Arc::new(pixmap));
+        Ok(())
+    }
+
+    fn drop_image(&mut self, id: ImageId) {
+        self.images.remove(&id);
+    }
+
+    fn render(&mut self, target: RenderTarget, frame: &Frame<'_>) -> Result<(), RenderError> {
+        let surface = match target {
+            RenderTarget::Window(id) => self
+                .surfaces
+                .get_mut(&id)
+                .ok_or(RenderError::SurfaceNotFound(id))?,
+            RenderTarget::Offscreen(id) => self
+                .offscreens
+                .get_mut(&id)
+                .ok_or(RenderError::OffscreenNotFound(id))?,
+        };
+
+        // 空目标没有可写像素, 直接成功结束.
+        let Some(context) = surface.context.as_mut() else {
+            return Ok(());
+        };
+
+        // 先清屏再重放; 清屏自己完成, 所以 RasterizerSettings 用 SrcOver.
+        if let Some(color) = frame.clear {
+            clear_pixmap(&mut surface.pixmap, color);
+        }
+
+        context.reset();
+        replay_scene(context, &self.images, frame.scene, frame.scale_factor);
+
+        // 多线程 dispatcher 必须在 rasterize 前 flush.
+        context.flush();
+
+        let settings = RasterizerSettings {
+            render_mode: RenderMode::OptimizeSpeed,
+            target_init: TargetInit::SrcOver,
+            pixel_format: vello_cpu::PixelFormat::Rgba8,
+            offset: (0, 0),
+        };
+        context.render_with(&mut surface.pixmap, &mut self.resources, settings);
+
+        Ok(())
+    }
+
+    fn present(&mut self, id: SurfaceId) -> Result<(), RenderError> {
+        let surface = self
+            .surfaces
+            .get_mut(&id)
+            .ok_or(RenderError::SurfaceNotFound(id))?;
+
+        let Some(softbuffer) = surface.softbuffer.as_mut() else {
+            return Err(RenderError::Unsupported(
+                "softbuffer surface is not available".to_owned(),
+            ));
+        };
+
+        let mut buffer = softbuffer.buffer_mut().map_err(softbuffer_error)?;
+        let pixels = surface.pixmap.data();
+        if buffer.len() != pixels.len() {
+            return Err(RenderError::backend(std::io::Error::other(format!(
+                "softbuffer buffer has {} pixels, pixmap has {}",
+                buffer.len(),
+                pixels.len()
+            ))));
+        }
+
+        // softbuffer 是 0RGB; vello 的预乘 alpha 在这里丢弃, 因为窗口是不透明的.
+        for (dst, src) in buffer.iter_mut().zip(pixels) {
+            *dst = pack_pixel(*src);
+        }
+
+        buffer.present().map_err(softbuffer_error)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            partial_damage: false,
+            offscreen_readback: true,
+            hardware_accelerated: false,
+            max_surface_size: Some(SurfaceSize::new(
+                MAX_SURFACE_DIMENSION,
+                MAX_SURFACE_DIMENSION,
+            )),
+        }
+    }
+}

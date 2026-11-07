@@ -10,8 +10,19 @@ use std::sync::Arc;
 use opale_render::{NativeWindow, RenderError, SurfaceSize};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings};
 
-use crate::clamped_size;
 use crate::pixel::softbuffer_error;
+
+// vello_cpu 的 Pixmap 尺寸是 u16, 但内部按 tile 向上取整, 直接给 u16::MAX 会溢出.
+// 16384 是常见桌面窗口足够大的安全上限, 也远低于 32 位地址空间的分配风险.
+pub(crate) const MAX_SURFACE_DIMENSION: u32 = 16_384;
+
+// 把任意 u32 尺寸夹到 vello_cpu 能表示的范围.
+fn clamped_size(size: SurfaceSize) -> SurfaceSize {
+    SurfaceSize::new(
+        size.width.min(MAX_SURFACE_DIMENSION),
+        size.height.min(MAX_SURFACE_DIMENSION),
+    )
+}
 
 // softbuffer 需要持有窗口句柄, 所以渲染器用 Arc 延长窗口生命周期;
 // D 和 W 都是同一个窗口类型, 只是 softbuffer 的泛型参数分开.
