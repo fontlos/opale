@@ -1,0 +1,240 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use kurbo::{Rect, Size};
+use opale_scene::{Color, DrawOp, Scene};
+
+use super::*;
+use crate::{BoxConstraints, DirtyFlags, LayoutCx, PhysicalSize, UiTree, Viewport, Widget};
+
+fn viewport(w: u32, h: u32) -> Viewport {
+    Viewport::new(PhysicalSize::new(w, h), 1.0)
+}
+
+#[test]
+fn padding_and_rounded_rectangle_layout_and_paint() {
+    let mut tree = UiTree::new(Rectangle::new(Color::from_rgb8(30, 30, 46)));
+    let padded = tree
+        .add_child(tree.root_id(), Padding::all(32.0))
+        .expect("root exists");
+    let rect = tree
+        .add_child(
+            padded,
+            Rectangle::new(Color::from_rgb8(137, 180, 250)).with_corner_radius(16.0),
+        )
+        .expect("padded exists");
+
+    tree.layout(viewport(200, 100));
+
+    assert_eq!(tree.root_rect(), Rect::new(0.0, 0.0, 200.0, 100.0));
+    assert_eq!(tree.rect(rect), Some(Rect::new(32.0, 32.0, 168.0, 68.0)));
+
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    // 根节点以 SceneFragment 形式录制: 递归扁平检查包含 FillRect 与 FillRoundedRect.
+    fn collect_ops<'a>(ops: &'a [DrawOp], out: &mut Vec<&'a DrawOp>) {
+        for op in ops {
+            match op {
+                DrawOp::IncludeFragment { fragment, .. } => collect_ops(fragment.ops(), out),
+                other => out.push(other),
+            }
+        }
+    }
+    let mut flat = Vec::new();
+    collect_ops(scene.ops(), &mut flat);
+    assert!(matches!(
+        flat.as_slice(),
+        [DrawOp::FillRect { .. }, DrawOp::FillRoundedRect { .. }]
+    ));
+}
+
+#[test]
+fn flex_row_distributes_fixed_gap_and_expanded_children() {
+    let mut tree = UiTree::new(
+        Flex::row()
+            .gap(10.0)
+            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+    );
+    let root = tree.root_id();
+
+    let left = tree
+        .add_child(root, SizedBox::exact(40.0, 20.0))
+        .expect("root exists");
+    let mid_exp = tree
+        .add_child(root, Expanded::new(1.0))
+        .expect("root exists");
+    let mid = tree
+        .add_child(mid_exp, Rectangle::new(Color::WHITE))
+        .expect("expanded exists");
+    let right_exp = tree
+        .add_child(root, Expanded::new(2.0))
+        .expect("root exists");
+    let right = tree
+        .add_child(right_exp, Rectangle::new(Color::BLACK))
+        .expect("expanded exists");
+
+    // 总宽 300: 固定 40 + 2 个 gap(20) = 60, 剩余 240 按 1:2 分为 80 和 160.
+    tree.layout(viewport(300, 100));
+
+    assert_eq!(
+        tree.rect(left),
+        Some(Rect::from_origin_size((0.0, 0.0), (40.0, 100.0)))
+    );
+    assert_eq!(
+        tree.rect(mid),
+        Some(Rect::from_origin_size((50.0, 0.0), (80.0, 100.0)))
+    );
+    assert_eq!(
+        tree.rect(right),
+        Some(Rect::from_origin_size((140.0, 0.0), (160.0, 100.0)))
+    );
+}
+
+#[test]
+fn flex_column_respects_main_and_cross_alignment() {
+    let mut tree = UiTree::new(
+        Flex::column()
+            .main_axis_alignment(MainAxisAlignment::SpaceBetween)
+            .cross_axis_alignment(CrossAxisAlignment::Center),
+    );
+    let root = tree.root_id();
+    let top = tree
+        .add_child(root, Rectangle::new(Color::WHITE).with_size(60.0, 20.0))
+        .expect("root exists");
+    let bottom = tree
+        .add_child(root, Rectangle::new(Color::BLACK).with_size(100.0, 30.0))
+        .expect("root exists");
+
+    tree.layout(viewport(200, 100));
+
+    assert_eq!(
+        tree.rect(top),
+        Some(Rect::from_origin_size((70.0, 0.0), (60.0, 20.0)))
+    );
+    assert_eq!(
+        tree.rect(bottom),
+        Some(Rect::from_origin_size((50.0, 70.0), (100.0, 30.0)))
+    );
+}
+
+#[test]
+fn align_and_stack_position_children_in_container_bounds() {
+    let mut tree = UiTree::new(Stack::new().alignment(Alignment::CENTER));
+    let root = tree.root_id();
+    let bg = tree
+        .add_child(root, Rectangle::new(Color::BLACK).with_size(200.0, 100.0))
+        .expect("root exists");
+    let badge = tree
+        .add_child(root, Rectangle::new(Color::WHITE).with_size(40.0, 20.0))
+        .expect("root exists");
+
+    tree.layout(viewport(200, 100));
+
+    assert_eq!(tree.rect(bg), Some(Rect::new(0.0, 0.0, 200.0, 100.0)));
+    assert_eq!(tree.rect(badge), Some(Rect::new(80.0, 40.0, 120.0, 60.0)));
+
+    let mut align_tree = UiTree::new(Align::new(Alignment::BOTTOM_RIGHT));
+    let leaf = align_tree
+        .add_child(
+            align_tree.root_id(),
+            Rectangle::new(Color::WHITE).with_size(30.0, 10.0),
+        )
+        .expect("root exists");
+    align_tree.layout(viewport(100, 50));
+    assert_eq!(
+        align_tree.rect(leaf),
+        Some(Rect::new(70.0, 40.0, 100.0, 50.0))
+    );
+}
+
+#[test]
+fn incremental_layout_cache_skips_clean_subtrees() {
+    struct CountingLeaf {
+        size: Size,
+        calls: Rc<Cell<usize>>,
+    }
+
+    impl Widget for CountingLeaf {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            self.calls.set(self.calls.get() + 1);
+            bc.constrain(self.size)
+        }
+    }
+
+    let left_calls = Rc::new(Cell::new(0));
+    let right_calls = Rc::new(Cell::new(0));
+
+    let mut tree = UiTree::new(Flex::row());
+    let left = tree
+        .add_child(
+            tree.root_id(),
+            CountingLeaf {
+                size: Size::new(50.0, 20.0),
+                calls: Rc::clone(&left_calls),
+            },
+        )
+        .expect("root exists");
+    let _right = tree
+        .add_child(
+            tree.root_id(),
+            CountingLeaf {
+                size: Size::new(60.0, 20.0),
+                calls: Rc::clone(&right_calls),
+            },
+        )
+        .expect("root exists");
+
+    // 首次布局两侧各计算一次.
+    tree.layout(viewport(200, 100));
+    assert_eq!(left_calls.get(), 1);
+    assert_eq!(right_calls.get(), 1);
+
+    // 视口不变且无脏位, 整棵树缓存命中.
+    tree.layout(viewport(200, 100));
+    assert_eq!(left_calls.get(), 1);
+    assert_eq!(right_calls.get(), 1);
+
+    // 仅标记左侧脏: 左侧重算, 右侧仍命中缓存跳过.
+    tree.mark_dirty(left, DirtyFlags::LAYOUT);
+    tree.layout(viewport(200, 100));
+    assert_eq!(left_calls.get(), 2);
+    assert_eq!(right_calls.get(), 1);
+
+    // 仅标记左侧 PAINT 脏: 不触发任何布局重算.
+    tree.mark_dirty(left, DirtyFlags::PAINT);
+    tree.layout(viewport(200, 100));
+    assert_eq!(left_calls.get(), 2);
+    assert_eq!(right_calls.get(), 1);
+}
+
+#[test]
+fn remove_subtree_frees_descendants_and_dirties_parent() {
+    let mut tree = UiTree::new(Stack::new());
+    let root = tree.root_id();
+    let branch = tree
+        .add_child(root, Padding::all(8.0))
+        .expect("root exists");
+    let leaf = tree
+        .add_child(branch, Rectangle::new(Color::WHITE))
+        .expect("branch exists");
+
+    assert_eq!(tree.len(), 3);
+    tree.layout(viewport(100, 100));
+    assert!(
+        !tree
+            .dirty_flags(root)
+            .expect("root alive")
+            .intersects(DirtyFlags::LAYOUT)
+    );
+
+    assert!(!tree.remove_subtree(root));
+    assert!(tree.remove_subtree(branch));
+    assert_eq!(tree.len(), 1);
+    assert!(!tree.contains(branch));
+    assert!(!tree.contains(leaf));
+    assert!(
+        tree.dirty_flags(root)
+            .expect("root alive")
+            .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+    );
+}
