@@ -1,0 +1,517 @@
+//! Hit-testing, focus traversal, hover synthesis, pointer capture, and 3-phase event dispatch.
+
+use kurbo::Point;
+use opale_platform::{
+    ElementState, HostCommand, LogicalKey, NamedKey, PlatformEvent, PointerId, PointerType,
+    Viewport, WindowId,
+};
+
+use super::UiTree;
+use crate::{EventPhase, NodeId, UiEvent, Widget, context::EventCx};
+
+impl UiTree {
+    /// Find the deepest front-most node at `point` (logical window coordinates),
+    /// respecting Z-order (later siblings on top) and container clip rects.
+    pub fn hit_test(&self, point: Point) -> Option<NodeId> {
+        self.hit_test_node(self.root, point)
+    }
+
+    /// Move keyboard focus to `target`, synthesizing `FocusOut` and `FocusIn` events.
+    pub fn set_focus(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        target: Option<NodeId>,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        let next = target.filter(|&id| self.nodes.contains(id));
+        if self.focused == next {
+            return;
+        }
+        let previous = self.focused;
+        self.focused = next;
+
+        if let Some(old_id) = previous {
+            self.deliver_single(
+                window_id,
+                viewport,
+                old_id,
+                old_id,
+                EventPhase::Target,
+                &UiEvent::FocusOut,
+                commands,
+            );
+        }
+        if let Some(new_id) = next {
+            self.deliver_single(
+                window_id,
+                viewport,
+                new_id,
+                new_id,
+                EventPhase::Target,
+                &UiEvent::FocusIn,
+                commands,
+            );
+        }
+    }
+
+    /// Advance focus to the next (`forward = true`) or previous (`forward = false`) focusable node.
+    pub fn move_focus(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        forward: bool,
+        commands: &mut Vec<HostCommand>,
+    ) -> Option<NodeId> {
+        let mut focusables = Vec::new();
+        self.collect_focusables(self.root, &mut focusables);
+        if focusables.is_empty() {
+            return None;
+        }
+
+        let next = match self
+            .focused
+            .and_then(|cur| focusables.iter().position(|&id| id == cur))
+        {
+            Some(idx) if forward => focusables[(idx + 1) % focusables.len()],
+            Some(idx) => focusables[(idx + focusables.len() - 1) % focusables.len()],
+            None if forward => focusables[0],
+            None => focusables[focusables.len() - 1],
+        };
+
+        self.set_focus(window_id, viewport, Some(next), commands);
+        Some(next)
+    }
+
+    /// Dispatch a normalized [`PlatformEvent`] through hit-testing, capture, focus,
+    /// hover synthesis, and Capture -> Target -> Bubble propagation.
+    ///
+    /// Returns `true` if any widget marked the event handled.
+    pub fn dispatch_event(
+        &mut self,
+        window_id: WindowId,
+        viewport: Viewport,
+        event: &PlatformEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> bool {
+        match event {
+            PlatformEvent::PointerMove {
+                pointer,
+                pointer_type,
+                position,
+                modifiers,
+                ..
+            } => {
+                let target = self
+                    .pointer_captures
+                    .get(pointer)
+                    .copied()
+                    .filter(|&id| self.nodes.contains(id))
+                    .or_else(|| self.hit_test(*position));
+
+                if *pointer == PointerId::PRIMARY {
+                    self.update_hover_path(
+                        window_id,
+                        &viewport,
+                        *pointer,
+                        *pointer_type,
+                        target,
+                        commands,
+                    );
+                }
+
+                let Some(target) = target else {
+                    return false;
+                };
+                let ui_event = UiEvent::PointerMove {
+                    pointer: *pointer,
+                    pointer_type: *pointer_type,
+                    position: *position,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::PointerDown {
+                pointer,
+                pointer_type,
+                button,
+                position,
+                modifiers,
+                ..
+            } => {
+                let target = self
+                    .pointer_captures
+                    .get(pointer)
+                    .copied()
+                    .filter(|&id| self.nodes.contains(id))
+                    .or_else(|| self.hit_test(*position));
+                let Some(target) = target else {
+                    return false;
+                };
+                let ui_event = UiEvent::PointerDown {
+                    pointer: *pointer,
+                    pointer_type: *pointer_type,
+                    button: *button,
+                    position: *position,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::PointerUp {
+                pointer,
+                pointer_type,
+                button,
+                position,
+                modifiers,
+                ..
+            } => {
+                let target = self
+                    .pointer_captures
+                    .get(pointer)
+                    .copied()
+                    .filter(|&id| self.nodes.contains(id))
+                    .or_else(|| self.hit_test(*position));
+                let handled = if let Some(target) = target {
+                    let ui_event = UiEvent::PointerUp {
+                        pointer: *pointer,
+                        pointer_type: *pointer_type,
+                        button: *button,
+                        position: *position,
+                        modifiers: *modifiers,
+                    };
+                    self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+                } else {
+                    false
+                };
+                // 抬起后自动释放该指针捕获, 防止出现永久卡死捕获状态.
+                self.pointer_captures.remove(pointer);
+                handled
+            }
+            PlatformEvent::PointerLeave {
+                pointer,
+                pointer_type,
+                ..
+            } => {
+                if *pointer == PointerId::PRIMARY {
+                    self.update_hover_path(
+                        window_id,
+                        &viewport,
+                        *pointer,
+                        *pointer_type,
+                        None,
+                        commands,
+                    );
+                }
+                false
+            }
+            PlatformEvent::Scroll {
+                position,
+                delta,
+                modifiers,
+                ..
+            } => {
+                let Some(target) = self.hit_test(*position) else {
+                    return false;
+                };
+                let ui_event = UiEvent::Scroll {
+                    position: *position,
+                    delta: *delta,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::PinchZoom {
+                position,
+                delta,
+                modifiers,
+                ..
+            } => {
+                let Some(target) = self.hit_test(*position) else {
+                    return false;
+                };
+                let ui_event = UiEvent::PinchZoom {
+                    position: *position,
+                    delta: *delta,
+                    modifiers: *modifiers,
+                };
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::KeyInput {
+                event: key_event, ..
+            } => {
+                let target = self
+                    .focused
+                    .filter(|&id| self.nodes.contains(id))
+                    .unwrap_or(self.root);
+                let ui_event = UiEvent::KeyInput(key_event.clone());
+                let handled =
+                    self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands);
+
+                // 未被组件消费的 Tab / Shift+Tab 自动触发焦点切换.
+                if !handled
+                    && key_event.state == ElementState::Pressed
+                    && key_event.logical_key == LogicalKey::Named(NamedKey::Tab)
+                    && !key_event.modifiers.control
+                    && !key_event.modifiers.alt
+                    && !key_event.modifiers.meta
+                {
+                    let forward = !key_event.modifiers.shift;
+                    return self
+                        .move_focus(window_id, &viewport, forward, commands)
+                        .is_some();
+                }
+                handled
+            }
+            PlatformEvent::Ime { event: ime, .. } => {
+                let target = self
+                    .focused
+                    .filter(|&id| self.nodes.contains(id))
+                    .unwrap_or(self.root);
+                let ui_event = UiEvent::Ime(ime.clone());
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            PlatformEvent::WindowFocused { focused, .. } => {
+                let ui_event = UiEvent::WindowFocused(*focused);
+                let target = self
+                    .focused
+                    .filter(|&id| self.nodes.contains(id))
+                    .unwrap_or(self.root);
+                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+            }
+            _ => false,
+        }
+    }
+
+    fn hit_test_node(&self, id: NodeId, point: Point) -> Option<NodeId> {
+        let node = self.nodes.get(id)?;
+        let bounds = node.world_rect();
+        let widget = node.widget.as_deref()?;
+
+        // 若容器定义了裁切矩形且落点在裁切外, 直接剪枝整棵子树.
+        if let Some(clip) = widget.clip_rect(bounds)
+            && !clip.contains(point)
+        {
+            return None;
+        }
+
+        // 按绘制逆序 (后画的在最上层) 优先检测子节点.
+        for &child in node.children.iter().rev() {
+            if let Some(hit) = self.hit_test_node(child, point) {
+                return Some(hit);
+            }
+        }
+
+        if widget.hit_test(bounds, point) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn ancestor_path(&self, target: NodeId) -> Vec<NodeId> {
+        let mut path = Vec::new();
+        let mut cursor = Some(target);
+        while let Some(id) = cursor {
+            path.push(id);
+            cursor = self.nodes.get(id).and_then(|node| node.parent);
+        }
+        path.reverse();
+        path
+    }
+
+    fn collect_focusables(&self, id: NodeId, out: &mut Vec<NodeId>) {
+        let Some(node) = self.nodes.get(id) else {
+            return;
+        };
+        if node.widget.as_deref().is_some_and(Widget::focusable) {
+            out.push(id);
+        }
+        for &child in &node.children {
+            self.collect_focusables(child, out);
+        }
+    }
+
+    fn update_hover_path(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        pointer: PointerId,
+        pointer_type: PointerType,
+        target: Option<NodeId>,
+        commands: &mut Vec<HostCommand>,
+    ) {
+        let new_path = target.map_or_else(Vec::new, |id| self.ancestor_path(id));
+        if self.hovered_path == new_path {
+            return;
+        }
+
+        let common_prefix = self
+            .hovered_path
+            .iter()
+            .zip(new_path.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+
+        let left: Vec<NodeId> = self.hovered_path[common_prefix..].to_vec();
+        let entered: Vec<NodeId> = new_path[common_prefix..].to_vec();
+        self.hovered_path = new_path;
+
+        // 离开事件按自底向上顺序派发, 进入事件按自顶向下顺序派发.
+        let leave_event = UiEvent::PointerLeave {
+            pointer,
+            pointer_type,
+        };
+        for id in left.into_iter().rev() {
+            self.deliver_single(
+                window_id,
+                viewport,
+                id,
+                id,
+                EventPhase::Target,
+                &leave_event,
+                commands,
+            );
+        }
+
+        let enter_event = UiEvent::PointerEnter {
+            pointer,
+            pointer_type,
+        };
+        for id in entered {
+            self.deliver_single(
+                window_id,
+                viewport,
+                id,
+                id,
+                EventPhase::Target,
+                &enter_event,
+                commands,
+            );
+        }
+    }
+
+    fn dispatch_to_target(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        target: NodeId,
+        event: &UiEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> bool {
+        let path = self.ancestor_path(target);
+        if path.is_empty() {
+            return false;
+        }
+
+        let mut handled = false;
+        let last_idx = path.len() - 1;
+
+        // 阶段 1: Capture (根 -> target 父节点).
+        for &node_id in &path[..last_idx] {
+            let (node_handled, stopped) = self.deliver_single(
+                window_id,
+                viewport,
+                node_id,
+                target,
+                EventPhase::Capture,
+                event,
+                commands,
+            );
+            handled |= node_handled;
+            if stopped {
+                return handled;
+            }
+        }
+
+        // 阶段 2: Target.
+        let (target_handled, stopped) = self.deliver_single(
+            window_id,
+            viewport,
+            target,
+            target,
+            EventPhase::Target,
+            event,
+            commands,
+        );
+        handled |= target_handled;
+        if stopped {
+            return handled;
+        }
+
+        // 阶段 3: Bubble (target 父节点 -> 根).
+        for &node_id in path[..last_idx].iter().rev() {
+            let (node_handled, stopped) = self.deliver_single(
+                window_id,
+                viewport,
+                node_id,
+                target,
+                EventPhase::Bubble,
+                event,
+                commands,
+            );
+            handled |= node_handled;
+            if stopped {
+                return handled;
+            }
+        }
+
+        handled
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deliver_single(
+        &mut self,
+        window_id: WindowId,
+        viewport: &Viewport,
+        node_id: NodeId,
+        target: NodeId,
+        phase: EventPhase,
+        event: &UiEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> (bool, bool) {
+        let (bounds, mut widget) = {
+            let Some(node) = self.nodes.get_mut(node_id) else {
+                return (false, false);
+            };
+            let bounds = node.world_rect();
+            let Some(widget) = node.widget.take() else {
+                return (false, false);
+            };
+            (bounds, widget)
+        };
+
+        let is_focused = self.focused == Some(node_id);
+        let is_hovered = self.hovered_path.contains(&node_id);
+
+        let mut cx = EventCx::new(
+            window_id, viewport, node_id, target, phase, bounds, is_focused, is_hovered, commands,
+        );
+        widget.event(&mut cx, event);
+        let outcome = cx.into_outcome();
+
+        if let Some(node) = self.nodes.get_mut(node_id) {
+            node.widget = Some(widget);
+        }
+
+        if !outcome.dirty.is_empty() {
+            self.mark_dirty(node_id, outcome.dirty);
+        }
+
+        for (pointer, capture_target) in outcome.capture_requests {
+            match capture_target {
+                Some(id) => {
+                    self.pointer_captures.insert(pointer, id);
+                }
+                None => {
+                    self.pointer_captures.remove(&pointer);
+                }
+            }
+        }
+
+        if let Some(requested_focus) = outcome.focus_request {
+            self.set_focus(window_id, viewport, requested_focus, commands);
+        }
+
+        (outcome.handled, outcome.stop_propagation)
+    }
+}

@@ -1,0 +1,377 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use kurbo::{Point, Size};
+use opale_platform::{
+    CursorIcon, ElementState, HostCommand, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey,
+    PhysicalKey, PhysicalSize, PlatformEvent, PointerButton, PointerId, PointerType, Viewport,
+    WindowId,
+};
+use opale_scene::Color;
+
+use super::UiTree;
+use crate::{
+    BoxConstraints, Clip, DirtyFlags, EventCx, EventPhase, Flex, LayoutCx, Padding, Rectangle,
+    SizedBox, Stack, UiEvent, Widget,
+};
+
+fn viewport(w: u32, h: u32) -> Viewport {
+    Viewport::new(PhysicalSize::new(w, h), 1.0)
+}
+
+fn win() -> WindowId {
+    WindowId::new(1)
+}
+
+struct Recorder {
+    name: &'static str,
+    size: Option<Size>,
+    focusable: bool,
+    stop_on_bubble: bool,
+    capture_on_down: bool,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Recorder {
+    fn new(name: &'static str, log: Rc<RefCell<Vec<String>>>) -> Self {
+        Self {
+            name,
+            size: None,
+            focusable: false,
+            stop_on_bubble: false,
+            capture_on_down: false,
+            log,
+        }
+    }
+
+    fn with_size(mut self, w: f64, h: f64) -> Self {
+        self.size = Some(Size::new(w, h));
+        self
+    }
+
+    fn focusable(mut self) -> Self {
+        self.focusable = true;
+        self
+    }
+
+    fn stop_on_bubble(mut self) -> Self {
+        self.stop_on_bubble = true;
+        self
+    }
+
+    fn capture_on_down(mut self) -> Self {
+        self.capture_on_down = true;
+        self
+    }
+}
+
+impl Widget for Recorder {
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        let child_bc = match self.size {
+            Some(sz) => BoxConstraints::tight(bc.constrain(sz)),
+            None => bc.loosen(),
+        };
+        let mut max_child = Size::ZERO;
+        for child in cx.children() {
+            let s = cx.layout_child(child, child_bc);
+            cx.place_child(child, Point::ZERO);
+            max_child.width = max_child.width.max(s.width);
+            max_child.height = max_child.height.max(s.height);
+        }
+        match self.size {
+            Some(sz) => bc.constrain(sz),
+            None => bc.fill_or(max_child),
+        }
+    }
+
+    fn focusable(&self) -> bool {
+        self.focusable
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
+        let phase = match cx.phase() {
+            EventPhase::Capture => "cap",
+            EventPhase::Target => "tgt",
+            EventPhase::Bubble => "bub",
+        };
+        match event {
+            UiEvent::PointerDown { pointer, .. } => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:{phase}:down", self.name));
+                if self.capture_on_down && cx.phase() == EventPhase::Target {
+                    cx.capture_pointer(*pointer);
+                    cx.set_cursor(CursorIcon::Grabbing);
+                    cx.mark_dirty(DirtyFlags::PAINT);
+                }
+                if self.stop_on_bubble && cx.phase() == EventPhase::Bubble {
+                    cx.stop_propagation();
+                }
+            }
+            UiEvent::PointerMove { position, .. } => {
+                self.log.borrow_mut().push(format!(
+                    "{}:{phase}:move({},{})",
+                    self.name, position.x, position.y
+                ));
+            }
+            UiEvent::PointerUp { .. } => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:{phase}:up", self.name));
+            }
+            UiEvent::PointerEnter { .. } => {
+                self.log.borrow_mut().push(format!("{}:enter", self.name));
+            }
+            UiEvent::PointerLeave { .. } => {
+                self.log.borrow_mut().push(format!("{}:leave", self.name));
+            }
+            UiEvent::FocusIn => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:focus_in", self.name));
+            }
+            UiEvent::FocusOut => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:focus_out", self.name));
+            }
+            UiEvent::Ime(ImeEvent::Commit(text)) if cx.phase() == EventPhase::Target => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:ime:{text}", self.name));
+                cx.mark_handled();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn hit_test_respects_z_order_clip_and_transparent_layout_containers() {
+    let mut tree = UiTree::new(Stack::new());
+    let root = tree.root_id();
+
+    let back = tree
+        .add_child(root, Rectangle::new(Color::BLACK).with_size(100.0, 100.0))
+        .expect("root exists");
+    let pad = tree
+        .add_child(root, Padding::all(20.0))
+        .expect("root exists");
+    let clip_box = tree.add_child(pad, Clip::new()).expect("pad exists");
+    let clip_size = tree
+        .add_child(clip_box, SizedBox::exact(30.0, 30.0))
+        .expect("clip exists");
+    let front = tree
+        .add_child(
+            clip_size,
+            Rectangle::new(Color::WHITE).with_size(60.0, 60.0),
+        )
+        .expect("sized exists");
+
+    tree.layout(viewport(100, 100));
+
+    // (30, 30) 落在前层裁切区 [20..50, 20..50] 内 -> 命中前层 front.
+    assert_eq!(tree.hit_test(Point::new(30.0, 30.0)), Some(front));
+    // (5, 5) 落在透明 Padding 空白处 -> 穿透并命中底层 back.
+    assert_eq!(tree.hit_test(Point::new(5.0, 5.0)), Some(back));
+    // (55, 55) 在 front 原始尺寸外且被 Clip 裁切 -> 穿透命中底层 back.
+    assert_eq!(tree.hit_test(Point::new(55.0, 55.0)), Some(back));
+}
+
+#[test]
+fn three_phase_capture_target_bubble_and_stop_propagation() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Recorder::new("root", Rc::clone(&log)));
+    let mid = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("mid", Rc::clone(&log)).stop_on_bubble(),
+        )
+        .expect("root exists");
+    let _leaf = tree
+        .add_child(
+            mid,
+            Recorder::new("leaf", Rc::clone(&log)).with_size(50.0, 50.0),
+        )
+        .expect("mid exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+
+    let mut commands = Vec::new();
+    let down = PlatformEvent::PointerDown {
+        window: win(),
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(10.0, 10.0),
+        modifiers: Modifiers::default(),
+    };
+    let handled = tree.dispatch_event(win(), vp, &down, &mut commands);
+
+    assert!(handled);
+    // root:bub:down 因 mid 在冒泡期 stop_propagation 被阻断.
+    assert_eq!(
+        *log.borrow(),
+        vec![
+            "root:cap:down",
+            "mid:cap:down",
+            "leaf:tgt:down",
+            "mid:bub:down"
+        ]
+    );
+}
+
+#[test]
+fn hover_synthesis_and_pointer_capture_work_end_to_end() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Flex::row());
+    let left = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("left", Rc::clone(&log))
+                .with_size(40.0, 40.0)
+                .capture_on_down(),
+        )
+        .expect("root exists");
+    let _right = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("right", Rc::clone(&log)).with_size(40.0, 40.0),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    // 移入 left -> 合成 left:enter.
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert!(log.borrow().contains(&"left:enter".to_owned()));
+
+    // 按下 left 并捕获指针 -> 产生 SetCursor 与 RequestRedraw 命令.
+    log.borrow_mut().clear();
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerDown {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), Some(left));
+    assert!(commands.contains(&HostCommand::SetCursor {
+        window: win(),
+        cursor: CursorIcon::Grabbing,
+    }));
+    assert!(commands.contains(&HostCommand::RequestRedraw(win())));
+
+    // 拖拽到窗口远端 (90, 90) 仍路由到被捕获的 left.
+    log.borrow_mut().clear();
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(90.0, 90.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(*log.borrow(), vec!["left:tgt:move(90,90)"]);
+
+    // 抬起指针后自动释放捕获.
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerUp {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(90.0, 90.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), None);
+}
+
+#[test]
+fn tab_focus_traversal_and_ime_delivery_to_focused_node() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Flex::row());
+    let first = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("first", Rc::clone(&log))
+                .with_size(40.0, 20.0)
+                .focusable(),
+        )
+        .expect("root exists");
+    let second = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("second", Rc::clone(&log))
+                .with_size(40.0, 20.0)
+                .focusable(),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    let tab_press = PlatformEvent::KeyInput {
+        window: win(),
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Tab),
+            physical_key: PhysicalKey::Tab,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+
+    assert!(tree.dispatch_event(win(), vp, &tab_press, &mut commands));
+    assert_eq!(tree.focused(), Some(first));
+
+    assert!(tree.dispatch_event(win(), vp, &tab_press, &mut commands));
+    assert_eq!(tree.focused(), Some(second));
+
+    // IME 提交定向送到当前焦点 second.
+    let ime = PlatformEvent::Ime {
+        window: win(),
+        event: ImeEvent::Commit("测试".to_owned()),
+    };
+    assert!(tree.dispatch_event(win(), vp, &ime, &mut commands));
+
+    assert_eq!(
+        *log.borrow(),
+        vec![
+            "first:focus_in",
+            "first:focus_out",
+            "second:focus_in",
+            "second:ime:测试",
+        ]
+    );
+}
