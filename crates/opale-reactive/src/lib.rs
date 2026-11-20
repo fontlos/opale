@@ -19,6 +19,8 @@ mod tests;
 
 pub use effect::EffectId;
 pub use memo::Memo;
-pub use runtime::{ReactiveRuntime, batch, untracked};
+pub use runtime::{
+    ReactiveRuntime, batch, current_scope, effect, memo, on_cleanup, signal, untracked,
+};
 pub use scope::ScopeId;
 pub use signal::Signal;

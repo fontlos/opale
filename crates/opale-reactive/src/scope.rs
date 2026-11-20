@@ -138,6 +138,16 @@ impl ScopeId {
         self.key
     }
 
+    /// Execute `f` with this scope bound as the active owner scope.
+    ///
+    /// Calls to [`signal`](crate::signal), [`memo`](crate::memo),
+    /// [`effect`](crate::effect), and [`on_cleanup`](crate::on_cleanup) inside
+    /// `f` will belong to `self` and be disposed with it. Nested calls restore
+    /// the previous owner automatically even if `f` panics.
+    pub fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        with_active_runtime(self.runtime_id, |rt| rt.run_in_scope(self.key, f))
+    }
+
     /// Create a child scope that will be automatically disposed when `self` is disposed.
     pub fn child(self) -> ScopeId {
         with_active_runtime(self.runtime_id, |rt| {

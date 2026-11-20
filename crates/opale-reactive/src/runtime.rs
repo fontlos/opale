@@ -43,6 +43,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) scopes: RefCell<Arena<ScopeNode>>,
     pub(crate) graph: RefCell<DepGraph>,
     pub(crate) tracking: RefCell<Vec<Option<ObserverKey>>>,
+    pub(crate) owners: RefCell<Vec<SlotKey>>,
 }
 
 impl RuntimeInner {
@@ -55,8 +56,28 @@ impl RuntimeInner {
             scopes: RefCell::new(scopes),
             graph: RefCell::new(DepGraph::new()),
             tracking: RefCell::new(Vec::new()),
+            owners: RefCell::new(vec![root_key]),
         };
         (inner, root_key)
+    }
+
+    pub(crate) fn current_owner(&self) -> ScopeId {
+        let owners = self.owners.borrow();
+        let Some(&key) = owners.last() else {
+            unreachable!("owner scope stack always retains the root scope");
+        };
+        ScopeId::new(self.id, key)
+    }
+
+    pub(crate) fn run_in_scope<R>(self: &Rc<Self>, scope_key: SlotKey, f: impl FnOnce() -> R) -> R {
+        if !self.scopes.borrow().contains(scope_key) {
+            panic!("cannot run inside a disposed ScopeId");
+        }
+        self.owners.borrow_mut().push(scope_key);
+        let _guard = OwnerGuard {
+            runtime: Rc::clone(self),
+        };
+        f()
     }
 
     pub(crate) fn create_signal<T: 'static>(&self, scope: SlotKey, value: T) -> SlotKey {
@@ -114,7 +135,17 @@ impl Drop for EnterGuard {
     }
 }
 
-pub(crate) fn with_current_runtime<R>(f: impl FnOnce(&RuntimeInner) -> R) -> R {
+struct OwnerGuard {
+    runtime: Rc<RuntimeInner>,
+}
+
+impl Drop for OwnerGuard {
+    fn drop(&mut self) {
+        let _ = self.runtime.owners.borrow_mut().pop();
+    }
+}
+
+pub(crate) fn with_current_runtime<R>(f: impl FnOnce(&Rc<RuntimeInner>) -> R) -> R {
     let runtime = ACTIVE_RUNTIMES.with(|stack| {
         let stack = stack.borrow();
         let Some(active) = stack.last() else {
@@ -127,7 +158,7 @@ pub(crate) fn with_current_runtime<R>(f: impl FnOnce(&RuntimeInner) -> R) -> R {
 
 pub(crate) fn with_active_runtime<R>(
     expected_id: RuntimeId,
-    f: impl FnOnce(&RuntimeInner) -> R,
+    f: impl FnOnce(&Rc<RuntimeInner>) -> R,
 ) -> R {
     with_current_runtime(|runtime| {
         if runtime.id != expected_id {
@@ -151,6 +182,42 @@ pub(crate) fn try_with_active_runtime<R>(
     }
 
     f(&runtime)
+}
+
+/// Return the active owner [`ScopeId`] within the entered [`ReactiveRuntime`].
+///
+/// Defaults to [`ReactiveRuntime::root_scope`] and tracks nested calls to
+/// [`ScopeId::run`]. Must be called inside [`ReactiveRuntime::enter`].
+pub fn current_scope() -> ScopeId {
+    with_current_runtime(|rt| rt.current_owner())
+}
+
+/// Allocate a reactive [`Signal`] owned by the [`current_scope`].
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn signal<T: 'static>(value: T) -> crate::Signal<T> {
+    current_scope().signal(value)
+}
+
+/// Allocate a lazy, glitch-free derived [`Memo`](crate::Memo) owned by the [`current_scope`].
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn memo<T: PartialEq + 'static>(f: impl Fn() -> T + 'static) -> crate::Memo<T> {
+    current_scope().memo(f)
+}
+
+/// Register a reactive side effect owned by the [`current_scope`].
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn effect(f: impl FnMut() + 'static) -> crate::EffectId {
+    current_scope().effect(f)
+}
+
+/// Register a LIFO cleanup callback owned by the [`current_scope`].
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn on_cleanup(f: impl FnOnce() + 'static) {
+    current_scope().on_cleanup(f);
 }
 
 /// Execute `f` while coalescing all signal writes into a single flush on exit.

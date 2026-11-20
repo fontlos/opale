@@ -432,3 +432,90 @@ fn runtimes_are_isolated_and_support_nested_enter() {
         assert_eq!(sig_a.get(), 100);
     });
 }
+
+#[test]
+fn implicit_owner_scope_binds_free_functions_and_restores_nested_runs() {
+    let rt = ReactiveRuntime::new();
+    let cleaned = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+    let observed = Rc::new(RefCell::new(Vec::<i32>::new()));
+
+    rt.enter(|| {
+        let root = rt.root_scope();
+        assert_eq!(current_scope(), root);
+
+        let root_sig = signal(10_i32);
+        let child = root.child();
+
+        let (child_sig, child_memo, child_eff, grand_sig) = child.run(|| {
+            assert_eq!(current_scope(), child);
+
+            let c_sig = signal(1_i32);
+            let c_memo = memo(move || root_sig.get() + c_sig.get());
+            let log = Rc::clone(&observed);
+            let c_eff = effect(move || {
+                log.borrow_mut().push(c_memo.get());
+            });
+            let c_clean = Rc::clone(&cleaned);
+            on_cleanup(move || c_clean.borrow_mut().push("child"));
+
+            let grandchild = current_scope().child();
+            let g_sig = grandchild.run(|| {
+                assert_eq!(current_scope(), grandchild);
+                let g_clean = Rc::clone(&cleaned);
+                on_cleanup(move || g_clean.borrow_mut().push("grandchild"));
+                signal(99_i32)
+            });
+
+            // 退出孙作用域后应恢复为 child.
+            assert_eq!(current_scope(), child);
+            (c_sig, c_memo, c_eff, g_sig)
+        });
+
+        // 退出子作用域后应恢复为 root.
+        assert_eq!(current_scope(), root);
+        assert_eq!(*observed.borrow(), vec![11]);
+
+        child_sig.set(5);
+        assert_eq!(*observed.borrow(), vec![11, 15]);
+        assert!(grand_sig.is_alive());
+
+        child.dispose();
+
+        assert!(!child_sig.is_alive());
+        assert!(!child_memo.is_alive());
+        assert!(!child_eff.is_alive());
+        assert!(!grand_sig.is_alive());
+        assert!(root_sig.is_alive());
+
+        root_sig.set(20);
+        assert_eq!(*observed.borrow(), vec![11, 15]);
+    });
+
+    assert_eq!(*cleaned.borrow(), vec!["grandchild", "child"]);
+}
+
+#[test]
+fn scope_run_restores_owner_after_panic_and_rejects_disposed_scope() {
+    let rt = ReactiveRuntime::new();
+
+    rt.enter(|| {
+        let root = rt.root_scope();
+        let child = root.child();
+
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            child.run(|| {
+                assert_eq!(current_scope(), child);
+                panic!("boom inside scope.run");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(current_scope(), root);
+
+        child.dispose();
+        let entered_dead = catch_unwind(AssertUnwindSafe(|| {
+            child.run(|| {});
+        }));
+        assert!(entered_dead.is_err());
+        assert_eq!(current_scope(), root);
+    });
+}
