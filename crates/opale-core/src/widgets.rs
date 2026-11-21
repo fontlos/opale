@@ -13,7 +13,7 @@ mod tests;
 
 pub use align::{Align, Alignment};
 pub use clip::Clip;
-pub use flex::{Axis, CrossAxisAlignment, Expanded, Flex, MainAxisAlignment};
+pub use flex::{AlignItems, Axis, Expanded, Flex, Justify};
 pub use padding::Padding;
 pub use rectangle::Rectangle;
 pub use sized_box::SizedBox;

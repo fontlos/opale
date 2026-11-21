@@ -5,6 +5,7 @@
 //! backends consume the recorded stream without calling back into the engine.
 //! Both [`Scene`] and [`SceneFragment`] are `Send + Sync`.
 
+mod color;
 mod layer;
 mod op;
 mod resource;
@@ -13,6 +14,7 @@ mod scene;
 #[cfg(test)]
 mod tests;
 
+pub use color::{hex, rgb, rgba};
 pub use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, RoundedRectRadii, Size, Stroke, Vec2};
 pub use layer::{BoxShadow, ClipShape, Layer};
 pub use op::DrawOp;

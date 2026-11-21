@@ -170,3 +170,20 @@ fn image_data_validates_pixel_buffer_dimensions() {
     assert_eq!(valid.height(), 2);
     assert_eq!(valid.pixels().len(), 16);
 }
+
+#[test]
+fn color_helpers_and_box_shadow_drop_preserve_expected_values() {
+    assert_eq!(rgb(137, 180, 250), Color::from_rgb8(137, 180, 250));
+    assert_eq!(hex(0x89b4fa), Color::from_rgb8(137, 180, 250));
+
+    let half = rgba(137, 180, 250, 0.375);
+    assert_eq!(half.components[3], 0.375);
+    assert_eq!(rgba(0, 0, 0, -2.0).components[3], 0.0);
+    assert_eq!(rgba(0, 0, 0, 2.0).components[3], 1.0);
+    assert_eq!(rgba(0, 0, 0, f32::NAN).components[3], 0.0);
+
+    assert_eq!(
+        BoxShadow::drop(0.0, 12.0, 24.0, half),
+        BoxShadow::new(Vec2::new(0.0, 12.0), 24.0, half)
+    );
+}

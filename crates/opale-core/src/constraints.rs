@@ -73,6 +73,19 @@ impl EdgeInsets {
     }
 }
 
+impl From<f64> for EdgeInsets {
+    fn from(value: f64) -> Self {
+        Self::all(value)
+    }
+}
+
+impl From<(f64, f64)> for EdgeInsets {
+    /// Convert `(horizontal, vertical)` insets into [`EdgeInsets`].
+    fn from((horizontal, vertical): (f64, f64)) -> Self {
+        Self::symmetric(horizontal, vertical)
+    }
+}
+
 /// Minimum and maximum logical-pixel size bounds passed down during layout.
 ///
 /// Follows the native box-constraints protocol: parents pass `BoxConstraints`
@@ -255,5 +268,14 @@ mod tests {
     fn fill_or_uses_bounded_axes_and_fallback_for_unbounded() {
         let mixed = BoxConstraints::new(Size::ZERO, Size::new(200.0, f64::INFINITY));
         assert_eq!(mixed.fill_or(Size::new(50.0, 30.0)), Size::new(200.0, 30.0));
+    }
+
+    #[test]
+    fn edge_insets_from_scalar_and_pair() {
+        assert_eq!(EdgeInsets::from(16.0), EdgeInsets::all(16.0));
+        assert_eq!(
+            EdgeInsets::from((16.0, 10.0)),
+            EdgeInsets::symmetric(16.0, 10.0)
+        );
     }
 }

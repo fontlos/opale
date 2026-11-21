@@ -26,7 +26,7 @@ impl Rectangle {
     }
 
     /// Set the corner radius in logical pixels (negative values clamp to zero).
-    pub fn with_corner_radius(mut self, radius: f64) -> Self {
+    pub fn rounded(mut self, radius: f64) -> Self {
         self.corner_radius = if radius.is_finite() {
             radius.max(0.0)
         } else {
@@ -36,7 +36,7 @@ impl Rectangle {
     }
 
     /// Set an explicit preferred logical size (clamped into parent constraints).
-    pub fn with_size(mut self, width: f64, height: f64) -> Self {
+    pub fn size(mut self, width: f64, height: f64) -> Self {
         self.preferred_size = Some(Size::new(width.max(0.0), height.max(0.0)));
         self
     }

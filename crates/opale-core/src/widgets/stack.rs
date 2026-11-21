@@ -22,7 +22,7 @@ impl Stack {
     }
 
     /// Set how smaller children are aligned inside the stack bounds.
-    pub const fn alignment(mut self, alignment: Alignment) -> Self {
+    pub const fn align(mut self, alignment: Alignment) -> Self {
         self.alignment = alignment;
         self
     }

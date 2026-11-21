@@ -1,8 +1,8 @@
 //! Declarative layout container views (`row`, `column`, `stack`, and single-child wrappers).
 
 use opale_core::{
-    Align, Alignment, Clip, CrossAxisAlignment, EdgeInsets, Expanded, Flex, MainAxisAlignment,
-    NodeId, Padding, SizedBox, Stack, Widget,
+    Align, AlignItems, Alignment, Clip, EdgeInsets, Expanded, Flex, Justify, NodeId, Padding,
+    SizedBox, Stack, Widget,
 };
 
 use crate::view::{EmptyView, MountCx, View, ViewSequence};
@@ -36,15 +36,15 @@ impl<S: ViewSequence> FlexView<S> {
         self
     }
 
-    /// Set main-axis alignment.
-    pub fn main_axis_alignment(mut self, alignment: MainAxisAlignment) -> Self {
-        self.flex = self.flex.main_axis_alignment(alignment);
+    /// Set main-axis distribution (`justify-content`).
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.flex = self.flex.justify(justify);
         self
     }
 
-    /// Set cross-axis alignment.
-    pub fn cross_axis_alignment(mut self, alignment: CrossAxisAlignment) -> Self {
-        self.flex = self.flex.cross_axis_alignment(alignment);
+    /// Set cross-axis alignment (`align-items`).
+    pub fn align(mut self, align: AlignItems) -> Self {
+        self.flex = self.flex.align(align);
         self
     }
 }
@@ -74,8 +74,8 @@ pub fn stack<S: ViewSequence>(children: S) -> StackView<S> {
 
 impl<S: ViewSequence> StackView<S> {
     /// Set child alignment inside the stack bounds.
-    pub fn alignment(mut self, alignment: Alignment) -> Self {
-        self.stack = self.stack.alignment(alignment);
+    pub fn align(mut self, alignment: Alignment) -> Self {
+        self.stack = self.stack.align(alignment);
         self
     }
 }

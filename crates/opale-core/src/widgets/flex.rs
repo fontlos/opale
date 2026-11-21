@@ -66,7 +66,7 @@ pub enum Axis {
 
 /// Distribution of free space along the main axis of a [`Flex`] container.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum MainAxisAlignment {
+pub enum Justify {
     /// Pack children at the start of the main axis.
     #[default]
     Start,
@@ -82,7 +82,7 @@ pub enum MainAxisAlignment {
 
 /// Alignment of children along the cross axis of a [`Flex`] container.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CrossAxisAlignment {
+pub enum AlignItems {
     /// Align children to the start of the cross axis.
     #[default]
     Start,
@@ -99,8 +99,8 @@ pub enum CrossAxisAlignment {
 pub struct Flex {
     axis: Axis,
     gap: f64,
-    main_alignment: MainAxisAlignment,
-    cross_alignment: CrossAxisAlignment,
+    justify: Justify,
+    align: AlignItems,
 }
 
 impl Flex {
@@ -109,8 +109,8 @@ impl Flex {
         Self {
             axis: Axis::Horizontal,
             gap: 0.0,
-            main_alignment: MainAxisAlignment::Start,
-            cross_alignment: CrossAxisAlignment::Start,
+            justify: Justify::Start,
+            align: AlignItems::Start,
         }
     }
 
@@ -119,8 +119,8 @@ impl Flex {
         Self {
             axis: Axis::Vertical,
             gap: 0.0,
-            main_alignment: MainAxisAlignment::Start,
-            cross_alignment: CrossAxisAlignment::Start,
+            justify: Justify::Start,
+            align: AlignItems::Start,
         }
     }
 
@@ -130,15 +130,15 @@ impl Flex {
         self
     }
 
-    /// Set main-axis alignment.
-    pub const fn main_axis_alignment(mut self, alignment: MainAxisAlignment) -> Self {
-        self.main_alignment = alignment;
+    /// Set main-axis distribution (`justify-content`).
+    pub const fn justify(mut self, justify: Justify) -> Self {
+        self.justify = justify;
         self
     }
 
-    /// Set cross-axis alignment.
-    pub const fn cross_axis_alignment(mut self, alignment: CrossAxisAlignment) -> Self {
-        self.cross_alignment = alignment;
+    /// Set cross-axis alignment (`align-items`).
+    pub const fn align(mut self, align: AlignItems) -> Self {
+        self.align = align;
         self
     }
 
@@ -182,7 +182,7 @@ impl Widget for Flex {
         let max_cross = self.cross_of(bc.max());
         let total_gap = self.gap * (children.len().saturating_sub(1) as f64);
 
-        let stretch = self.cross_alignment == CrossAxisAlignment::Stretch && max_cross.is_finite();
+        let stretch = self.align == AlignItems::Stretch && max_cross.is_finite();
         let min_cross = if stretch { max_cross } else { 0.0 };
 
         let mut total_flex = 0.0;
@@ -242,18 +242,18 @@ impl Widget for Flex {
         let actual_cross = self.cross_of(container_size);
         let free_space = (actual_main - used_main - total_gap).max(0.0);
 
-        let (mut cursor_main, between_extra) = match self.main_alignment {
-            MainAxisAlignment::Start => (0.0, 0.0),
-            MainAxisAlignment::Center => (free_space * 0.5, 0.0),
-            MainAxisAlignment::End => (free_space, 0.0),
-            MainAxisAlignment::SpaceBetween => {
+        let (mut cursor_main, between_extra) = match self.justify {
+            Justify::Start => (0.0, 0.0),
+            Justify::Center => (free_space * 0.5, 0.0),
+            Justify::End => (free_space, 0.0),
+            Justify::SpaceBetween => {
                 if children.len() > 1 {
                     (0.0, free_space / ((children.len() - 1) as f64))
                 } else {
                     (0.0, 0.0)
                 }
             }
-            MainAxisAlignment::SpaceEvenly => {
+            Justify::SpaceEvenly => {
                 let step = free_space / ((children.len() + 1) as f64);
                 (step, step)
             }
@@ -262,10 +262,10 @@ impl Widget for Flex {
         for child in children {
             let size = cx.child_size(child);
             let child_cross = self.cross_of(size);
-            let cross_pos = match self.cross_alignment {
-                CrossAxisAlignment::Start | CrossAxisAlignment::Stretch => 0.0,
-                CrossAxisAlignment::Center => (actual_cross - child_cross).max(0.0) * 0.5,
-                CrossAxisAlignment::End => (actual_cross - child_cross).max(0.0),
+            let cross_pos = match self.align {
+                AlignItems::Start | AlignItems::Stretch => 0.0,
+                AlignItems::Center => (actual_cross - child_cross).max(0.0) * 0.5,
+                AlignItems::End => (actual_cross - child_cross).max(0.0),
             };
 
             cx.place_child(child, self.point_from(cursor_main, cross_pos));

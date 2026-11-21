@@ -20,7 +20,7 @@ fn padding_and_rounded_rectangle_layout_and_paint() {
     let rect = tree
         .add_child(
             padded,
-            Rectangle::new(Color::from_rgb8(137, 180, 250)).with_corner_radius(16.0),
+            Rectangle::new(Color::from_rgb8(137, 180, 250)).rounded(16.0),
         )
         .expect("padded exists");
 
@@ -50,11 +50,7 @@ fn padding_and_rounded_rectangle_layout_and_paint() {
 
 #[test]
 fn flex_row_distributes_fixed_gap_and_expanded_children() {
-    let mut tree = UiTree::new(
-        Flex::row()
-            .gap(10.0)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch),
-    );
+    let mut tree = UiTree::new(Flex::row().gap(10.0).align(AlignItems::Stretch));
     let root = tree.root_id();
 
     let left = tree
@@ -94,15 +90,15 @@ fn flex_row_distributes_fixed_gap_and_expanded_children() {
 fn flex_column_respects_main_and_cross_alignment() {
     let mut tree = UiTree::new(
         Flex::column()
-            .main_axis_alignment(MainAxisAlignment::SpaceBetween)
-            .cross_axis_alignment(CrossAxisAlignment::Center),
+            .justify(Justify::SpaceBetween)
+            .align(AlignItems::Center),
     );
     let root = tree.root_id();
     let top = tree
-        .add_child(root, Rectangle::new(Color::WHITE).with_size(60.0, 20.0))
+        .add_child(root, Rectangle::new(Color::WHITE).size(60.0, 20.0))
         .expect("root exists");
     let bottom = tree
-        .add_child(root, Rectangle::new(Color::BLACK).with_size(100.0, 30.0))
+        .add_child(root, Rectangle::new(Color::BLACK).size(100.0, 30.0))
         .expect("root exists");
 
     tree.layout(viewport(200, 100));
@@ -119,13 +115,13 @@ fn flex_column_respects_main_and_cross_alignment() {
 
 #[test]
 fn align_and_stack_position_children_in_container_bounds() {
-    let mut tree = UiTree::new(Stack::new().alignment(Alignment::CENTER));
+    let mut tree = UiTree::new(Stack::new().align(Alignment::CENTER));
     let root = tree.root_id();
     let bg = tree
-        .add_child(root, Rectangle::new(Color::BLACK).with_size(200.0, 100.0))
+        .add_child(root, Rectangle::new(Color::BLACK).size(200.0, 100.0))
         .expect("root exists");
     let badge = tree
-        .add_child(root, Rectangle::new(Color::WHITE).with_size(40.0, 20.0))
+        .add_child(root, Rectangle::new(Color::WHITE).size(40.0, 20.0))
         .expect("root exists");
 
     tree.layout(viewport(200, 100));
@@ -137,7 +133,7 @@ fn align_and_stack_position_children_in_container_bounds() {
     let leaf = align_tree
         .add_child(
             align_tree.root_id(),
-            Rectangle::new(Color::WHITE).with_size(30.0, 10.0),
+            Rectangle::new(Color::WHITE).size(30.0, 10.0),
         )
         .expect("root exists");
     align_tree.layout(viewport(100, 50));

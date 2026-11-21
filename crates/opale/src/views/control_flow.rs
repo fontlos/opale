@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use opale_core::{CrossAxisAlignment, Flex, MainAxisAlignment, NodeId, Point, Rect, Widget};
+use opale_core::{AlignItems, Flex, Justify, NodeId, Point, Rect, Widget};
 use opale_reactive::ScopeId;
 
 use crate::view::{MountCx, View};
@@ -143,15 +143,15 @@ impl<I, KFn, B, T, K, V> ForEach<I, KFn, B, T, K, V> {
         self
     }
 
-    /// Set main-axis alignment.
-    pub fn main_axis_alignment(mut self, alignment: MainAxisAlignment) -> Self {
-        self.flex = self.flex.main_axis_alignment(alignment);
+    /// Set main-axis distribution (`justify-content`).
+    pub fn justify(mut self, justify: Justify) -> Self {
+        self.flex = self.flex.justify(justify);
         self
     }
 
-    /// Set cross-axis alignment.
-    pub fn cross_axis_alignment(mut self, alignment: CrossAxisAlignment) -> Self {
-        self.flex = self.flex.cross_axis_alignment(alignment);
+    /// Set cross-axis alignment (`align-items`).
+    pub fn align(mut self, align: AlignItems) -> Self {
+        self.flex = self.flex.align(align);
         self
     }
 }

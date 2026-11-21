@@ -32,6 +32,11 @@ impl BoxShadow {
         }
     }
 
+    /// Shorthand for an outer drop shadow with `(x, y)` offset, `blur_radius`, and `color`.
+    pub fn drop(x: f64, y: f64, blur_radius: f64, color: Color) -> Self {
+        Self::new(Vec2::new(x, y), blur_radius, color)
+    }
+
     /// Set the spread radius in logical pixels.
     pub fn with_spread(mut self, spread_radius: f64) -> Self {
         self.spread_radius = spread_radius;

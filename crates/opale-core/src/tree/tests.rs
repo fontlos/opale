@@ -152,7 +152,7 @@ fn hit_test_respects_z_order_clip_and_transparent_layout_containers() {
     let root = tree.root_id();
 
     let back = tree
-        .add_child(root, Rectangle::new(Color::BLACK).with_size(100.0, 100.0))
+        .add_child(root, Rectangle::new(Color::BLACK).size(100.0, 100.0))
         .expect("root exists");
     let pad = tree
         .add_child(root, Padding::all(20.0))
@@ -162,10 +162,7 @@ fn hit_test_respects_z_order_clip_and_transparent_layout_containers() {
         .add_child(clip_box, SizedBox::exact(30.0, 30.0))
         .expect("clip exists");
     let front = tree
-        .add_child(
-            clip_size,
-            Rectangle::new(Color::WHITE).with_size(60.0, 60.0),
-        )
+        .add_child(clip_size, Rectangle::new(Color::WHITE).size(60.0, 60.0))
         .expect("sized exists");
 
     tree.layout(viewport(100, 100));

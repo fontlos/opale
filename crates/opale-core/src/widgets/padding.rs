@@ -13,9 +13,11 @@ pub struct Padding {
 }
 
 impl Padding {
-    /// Create a padding container with explicit edge insets.
-    pub const fn new(insets: EdgeInsets) -> Self {
-        Self { insets }
+    /// Create a padding container with edge insets.
+    pub fn new(insets: impl Into<EdgeInsets>) -> Self {
+        Self {
+            insets: insets.into(),
+        }
     }
 
     /// Uniform padding on all four sides.

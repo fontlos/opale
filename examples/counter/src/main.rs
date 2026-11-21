@@ -54,7 +54,7 @@ fn counter_app(scope: ScopeId) -> impl View {
         ),
     ))
     .gap(10.0)
-    .cross_axis_alignment(CrossAxisAlignment::Center);
+    .align(AlignItems::Center);
 
     // 2. 响应式进度条: 宽度与填充色由 Signal/Memo 细粒度驱动.
     let progress_bar = container(
@@ -91,7 +91,7 @@ fn counter_app(scope: ScopeId) -> impl View {
         )
         .horizontal()
         .gap(8.0)
-        .cross_axis_alignment(CrossAxisAlignment::Center),
+        .align(AlignItems::Center),
     )
     .size(360.0, 68.0)
     .padding(12.0)
@@ -121,7 +121,7 @@ fn counter_app(scope: ScopeId) -> impl View {
             .corner_radius(2.0)
             .background(dark_fg),
     ))
-    .alignment(Alignment::CENTER);
+    .align(Alignment::CENTER);
 
     let controls = row((
         button(minus_icon, move || {
@@ -166,12 +166,12 @@ fn counter_app(scope: ScopeId) -> impl View {
         .label("Increment"),
     ))
     .gap(12.0)
-    .main_axis_alignment(MainAxisAlignment::Center);
+    .justify(Justify::Center);
 
     let card = container(
         column((status_bar, tally_strip, progress_bar, controls))
             .gap(20.0)
-            .cross_axis_alignment(CrossAxisAlignment::Stretch),
+            .align(AlignItems::Stretch),
     )
     .width(420.0)
     .padding(30.0)
