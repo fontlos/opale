@@ -14,177 +14,138 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .run(counter_app)
 }
 
-fn counter_app(scope: ScopeId) -> impl View {
-    let count = scope.signal(4_usize);
+fn counter_app() -> impl View {
+    let count = signal(4_usize);
 
     // 随计数平滑切换主题色: 蓝色 (常规) -> 翡翠绿 (高值) -> 琥珀金 (满格).
-    let accent = scope.memo(move || match count.get() {
-        0 => Color::from_rgb8(88, 91, 112),
-        1..=7 => Color::from_rgb8(137, 180, 250),
-        8..=11 => Color::from_rgb8(166, 227, 161),
-        _ => Color::from_rgb8(249, 226, 175),
+    let accent = memo(move || match count.get() {
+        0 => hex(0x585b70),
+        1..=7 => hex(0x89b4fa),
+        8..=11 => hex(0xa6e3a1),
+        _ => hex(0xf9e2af),
     });
 
-    let backdrop = Color::from_rgb8(24, 24, 37);
-    let card_bg = Color::from_rgb8(30, 30, 46);
-    let card_border = Color::from_rgb8(49, 50, 68);
-    let track_bg = Color::from_rgb8(24, 24, 37);
-    let icon_fg = Color::from_rgb8(205, 214, 244);
-    let dark_fg = Color::from_rgb8(17, 17, 27);
+    let backdrop = hex(0x181825);
+    let card_bg = hex(0x1e1e2e);
+    let card_border = hex(0x313244);
+    let track_bg = hex(0x181825);
+    let icon_fg = hex(0xcdd6f4);
+    let dark_fg = hex(0x11111b);
 
     // 1. 顶部状态条: 动态指示灯 + 满格高亮徽标 (使用 Show).
-    let status_bar = row((
-        rect()
-            .size(12.0, 12.0)
-            .corner_radius(6.0)
-            .background(accent),
-        rect()
-            .size(96.0, 10.0)
-            .corner_radius(5.0)
-            .background(Color::from_rgb8(69, 71, 90)),
-        spacer(),
-        show(
+    let status_bar = row()
+        .gap(10.0)
+        .align_center()
+        .child(rect().size(12.0, 12.0).rounded(6.0).background(accent))
+        .child(
+            rect()
+                .size(96.0, 10.0)
+                .rounded(5.0)
+                .background(hex(0x45475a)),
+        )
+        .child(spacer())
+        .child(show(
             move || count.get() == MAX_STEPS,
             move || {
                 rect()
                     .size(56.0, 16.0)
-                    .corner_radius(8.0)
-                    .background(Color::from_rgb8(249, 226, 175))
+                    .rounded(8.0)
+                    .background(hex(0xf9e2af))
             },
-        ),
-    ))
-    .gap(10.0)
-    .align(AlignItems::Center);
+        ));
 
     // 2. 响应式进度条: 宽度与填充色由 Signal/Memo 细粒度驱动.
-    let progress_bar = container(
-        rect()
-            .height(14.0)
-            .width(move || (count.get() as f64 / MAX_STEPS as f64) * 360.0)
-            .corner_radius(7.0)
-            .background(accent),
-    )
-    .size(360.0, 14.0)
-    .corner_radius(7.0)
-    .background(track_bg)
-    .border(1.0, card_border)
-    .align(Alignment::CENTER_LEFT);
+    let progress_bar = container()
+        .size(360.0, 14.0)
+        .rounded(7.0)
+        .background(track_bg)
+        .border(1.0, card_border)
+        .align(Alignment::CENTER_LEFT)
+        .child(
+            rect()
+                .height(14.0)
+                .width(move || (count.get() as f64 / MAX_STEPS as f64) * 360.0)
+                .rounded(7.0)
+                .background(accent),
+        );
 
     // 3. 动态 keyed 计数块 (ForEach): 增减计数仅挂载/销毁变更项.
-    let tally_strip = container(
-        for_each(
-            move || (0..count.get()).collect::<Vec<_>>(),
-            |&idx| idx,
-            move |idx| {
-                let chip_color = if idx >= 11 {
-                    Color::from_rgb8(249, 226, 175)
-                } else if idx >= 7 {
-                    Color::from_rgb8(166, 227, 161)
-                } else {
-                    Color::from_rgb8(137, 180, 250)
-                };
-                rect()
-                    .size(20.0, 44.0)
-                    .corner_radius(7.0)
-                    .background(chip_color)
-            },
-        )
-        .horizontal()
-        .gap(8.0)
-        .align(AlignItems::Center),
+    let tally_strip = for_each(
+        move || (0..count.get()).collect::<Vec<_>>(),
+        |&idx| idx,
+        move |idx| {
+            let chip_color = match idx {
+                11.. => hex(0xf9e2af),
+                7..=10 => hex(0xa6e3a1),
+                _ => hex(0x89b4fa),
+            };
+            rect().size(20.0, 44.0).rounded(7.0).background(chip_color)
+        },
     )
+    .horizontal()
+    .gap(8.0)
+    .align_center()
     .size(360.0, 68.0)
     .padding(12.0)
-    .corner_radius(16.0)
+    .rounded(16.0)
     .background(track_bg)
-    .border(1.0, card_border)
-    .align(Alignment::CENTER_LEFT);
+    .border(1.0, card_border);
 
     // 4. 底部交互按钮行 (- / Reset / +), 悬停与按压仅标 PAINT 脏位.
-    let minus_icon = rect()
-        .size(18.0, 3.5)
-        .corner_radius(2.0)
-        .background(icon_fg);
-
+    let minus_icon = rect().size(18.0, 3.5).rounded(2.0).background(icon_fg);
     let reset_icon = rect()
         .size(14.0, 14.0)
-        .corner_radius(4.0)
-        .background(Color::from_rgb8(243, 139, 168));
+        .rounded(4.0)
+        .background(hex(0xf38ba8));
+    let plus_icon = stack()
+        .align_center()
+        .child(rect().size(18.0, 3.5).rounded(2.0).background(dark_fg))
+        .child(rect().size(3.5, 18.0).rounded(2.0).background(dark_fg));
 
-    let plus_icon = stack((
-        rect()
-            .size(18.0, 3.5)
-            .corner_radius(2.0)
-            .background(dark_fg),
-        rect()
-            .size(3.5, 18.0)
-            .corner_radius(2.0)
-            .background(dark_fg),
-    ))
-    .align(Alignment::CENTER);
-
-    let controls = row((
-        button(minus_icon, move || {
-            count.update(|n| *n = n.saturating_sub(1));
-        })
-        .size(96.0, 52.0)
-        .corner_radius(14.0)
-        .border(1.0, Color::from_rgb8(69, 71, 90))
-        .colors(
-            Color::from_rgb8(49, 50, 68),
-            Color::from_rgb8(69, 71, 90),
-            Color::from_rgb8(88, 91, 112),
+    let primary = hex(0x89b4fa);
+    let controls = row()
+        .gap(12.0)
+        .justify_center()
+        .child(
+            button(minus_icon)
+                .size(96.0, 52.0)
+                .rounded(14.0)
+                .border(1.0, hex(0x45475a))
+                .colors(hex(0x313244), hex(0x45475a), hex(0x585b70))
+                .label("Decrement")
+                .on_click(move || count.update(|n| *n = n.saturating_sub(1))),
         )
-        .label("Decrement"),
-        button(reset_icon, move || {
-            count.set_if_changed(0);
-        })
-        .size(96.0, 52.0)
-        .corner_radius(14.0)
-        .border(1.0, Color::from_rgb8(69, 71, 90))
-        .colors(
-            Color::from_rgb8(42, 43, 60),
-            Color::from_rgb8(60, 50, 68),
-            Color::from_rgb8(80, 56, 78),
+        .child(
+            button(reset_icon)
+                .size(96.0, 52.0)
+                .rounded(14.0)
+                .border(1.0, hex(0x45475a))
+                .colors(hex(0x2a2b3c), hex(0x3c3244), hex(0x50384e))
+                .label("Reset")
+                .on_click(move || {
+                    count.set_if_changed(0);
+                }),
         )
-        .label("Reset"),
-        button(plus_icon, move || {
-            count.update(|n| *n = (*n + 1).min(MAX_STEPS));
-        })
-        .size(144.0, 52.0)
-        .corner_radius(14.0)
-        .colors(
-            Color::from_rgb8(137, 180, 250),
-            Color::from_rgb8(166, 200, 255),
-            Color::from_rgb8(116, 160, 236),
-        )
-        .shadow(BoxShadow::new(
-            Vec2::new(0.0, 8.0),
-            18.0,
-            Color::from_rgba8(137, 180, 250, 75),
-        ))
-        .label("Increment"),
-    ))
-    .gap(12.0)
-    .justify(Justify::Center);
+        .child(
+            button(plus_icon)
+                .size(144.0, 52.0)
+                .rounded(14.0)
+                .colors(primary, hex(0xa6c8ff), hex(0x74a0ec))
+                .shadow(BoxShadow::drop(0.0, 8.0, 18.0, primary.with_alpha(0.3)))
+                .label("Increment")
+                .on_click(move || count.update(|n| *n = (*n + 1).min(MAX_STEPS))),
+        );
 
-    let card = container(
-        column((status_bar, tally_strip, progress_bar, controls))
-            .gap(20.0)
-            .align(AlignItems::Stretch),
-    )
-    .width(420.0)
-    .padding(30.0)
-    .background(card_bg)
-    .corner_radius(24.0)
-    .border(1.0, card_border)
-    .shadow(BoxShadow::new(
-        Vec2::new(0.0, 22.0),
-        44.0,
-        Color::from_rgba8(0, 0, 0, 145),
-    ));
+    let card = column()
+        .gap(20.0)
+        .stretch()
+        .width(420.0)
+        .padding(30.0)
+        .background(card_bg)
+        .rounded(24.0)
+        .border(1.0, card_border)
+        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.57)))
+        .children((status_bar, tally_strip, progress_bar, controls));
 
-    container(card)
-        .background(backdrop)
-        .align(Alignment::CENTER)
+    container().background(backdrop).align_center().child(card)
 }

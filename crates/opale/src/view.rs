@@ -60,10 +60,13 @@ impl<'a> MountCx<'a> {
         view.mount(self)
     }
 
-    /// Mount `view` under an explicit child `scope` and return its root [`NodeId`].
+    /// Mount `view` under an explicit child `scope` (binding it as the active owner scope)
+    /// and return its root [`NodeId`].
     pub fn mount_in_scope(&mut self, scope: ScopeId, view: impl View) -> NodeId {
-        let mut child_cx = MountCx::new(self.tree, scope, Rc::clone(&self.patches));
-        view.mount(&mut child_cx)
+        scope.run(|| {
+            let mut child_cx = MountCx::new(self.tree, scope, Rc::clone(&self.patches));
+            view.mount(&mut child_cx)
+        })
     }
 
     /// Bind a reactive expression strictly to the `PAINT` facet of `node`.
@@ -182,7 +185,16 @@ impl View for () {
     }
 }
 
-/// A sequence of child views mounted into a container (`()`, single `View`, tuples, or `Vec`).
+impl<V: View> View for Option<V> {
+    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        match self {
+            Some(view) => view.mount(cx),
+            None => EmptyView.mount(cx),
+        }
+    }
+}
+
+/// A sequence of child views mounted into a container (`()`, tuples up to 16, arrays, or `Vec`).
 pub trait ViewSequence: 'static {
     /// Mount all children in order and return their node identifiers.
     fn mount_all(self, cx: &mut MountCx<'_>) -> Vec<NodeId>;
@@ -226,6 +238,18 @@ impl_view_sequence_tuple!(V0, V1, V2, V3, V4);
 impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5);
 impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6);
 impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7);
+impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8);
+impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9);
+impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10);
+impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11);
+impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12);
+impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13);
+impl_view_sequence_tuple!(
+    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14
+);
+impl_view_sequence_tuple!(
+    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15
+);
 
 /// Root container widget holding the single mounted root view child.
 struct RootHostWidget;
@@ -251,20 +275,26 @@ impl Widget for RootHostWidget {
 }
 
 /// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime`, draining initial patches.
+///
+/// `builder` and the resulting view's [`View::mount`] execute inside the runtime's
+/// root scope so implicit reactive constructors (`signal`, `memo`, `effect`) bind
+/// automatically.
 pub fn mount_root_view<V: View>(
     runtime: &ReactiveRuntime,
     patches: &SharedPatchQueue,
-    builder: impl FnOnce(ScopeId) -> V,
+    builder: impl FnOnce() -> V,
 ) -> UiTree {
     let mut tree = UiTree::new(RootHostWidget);
     let root_id = tree.root_id();
     let root_scope = runtime.root_scope();
 
     runtime.batch(|| {
-        let view = builder(root_scope);
-        let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(patches));
-        let child_id = view.mount(&mut cx);
-        tree.set_children(root_id, vec![child_id]);
+        root_scope.run(|| {
+            let view = builder();
+            let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(patches));
+            let child_id = view.mount(&mut cx);
+            tree.set_children(root_id, vec![child_id]);
+        });
     });
 
     drain_patches_until_quiescent(runtime, &mut tree, patches);

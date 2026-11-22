@@ -1,38 +1,39 @@
 //! Interactive declarative [`Button`] view built on [`container`](super::container).
 
 use opale_core::{Alignment, CursorIcon, EdgeInsets, NodeId, Role, Semantics};
+use opale_reactive::signal;
 use opale_scene::{BoxShadow, Color};
 
 use super::container;
-use crate::view::{MountCx, View};
+use crate::view::{AnyView, MountCx, View};
 
 /// Interactive tactile button builder with reactive hover and press state transitions.
-pub struct Button<V> {
-    child: V,
-    on_click: Box<dyn FnMut()>,
+pub struct Button {
+    child: AnyView,
+    on_click: Option<Box<dyn FnMut()>>,
     base_color: Color,
     hover_color: Color,
     active_color: Color,
     border: Option<(f64, Color)>,
     shadow: Option<BoxShadow>,
-    corner_radius: f64,
+    rounded: f64,
     padding: EdgeInsets,
     width: Option<f64>,
     height: Option<f64>,
     label: Option<String>,
 }
 
-/// Create an interactive [`Button`] whose hover and press transitions update only `PAINT`.
-pub fn button<V: View>(child: V, on_click: impl FnMut() + 'static) -> Button<V> {
+/// Create an interactive [`Button`] wrapping `child` whose hover and press transitions update only `PAINT`.
+pub fn button(child: impl View) -> Button {
     Button {
-        child,
-        on_click: Box::new(on_click),
+        child: child.into_any(),
+        on_click: None,
         base_color: Color::from_rgb8(49, 50, 68),
         hover_color: Color::from_rgb8(69, 71, 90),
         active_color: Color::from_rgb8(88, 91, 112),
         border: None,
         shadow: None,
-        corner_radius: 12.0,
+        rounded: 12.0,
         padding: EdgeInsets::symmetric(16.0, 10.0),
         width: None,
         height: None,
@@ -40,7 +41,13 @@ pub fn button<V: View>(child: V, on_click: impl FnMut() + 'static) -> Button<V> 
     }
 }
 
-impl<V: View> Button<V> {
+impl Button {
+    /// Register a primary-button click handler.
+    pub fn on_click(mut self, cb: impl FnMut() + 'static) -> Self {
+        self.on_click = Some(Box::new(cb));
+        self
+    }
+
     /// Set base, hovered, and pressed fill colors.
     pub const fn colors(mut self, base: Color, hover: Color, active: Color) -> Self {
         self.base_color = base;
@@ -50,8 +57,8 @@ impl<V: View> Button<V> {
     }
 
     /// Set the button's corner radius in logical pixels.
-    pub fn corner_radius(mut self, radius: f64) -> Self {
-        self.corner_radius = radius.max(0.0);
+    pub fn rounded(mut self, radius: f64) -> Self {
+        self.rounded = radius.max(0.0);
         self
     }
 
@@ -67,17 +74,27 @@ impl<V: View> Button<V> {
         self
     }
 
-    /// Set inner padding around the button content.
-    pub const fn padding(mut self, insets: EdgeInsets) -> Self {
-        self.padding = insets;
+    /// Set inner padding around the button content (`f64`, `(h, v)`, or [`EdgeInsets`]).
+    pub fn padding(mut self, insets: impl Into<EdgeInsets>) -> Self {
+        self.padding = insets.into();
+        self
+    }
+
+    /// Set a fixed logical width.
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = Some(width.max(0.0));
+        self
+    }
+
+    /// Set a fixed logical height.
+    pub fn height(mut self, height: f64) -> Self {
+        self.height = Some(height.max(0.0));
         self
     }
 
     /// Set fixed width and height in logical pixels.
-    pub fn size(mut self, width: f64, height: f64) -> Self {
-        self.width = Some(width.max(0.0));
-        self.height = Some(height.max(0.0));
-        self
+    pub fn size(self, width: f64, height: f64) -> Self {
+        self.width(width).height(height)
     }
 
     /// Attach an accessible label exposed via [`Semantics`].
@@ -87,11 +104,10 @@ impl<V: View> Button<V> {
     }
 }
 
-impl<V: View> View for Button<V> {
+impl View for Button {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let scope = cx.scope();
-        let hovered = scope.signal(false);
-        let pressed = scope.signal(false);
+        let hovered = signal(false);
+        let pressed = signal(false);
         let base = self.base_color;
         let hover = self.hover_color;
         let active = self.active_color;
@@ -101,9 +117,9 @@ impl<V: View> View for Button<V> {
             semantics = semantics.with_label(label);
         }
 
-        let mut view = container(self.child)
-            .corner_radius(self.corner_radius)
-            .padding_insets(self.padding)
+        let mut view = container()
+            .rounded(self.rounded)
+            .padding(self.padding)
             .align(Alignment::CENTER)
             .cursor(CursorIcon::Pointer)
             .focusable(true)
@@ -119,8 +135,11 @@ impl<V: View> View for Button<V> {
             })
             .on_hover(move |is_hovered| hovered.set(is_hovered))
             .on_press(move |is_pressed| pressed.set(is_pressed))
-            .on_click(self.on_click);
+            .child(self.child);
 
+        if let Some(on_click) = self.on_click {
+            view = view.on_click(on_click);
+        }
         if let Some((w, color)) = self.border {
             view = view.border(w, color);
         }

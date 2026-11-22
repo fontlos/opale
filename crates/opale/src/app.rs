@@ -12,7 +12,7 @@ use opale_host_winit::{HostHandler, INITIAL_WINDOW_ID};
 use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
 };
-use opale_reactive::{ReactiveRuntime, ScopeId};
+use opale_reactive::ReactiveRuntime;
 
 #[cfg(feature = "render-vello-cpu")]
 use opale_render::{Frame, RenderTarget, Renderer, SurfaceId, SurfaceSize};
@@ -64,10 +64,10 @@ impl App {
     }
 
     /// Mount a declarative reactive [`View`] and run the platform event loop.
-    pub fn run<V: View>(
-        mut self,
-        builder: impl FnOnce(ScopeId) -> V,
-    ) -> Result<(), Box<dyn Error>> {
+    ///
+    /// `builder` runs inside the runtime's root scope so implicit reactive
+    /// constructors (`signal`, `memo`, `effect`) bind automatically.
+    pub fn run<V: View>(mut self, builder: impl FnOnce() -> V) -> Result<(), Box<dyn Error>> {
         let tree = mount_root_view(&self.runtime, &self.patches, builder);
         self.initial_tree = Some(tree);
         let descriptor = self.window.clone();
@@ -220,21 +220,24 @@ mod tests {
         let green = Color::from_rgb8(40, 210, 120);
 
         // 顶部 80x40 指示块 + 下方 80x40 可点击按钮, 居中于 100x100 画布.
-        let tree = mount_root_view(&rt, &patches, |_| {
-            container(
-                column((
-                    rect()
-                        .size(80.0, 40.0)
-                        .background(move || if active.get() { green } else { blue }),
-                    button(rect().size(20.0, 20.0), move || {
-                        active.update(|v| *v = !*v);
-                    })
-                    .size(80.0, 40.0),
-                ))
-                .gap(10.0),
-            )
-            .background(Color::from_rgb8(20, 20, 30))
-            .align(Alignment::CENTER)
+        let tree = mount_root_view(&rt, &patches, || {
+            container()
+                .background(Color::from_rgb8(20, 20, 30))
+                .align(Alignment::CENTER)
+                .child(
+                    column()
+                        .gap(10.0)
+                        .child(
+                            rect()
+                                .size(80.0, 40.0)
+                                .background(move || if active.get() { green } else { blue }),
+                        )
+                        .child(
+                            button(rect().size(20.0, 20.0))
+                                .size(80.0, 40.0)
+                                .on_click(move || active.update(|v| *v = !*v)),
+                        ),
+                )
         });
 
         let win = WindowId::new(1);

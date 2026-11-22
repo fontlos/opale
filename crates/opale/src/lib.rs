@@ -16,7 +16,10 @@ pub use opale_core::{
     Role, Scene, SceneFragment, ScrollDelta, Semantics, Size, SizedBox, Stack, TreePatch, UiEvent,
     UiTree, Viewport, Widget, WindowDescriptor, WindowId,
 };
-pub use opale_reactive::{EffectId, Memo, ReactiveRuntime, ScopeId, Signal, batch, untracked};
+pub use opale_reactive::{
+    EffectId, Memo, ReactiveRuntime, ScopeId, Signal, batch, current_scope, effect, memo,
+    on_cleanup, signal, untracked,
+};
 pub use opale_scene::{BoxShadow, Vec2, hex, rgb, rgba};
 pub use prop::{IntoProp, Prop};
 pub use view::{
@@ -24,8 +27,8 @@ pub use view::{
     drain_patches_until_quiescent, mount_root_view,
 };
 pub use views::{
-    Button, Container, FlexView, ForEach, Show, StackView, align, button, clip, column, container,
-    expanded, for_each, padding, rect, row, show, sized_box, spacer, stack,
+    Button, Container, FlexView, ForEach, Show, StackView, ViewExt, button, column, container,
+    for_each, rect, row, show, spacer, stack,
 };
 
 /// Common imports for applications.
@@ -34,9 +37,9 @@ pub mod prelude {
         Align, AlignItems, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Button, Clip,
         Color, Container, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase, Expanded, Flex,
         IntoProp, Justify, Memo, NodeId, Padding, Prop, ReactiveRuntime, Rectangle, Role, ScopeId,
-        Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View, ViewSequence,
-        Viewport, Widget, WindowDescriptor, align, batch, button, clip, column, container,
-        expanded, for_each, hex, padding, rect, rgb, rgba, row, show, sized_box, spacer, stack,
-        untracked,
+        Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View, ViewExt,
+        ViewSequence, Viewport, Widget, WindowDescriptor, batch, button, column, container,
+        current_scope, effect, for_each, hex, memo, on_cleanup, rect, rgb, rgba, row, show, signal,
+        spacer, stack, untracked,
     };
 }
