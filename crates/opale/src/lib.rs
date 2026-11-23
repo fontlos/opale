@@ -1,45 +1,84 @@
-//! Opale, a reactive GUI framework.
+//! Opale, a fine-grained reactive GUI framework.
+//!
+//! Applications typically import [`prelude`] (`use opale::prelude::*;`) for
+//! declarative views, reactive state, and styling, while specialized types are
+//! organized into layered modules ([`view`], [`reactive`], [`style`],
+//! [`event`], [`window`], [`a11y`], and the low-level [`engine`] escape hatch).
 
 // 门面是唯一知道具体后端并做 feature 组合的地方.
 
 mod app;
+mod mount;
 mod prop;
-mod view;
 mod views;
 
 pub use app::App;
-pub use opale_core::{
-    Align, AlignItems, Alignment, Axis, BoxConstraints, Clip, Color, CursorIcon, DirtyFlags,
-    EdgeInsets, ElementState, Engine, EventPhase, Expanded, Flex, HostCommand, ImeEvent, Justify,
-    KeyEvent, LogicalKey, Modifiers, NamedKey, NodeId, Padding, PatchQueue, PhysicalKey,
-    PhysicalSize, PlatformEvent, Point, PointerButton, PointerId, PointerType, Rect, Rectangle,
-    Role, Scene, SceneFragment, ScrollDelta, Semantics, Size, SizedBox, Stack, TreePatch, UiEvent,
-    UiTree, Viewport, Widget, WindowDescriptor, WindowId,
-};
-pub use opale_reactive::{
-    EffectId, Memo, ReactiveRuntime, ScopeId, Signal, batch, current_scope, effect, memo,
-    on_cleanup, signal, untracked,
-};
-pub use opale_scene::{BoxShadow, Vec2, hex, rgb, rgba};
-pub use prop::{IntoProp, Prop};
-pub use view::{
-    AnyView, EmptyView, MountCx, SharedPatchQueue, View, ViewSequence,
-    drain_patches_until_quiescent, mount_root_view,
-};
-pub use views::{
-    Button, Container, FlexView, ForEach, Show, StackView, ViewExt, button, column, container,
-    for_each, rect, row, show, spacer, stack,
-};
+pub use mount::{AnyView, View, ViewSequence};
+pub use views::ViewExt;
 
-/// Common imports for applications.
-pub mod prelude {
-    pub use crate::{
-        Align, AlignItems, Alignment, AnyView, App, Axis, BoxConstraints, BoxShadow, Button, Clip,
-        Color, Container, CursorIcon, EdgeInsets, EffectId, Engine, EventPhase, Expanded, Flex,
-        IntoProp, Justify, Memo, NodeId, Padding, Prop, ReactiveRuntime, Rectangle, Role, ScopeId,
-        Semantics, Signal, Size, SizedBox, Stack, UiEvent, UiTree, Vec2, View, ViewExt,
-        ViewSequence, Viewport, Widget, WindowDescriptor, batch, button, column, container,
-        current_scope, effect, for_each, hex, memo, on_cleanup, rect, rgb, rgba, row, show, signal,
-        spacer, stack, untracked,
+/// Fine-grained reactive primitives (`Signal`, `Memo`, `ScopeId`, `batch`, and implicit constructors).
+pub use opale_reactive as reactive;
+
+/// Declarative `View` protocol, unified reactive properties, and built-in views.
+pub mod view {
+    pub use crate::mount::{AnyView, EmptyView, View, ViewSequence};
+    pub use crate::prop::{IntoProp, Prop};
+    pub use crate::views::{
+        Button, Container, FlexView, ForEach, Show, StackView, ViewExt, button, column, container,
+        for_each, rect, row, show, spacer, stack,
     };
+}
+
+/// Colors, shadows, layout insets, alignment, cursor icons, and 2D geometry types.
+pub mod style {
+    pub use opale_core::{AlignItems, Alignment, Axis, CursorIcon, EdgeInsets, Justify};
+    pub use opale_core::{Point, Rect, Size};
+    pub use opale_scene::{BoxShadow, Color, Vec2, hex, rgb, rgba};
+}
+
+/// Input events, pointer/keyboard descriptors, modifiers, and IME events.
+pub mod event {
+    pub use opale_core::{
+        ElementState, EventPhase, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey,
+        PointerButton, PointerId, PointerType, ScrollDelta, UiEvent,
+    };
+}
+
+/// Window descriptors, identifiers, and viewport/DPI geometry.
+pub mod window {
+    pub use opale_core::{PhysicalSize, Viewport, WindowDescriptor, WindowId};
+}
+
+/// Accessibility semantic roles and metadata.
+pub mod a11y {
+    pub use opale_core::{Role, Semantics};
+}
+
+/// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
+pub mod engine {
+    pub use crate::mount::{
+        MountCx, SharedPatchQueue, drain_patches_until_quiescent, mount_root_view,
+    };
+    pub use opale_core::{
+        Align, BoxConstraints, Clip, DirtyFlags, Engine, EventCx, Expanded, Flex, HostCommand,
+        LayoutCx, NodeId, Padding, PaintCx, PatchQueue, PlatformEvent, Rectangle, Scene,
+        SceneFragment, SizedBox, Stack, TreeMutator, TreePatch, UiTree, Widget, WidgetUpdater,
+    };
+}
+
+/// Curated high-level imports for declarative Opale applications.
+pub mod prelude {
+    pub use crate::App;
+    pub use crate::a11y::{Role, Semantics};
+    pub use crate::reactive::{
+        Memo, ScopeId, Signal, batch, current_scope, effect, memo, on_cleanup, signal, untracked,
+    };
+    pub use crate::style::{
+        AlignItems, Alignment, BoxShadow, Color, CursorIcon, EdgeInsets, Justify, hex, rgb, rgba,
+    };
+    pub use crate::view::{
+        AnyView, IntoProp, Prop, View, ViewExt, ViewSequence, button, column, container, for_each,
+        rect, row, show, spacer, stack,
+    };
+    pub use crate::window::WindowDescriptor;
 }

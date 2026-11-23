@@ -2,7 +2,7 @@
 
 use opale_core::{Align, Alignment, Clip, EdgeInsets, Expanded, NodeId, Padding, Widget};
 
-use crate::view::{MountCx, View};
+use crate::mount::{MountCx, View};
 
 /// Extension trait providing outer layout and placement modifiers on any [`View`].
 ///

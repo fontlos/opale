@@ -6,7 +6,7 @@ use opale_reactive::{ReactiveRuntime, on_cleanup, signal};
 use opale_scene::{Color, hex};
 
 use super::*;
-use crate::view::{drain_patches_until_quiescent, mount_root_view};
+use crate::mount::{drain_patches_until_quiescent, mount_root_view};
 
 fn vp() -> Viewport {
     Viewport::new(PhysicalSize::new(200, 100), 1.0)

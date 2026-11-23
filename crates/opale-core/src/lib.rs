@@ -3,7 +3,7 @@
 //! This crate owns the generational-arena retained [`UiTree`], native
 //! [`BoxConstraints`] incremental layout, Z-order hit-testing, focus/capture
 //! management, three-phase event dispatch, deferred [`PatchQueue`], cached
-//! [`SceneFragment`](opale_scene::SceneFragment) painting, accessibility
+//! [`SceneFragment`] painting, accessibility
 //! [`Semantics`], and the multi-window headless [`Engine`].
 
 mod arena;

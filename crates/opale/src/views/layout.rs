@@ -4,7 +4,7 @@ use opale_core::{AlignItems, Alignment, Flex, Justify, NodeId, Stack};
 
 use super::container::{BoxStyle, impl_box_style_methods};
 use super::ext::ViewExt;
-use crate::view::{AnyView, EmptyView, MountCx, View, ViewSequence};
+use crate::mount::{AnyView, EmptyView, MountCx, View, ViewSequence};
 
 type SequenceMounter = Box<dyn FnOnce(&mut MountCx<'_>) -> Vec<NodeId>>;
 
@@ -196,7 +196,7 @@ impl View for StackView {
     }
 }
 
-/// Create a flexible empty spacer claiming remaining main-axis space inside [`row`] / [`column`].
+/// Create a flexible empty spacer claiming remaining main-axis space inside [`row()`] / [`column()`].
 pub fn spacer() -> impl View {
     EmptyView.expanded(1.0)
 }

@@ -8,8 +8,8 @@ use opale_core::{
 };
 use opale_scene::{BoxShadow, Color, RoundedRect};
 
+use crate::mount::{AnyView, MountCx, View};
 use crate::prop::{IntoProp, Prop};
-use crate::view::{AnyView, MountCx, View};
 
 type PropBinder = Box<dyn FnOnce(NodeId, &MountCx<'_>)>;
 
@@ -421,13 +421,13 @@ macro_rules! impl_box_style_methods {
             self
         }
 
-        /// Attach a [`BoxShadow`](opale_scene::BoxShadow) rendered behind this container.
+        /// Attach a [`BoxShadow`](crate::style::BoxShadow) rendered behind this container.
         pub fn shadow(mut self, shadow: opale_scene::BoxShadow) -> Self {
             self.style.set_shadow(shadow);
             self
         }
 
-        /// Set inner padding inside this container's border (`f64`, `(h, v)`, or [`EdgeInsets`](opale_core::EdgeInsets)).
+        /// Set inner padding inside this container's border (`f64`, `(h, v)`, or [`EdgeInsets`](crate::style::EdgeInsets)).
         pub fn padding(mut self, insets: impl Into<opale_core::EdgeInsets>) -> Self {
             self.style.set_padding(insets);
             self
@@ -462,7 +462,7 @@ macro_rules! impl_box_style_methods {
             self
         }
 
-        /// Attach accessibility [`Semantics`](opale_core::Semantics) to this container node.
+        /// Attach accessibility [`Semantics`](crate::a11y::Semantics) to this container node.
         pub fn semantics(mut self, semantics: opale_core::Semantics) -> Self {
             self.style.set_semantics(semantics);
             self

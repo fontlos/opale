@@ -5,7 +5,7 @@ use opale_reactive::signal;
 use opale_scene::{BoxShadow, Color};
 
 use super::container;
-use crate::view::{AnyView, MountCx, View};
+use crate::mount::{AnyView, MountCx, View};
 
 /// Interactive tactile button builder with reactive hover and press state transitions.
 pub struct Button {

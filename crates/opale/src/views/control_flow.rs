@@ -9,7 +9,7 @@ use opale_core::{AlignItems, Flex, Justify, NodeId, Point, Rect, Widget};
 use opale_reactive::ScopeId;
 
 use super::container::{BoxStyle, impl_box_style_methods};
-use crate::view::{MountCx, View};
+use crate::mount::{MountCx, View};
 
 type NodeSlot = Rc<RefCell<Option<NodeId>>>;
 type MountedBranch = (ScopeId, NodeSlot);

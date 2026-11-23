@@ -192,7 +192,7 @@ pub fn current_scope() -> ScopeId {
     with_current_runtime(|rt| rt.current_owner())
 }
 
-/// Allocate a reactive [`Signal`] owned by the [`current_scope`].
+/// Allocate a reactive [`Signal`](crate::Signal) owned by the [`current_scope`].
 ///
 /// Must be called inside [`ReactiveRuntime::enter`].
 pub fn signal<T: 'static>(value: T) -> crate::Signal<T> {

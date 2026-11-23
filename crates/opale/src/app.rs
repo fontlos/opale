@@ -19,7 +19,7 @@ use opale_render::{Frame, RenderTarget, Renderer, SurfaceId, SurfaceSize};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
-use crate::view::{SharedPatchQueue, View, drain_patches_until_quiescent, mount_root_view};
+use crate::mount::{SharedPatchQueue, View, drain_patches_until_quiescent, mount_root_view};
 
 /// The application entry point.
 ///
@@ -208,7 +208,8 @@ mod tests {
     use opale_scene::Color;
 
     use super::*;
-    use crate::{Alignment, button, column, container, rect};
+    use crate::style::Alignment;
+    use crate::view::{button, column, container, rect};
 
     #[test]
     fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
