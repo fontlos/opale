@@ -9,6 +9,7 @@ mod arena;
 mod effect;
 mod graph;
 mod memo;
+mod read;
 mod runtime;
 mod scheduler;
 mod scope;
@@ -19,6 +20,7 @@ mod tests;
 
 pub use effect::EffectId;
 pub use memo::Memo;
+pub use read::ReadSignal;
 pub use runtime::{
     ReactiveRuntime, batch, current_scope, effect, memo, on_cleanup, signal, untracked,
 };

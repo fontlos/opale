@@ -215,7 +215,7 @@ mod tests {
     fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
         let rt = ReactiveRuntime::new();
         let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let active = rt.enter(|| rt.root_scope().signal(false));
+        let mut active = rt.enter(|| rt.root_scope().signal(false));
 
         let blue = Color::from_rgb8(40, 120, 240);
         let green = Color::from_rgb8(40, 210, 120);

@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn counter_app() -> impl View {
-    let count = signal(4_usize);
+    let mut count = signal(4_usize);
 
     // 随计数平滑切换主题色: 蓝色 (常规) -> 翡翠绿 (高值) -> 琥珀金 (满格).
     let accent = memo(move || match count.get() {

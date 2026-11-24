@@ -106,8 +106,8 @@ impl Button {
 
 impl View for Button {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let hovered = signal(false);
-        let pressed = signal(false);
+        let mut hovered = signal(false);
+        let mut pressed = signal(false);
         let base = self.base_color;
         let hover = self.hover_color;
         let active = self.active_color;

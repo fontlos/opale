@@ -4,6 +4,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::ReadSignal;
 use crate::arena::SlotKey;
 use crate::graph::SourceKey;
 use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
@@ -65,6 +66,11 @@ impl<T: 'static> Memo<T> {
             _marker: PhantomData,
             _not_send_sync: PhantomData,
         }
+    }
+
+    /// Convert this memo into a type-level read-only [`ReadSignal<T>`].
+    pub fn read_only(self) -> ReadSignal<T> {
+        ReadSignal::from(self)
     }
 
     /// Read a clone of the derived value, refreshing if stale and subscribing the active observer.
@@ -130,11 +136,25 @@ impl<T: 'static> Memo<T> {
         f(value)
     }
 
+    /// Borrow the cached derived value if alive in the active runtime, without subscribing.
+    pub fn try_with<R>(self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        if !self.is_alive() {
+            return None;
+        }
+        Some(self.with_untracked(f))
+    }
+
     /// Whether this memo is still alive in the active runtime.
     pub fn is_alive(self) -> bool {
         try_with_active_runtime(self.runtime_id, |rt| {
             Some(rt.graph.borrow().memos.contains(self.key))
         })
         .unwrap_or(false)
+    }
+}
+
+impl<T: fmt::Display + 'static> fmt::Display for Memo<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.with(|value| fmt::Display::fmt(value, f))
     }
 }
