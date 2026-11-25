@@ -195,22 +195,22 @@ pub fn current_scope() -> ScopeId {
 /// Allocate a reactive [`Signal`](crate::Signal) owned by the [`current_scope`].
 ///
 /// Must be called inside [`ReactiveRuntime::enter`].
-pub fn signal<T: 'static>(value: T) -> crate::Signal<T> {
-    current_scope().signal(value)
+pub fn create_signal<T: 'static>(value: T) -> crate::Signal<T> {
+    current_scope().create_signal(value)
 }
 
 /// Allocate a lazy, glitch-free derived [`Memo`](crate::Memo) owned by the [`current_scope`].
 ///
 /// Must be called inside [`ReactiveRuntime::enter`].
-pub fn memo<T: PartialEq + 'static>(f: impl Fn() -> T + 'static) -> crate::Memo<T> {
-    current_scope().memo(f)
+pub fn create_memo<T: PartialEq + 'static>(f: impl Fn() -> T + 'static) -> crate::Memo<T> {
+    current_scope().create_memo(f)
 }
 
 /// Register a reactive side effect owned by the [`current_scope`].
 ///
 /// Must be called inside [`ReactiveRuntime::enter`].
-pub fn effect(f: impl FnMut() + 'static) -> crate::EffectId {
-    current_scope().effect(f)
+pub fn create_effect(f: impl FnMut() + 'static) -> crate::EffectId {
+    current_scope().create_effect(f)
 }
 
 /// Register a LIFO cleanup callback owned by the [`current_scope`].

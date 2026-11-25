@@ -19,7 +19,7 @@ fn handles_are_copy_even_for_non_copy_payloads() {
 fn signal_read_write_update_and_set_if_changed() {
     let rt = ReactiveRuntime::new();
     rt.enter(|| {
-        let mut count = rt.root_scope().signal(10_i32);
+        let mut count = rt.root_scope().create_signal(10_i32);
         assert_eq!(count.get(), 10);
         assert_eq!(count.version(), 0);
 
@@ -45,8 +45,8 @@ fn split_buckets_allow_nested_access_to_other_signals_inside_with() {
     let rt = ReactiveRuntime::new();
     rt.enter(|| {
         let scope = rt.root_scope();
-        let a = scope.signal("hello".to_owned());
-        let mut b = scope.signal(1_i32);
+        let a = scope.create_signal("hello".to_owned());
+        let mut b = scope.create_signal(1_i32);
 
         let combined = a.with(|text| {
             let before = b.get();
@@ -66,18 +66,18 @@ fn diamond_graph_is_glitch_free_and_evaluates_once() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut a = s.signal(1_i32);
-        let b = s.memo(move || a.get() * 2);
-        let c = s.memo(move || a.get() * 10);
+        let mut a = s.create_signal(1_i32);
+        let b = s.create_memo(move || a.get() * 2);
+        let c = s.create_memo(move || a.get() * 10);
 
         let d_counter = Rc::clone(&d_runs);
-        let d = s.memo(move || {
+        let d = s.create_memo(move || {
             *d_counter.borrow_mut() += 1;
             (b.get(), c.get())
         });
 
         let log = Rc::clone(&observed);
-        s.effect(move || {
+        s.create_effect(move || {
             log.borrow_mut().push(d.get());
         });
 
@@ -97,11 +97,11 @@ fn memo_equality_short_circuits_downstream_effects() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut count = s.signal(1_i32);
-        let is_positive = s.memo(move || count.get() > 0);
+        let mut count = s.create_signal(1_i32);
+        let is_positive = s.create_memo(move || count.get() > 0);
 
         let runs = Rc::clone(&effect_runs);
-        s.effect(move || {
+        s.create_effect(move || {
             let _ = is_positive.get();
             *runs.borrow_mut() += 1;
         });
@@ -125,12 +125,12 @@ fn dynamic_branch_switches_unsubscribe_stale_dependencies() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut flag = s.signal(true);
-        let mut a = s.signal(10);
-        let mut b = s.signal(20);
+        let mut flag = s.create_signal(true);
+        let mut a = s.create_signal(10);
+        let mut b = s.create_signal(20);
 
         let out = Rc::clone(&log);
-        s.effect(move || {
+        s.create_effect(move || {
             let value = if flag.get() { a.get() } else { b.get() };
             out.borrow_mut().push(value);
         });
@@ -161,11 +161,11 @@ fn batch_coalesces_multiple_writes_and_supports_nesting() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut a = s.signal(1);
-        let mut b = s.signal(2);
+        let mut a = s.create_signal(1);
+        let mut b = s.create_signal(2);
 
         let log = Rc::clone(&runs);
-        s.effect(move || {
+        s.create_effect(move || {
             log.borrow_mut().push(a.get() + b.get());
         });
 
@@ -192,11 +192,11 @@ fn untracked_reads_do_not_subscribe() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut tracked = s.signal(1);
-        let mut ignored = s.signal(100);
+        let mut tracked = s.create_signal(1);
+        let mut ignored = s.create_signal(100);
 
         let count = Rc::clone(&runs);
-        s.effect(move || {
+        s.create_effect(move || {
             let _ = tracked.get();
             let _ = ignored.get_untracked();
             let _ = untracked(|| ignored.get());
@@ -218,11 +218,11 @@ fn effect_creation_order_is_deterministic() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut trigger = s.signal(0);
+        let mut trigger = s.create_signal(0);
 
         for id in 1..=3 {
             let log = Rc::clone(&order);
-            s.effect(move || {
+            s.create_effect(move || {
                 let _ = trigger.get();
                 log.borrow_mut().push(id);
             });
@@ -240,9 +240,9 @@ fn effect_self_write_runs_in_next_iteration_and_detects_cycles() {
     let rt = ReactiveRuntime::new();
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut n = s.signal(0);
+        let mut n = s.create_signal(0);
 
-        s.effect(move || {
+        s.create_effect(move || {
             let current = n.get();
             if current < 3 {
                 n.set(current + 1);
@@ -256,8 +256,8 @@ fn effect_self_write_runs_in_next_iteration_and_detects_cycles() {
     let cycle_rt = ReactiveRuntime::new();
     let result = catch_unwind(AssertUnwindSafe(|| {
         cycle_rt.enter(|| {
-            let mut x = cycle_rt.root_scope().signal(0);
-            cycle_rt.root_scope().effect(move || {
+            let mut x = cycle_rt.root_scope().create_signal(0);
+            cycle_rt.root_scope().create_effect(move || {
                 x.set(x.get() + 1);
             });
         });
@@ -265,7 +265,7 @@ fn effect_self_write_runs_in_next_iteration_and_detects_cycles() {
     assert!(result.is_err());
 
     cycle_rt.enter(|| {
-        let healthy = cycle_rt.root_scope().signal(7);
+        let healthy = cycle_rt.root_scope().create_signal(7);
         assert_eq!(healthy.get(), 7);
     });
 }
@@ -277,12 +277,12 @@ fn scope_dispose_unsubscribes_effects_and_memos_with_zero_leaks() {
 
     rt.enter(|| {
         let root = rt.root_scope();
-        let mut parent_sig = root.signal(1);
+        let mut parent_sig = root.create_signal(1);
 
         let child = root.child();
-        let derived = child.memo(move || parent_sig.get() * 2);
+        let derived = child.create_memo(move || parent_sig.get() * 2);
         let runs = Rc::clone(&child_runs);
-        let eff = child.effect(move || {
+        let eff = child.create_effect(move || {
             let _ = derived.get();
             *runs.borrow_mut() += 1;
         });
@@ -313,9 +313,9 @@ fn effect_dispose_cancels_single_effect_safely() {
 
     rt.enter(|| {
         let s = rt.root_scope();
-        let mut sig = s.signal(0);
+        let mut sig = s.create_signal(0);
         let counter = Rc::clone(&runs);
-        let eff = s.effect(move || {
+        let eff = s.create_effect(move || {
             let _ = sig.get();
             *counter.borrow_mut() += 1;
         });
@@ -335,11 +335,11 @@ fn effect_dispose_cancels_single_effect_safely() {
 fn effect_panic_restores_runtime_tracking_and_flushing_state() {
     let rt = ReactiveRuntime::new();
     let s = rt.root_scope();
-    let mut boom = rt.enter(|| s.signal(false));
+    let mut boom = rt.enter(|| s.create_signal(false));
 
     let panicked = catch_unwind(AssertUnwindSafe(|| {
         rt.enter(|| {
-            s.effect(move || {
+            s.create_effect(move || {
                 if boom.get() {
                     panic!("intentional effect panic");
                 }
@@ -352,9 +352,9 @@ fn effect_panic_restores_runtime_tracking_and_flushing_state() {
     // panic 后 runtime 不应卡在 flushing 状态, 新建 Signal/Effect 仍正常工作.
     rt.enter(|| {
         let ok_runs = Rc::new(RefCell::new(0_usize));
-        let mut sig = s.signal(1);
+        let mut sig = s.create_signal(1);
         let c = Rc::clone(&ok_runs);
-        s.effect(move || {
+        s.create_effect(move || {
             let _ = sig.get();
             *c.borrow_mut() += 1;
         });
@@ -381,8 +381,8 @@ fn scope_dispose_runs_cleanups_bottom_up_lifo_and_drops_values() {
         let child_a = parent.child();
         let child_b = parent.child();
 
-        let s_parent = parent.signal(DropCounter(Rc::clone(&drops)));
-        let s_child = child_b.signal("ephemeral".to_owned());
+        let s_parent = parent.create_signal(DropCounter(Rc::clone(&drops)));
+        let s_child = child_b.create_signal("ephemeral".to_owned());
 
         let log = Rc::clone(&order);
         parent.on_cleanup(move || log.borrow_mut().push("parent-1"));
@@ -418,8 +418,8 @@ fn runtimes_are_isolated_and_support_nested_enter() {
     let rt_a = ReactiveRuntime::new();
     let rt_b = ReactiveRuntime::new();
 
-    let sig_a = rt_a.enter(|| rt_a.root_scope().signal(100));
-    let sig_b = rt_b.enter(|| rt_b.root_scope().signal(200));
+    let sig_a = rt_a.enter(|| rt_a.root_scope().create_signal(100));
+    let sig_b = rt_b.enter(|| rt_b.root_scope().create_signal(200));
 
     rt_a.enter(|| {
         assert_eq!(sig_a.get(), 100);
@@ -444,16 +444,16 @@ fn implicit_owner_scope_binds_free_functions_and_restores_nested_runs() {
         let root = rt.root_scope();
         assert_eq!(current_scope(), root);
 
-        let mut root_sig = signal(10_i32);
+        let mut root_sig = create_signal(10_i32);
         let child = root.child();
 
         let (mut child_sig, child_memo, child_eff, grand_sig) = child.run(|| {
             assert_eq!(current_scope(), child);
 
-            let c_sig = signal(1_i32);
-            let c_memo = memo(move || root_sig.get() + c_sig.get());
+            let c_sig = create_signal(1_i32);
+            let c_memo = create_memo(move || root_sig.get() + c_sig.get());
             let log = Rc::clone(&observed);
-            let c_eff = effect(move || {
+            let c_eff = create_effect(move || {
                 log.borrow_mut().push(c_memo.get());
             });
             let c_clean = Rc::clone(&cleaned);
@@ -464,7 +464,7 @@ fn implicit_owner_scope_binds_free_functions_and_restores_nested_runs() {
                 assert_eq!(current_scope(), grandchild);
                 let g_clean = Rc::clone(&cleaned);
                 on_cleanup(move || g_clean.borrow_mut().push("grandchild"));
-                signal(99_i32)
+                create_signal(99_i32)
             });
 
             // 退出孙作用域后应恢复为 child.
@@ -527,8 +527,8 @@ fn read_signal_unifies_signal_and_memo_with_tracking() {
     let log = Rc::new(RefCell::new(Vec::<(i32, i32)>::new()));
 
     rt.enter(|| {
-        let mut count = signal(2_i32);
-        let doubled = memo(move || count.get() * 2);
+        let mut count = create_signal(2_i32);
+        let doubled = create_memo(move || count.get() * 2);
 
         let read_count: ReadSignal<i32> = count.read_only();
         let read_doubled: ReadSignal<i32> = doubled.into();
@@ -539,7 +539,7 @@ fn read_signal_unifies_signal_and_memo_with_tracking() {
         assert!(read_doubled.is_alive());
 
         let out = Rc::clone(&log);
-        effect(move || {
+        create_effect(move || {
             out.borrow_mut()
                 .push((read_count.get(), read_doubled.get()));
         });
@@ -555,7 +555,7 @@ fn compound_assign_operators_and_domain_helpers_notify_dependents() {
     let notifications = Rc::new(RefCell::new(0_usize));
 
     rt.enter(|| {
-        let mut num = signal(10_i32);
+        let mut num = create_signal(10_i32);
         num += 5;
         assert_eq!(num.get(), 15);
         num -= 3;
@@ -567,7 +567,7 @@ fn compound_assign_operators_and_domain_helpers_notify_dependents() {
         num %= 4;
         assert_eq!(num.get(), 2);
 
-        let mut bits = signal(0b0011_u8);
+        let mut bits = create_signal(0b0011_u8);
         bits |= 0b0100;
         bits &= 0b0110;
         bits ^= 0b0010;
@@ -575,13 +575,13 @@ fn compound_assign_operators_and_domain_helpers_notify_dependents() {
         bits >>= 2;
         assert_eq!(bits.get(), 0b0010);
 
-        let mut flag = signal(false);
+        let mut flag = create_signal(false);
         flag.toggle();
         assert!(flag.get());
 
-        let mut list = signal(Vec::<i32>::new());
+        let mut list = create_signal(Vec::<i32>::new());
         let counter = Rc::clone(&notifications);
-        effect(move || {
+        create_effect(move || {
             let _ = list.len();
             *counter.borrow_mut() += 1;
         });
@@ -599,13 +599,13 @@ fn compound_assign_operators_and_domain_helpers_notify_dependents() {
         assert_eq!(list.pop(), Some(2));
         assert!(list.is_empty());
 
-        let mut opt = signal(Some(7_i32));
+        let mut opt = create_signal(Some(7_i32));
         assert!(opt.is_some());
         assert_eq!(opt.take(), Some(7));
         assert!(opt.is_none());
         assert_eq!(opt.take(), None);
 
-        let mut text = signal(String::from("hi"));
+        let mut text = create_signal(String::from("hi"));
         text += " ";
         text.push_str("opale");
         assert_eq!(text.get(), "hi opale");
@@ -620,12 +620,12 @@ fn display_impls_format_and_track_dependencies() {
     let rendered = Rc::new(RefCell::new(Vec::<String>::new()));
 
     rt.enter(|| {
-        let mut count = signal(1_usize);
-        let doubled = memo(move || count.get() * 2);
+        let mut count = create_signal(1_usize);
+        let doubled = create_memo(move || count.get() * 2);
         let ro = count.read_only();
 
         let out = Rc::clone(&rendered);
-        effect(move || {
+        create_effect(move || {
             out.borrow_mut().push(format!("{count}/{ro}/{doubled}"));
         });
 

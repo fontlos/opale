@@ -22,7 +22,8 @@ pub use effect::EffectId;
 pub use memo::Memo;
 pub use read::ReadSignal;
 pub use runtime::{
-    ReactiveRuntime, batch, current_scope, effect, memo, on_cleanup, signal, untracked,
+    ReactiveRuntime, batch, create_effect, create_memo, create_signal, current_scope, on_cleanup,
+    untracked,
 };
 pub use scope::ScopeId;
 pub use signal::Signal;

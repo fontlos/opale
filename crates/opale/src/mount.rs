@@ -111,7 +111,7 @@ impl<'a> MountCx<'a> {
         let apply = Rc::new(apply);
         let mut previous: Option<V> = None;
 
-        self.scope.effect(move || {
+        self.scope.create_effect(move || {
             let next = read();
             // 值未变化时直接跳过补丁投递, 避免冗余重绘或重排.
             if previous.as_ref() == Some(&next) {
@@ -277,8 +277,8 @@ impl Widget for RootHostWidget {
 /// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime`, draining initial patches.
 ///
 /// `builder` and the resulting view's [`View::mount`] execute inside the runtime's
-/// root scope so implicit reactive constructors (`signal`, `memo`, `effect`) bind
-/// automatically.
+/// root scope so implicit reactive constructors (`create_signal`, `create_memo`,
+/// `create_effect`) bind automatically.
 pub fn mount_root_view<V: View>(
     runtime: &ReactiveRuntime,
     patches: &SharedPatchQueue,

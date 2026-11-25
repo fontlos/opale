@@ -1,7 +1,7 @@
 //! Interactive declarative [`Button`] view built on [`container`](super::container).
 
 use opale_core::{Alignment, CursorIcon, EdgeInsets, NodeId, Role, Semantics};
-use opale_reactive::signal;
+use opale_reactive::create_signal;
 use opale_scene::{BoxShadow, Color};
 
 use super::container;
@@ -106,8 +106,8 @@ impl Button {
 
 impl View for Button {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let mut hovered = signal(false);
-        let mut pressed = signal(false);
+        let mut hovered = create_signal(false);
+        let mut pressed = create_signal(false);
         let base = self.base_color;
         let hover = self.hover_color;
         let active = self.active_color;

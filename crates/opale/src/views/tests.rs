@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opale_core::{DirtyFlags, PatchQueue, PhysicalSize, Rect, Viewport};
-use opale_reactive::{ReactiveRuntime, on_cleanup, signal};
+use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
 use opale_scene::{Color, hex};
 
 use super::*;
@@ -16,7 +16,7 @@ fn vp() -> Viewport {
 fn reactive_background_updates_only_paint_facet_without_dirtying_layout() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
-    let mut active = rt.enter(|| signal(false));
+    let mut active = rt.enter(|| create_signal(false));
 
     let mut tree = mount_root_view(&rt, &patches, || {
         column()
@@ -74,7 +74,7 @@ fn unstyled_flex_creates_single_node_while_styled_flex_wraps_with_box() {
 fn show_mounts_unmounts_and_disposes_implicit_branch_scope_cleanly() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
-    let mut visible = rt.enter(|| signal(true));
+    let mut visible = rt.enter(|| create_signal(true));
     let cleanups = Rc::new(Cell::new(0_usize));
     let branch_signal = Rc::new(RefCell::new(None));
 
@@ -84,8 +84,8 @@ fn show_mounts_unmounts_and_disposes_implicit_branch_scope_cleanly() {
         show(
             move || visible.get(),
             move || {
-                // 在 show 分支内直接调用隐式 signal/on_cleanup, 应自动归属该分支子作用域.
-                let local = signal(42_i32);
+                // 在 show 分支内直接调用隐式 create_signal/on_cleanup, 应自动归属该分支子作用域.
+                let local = create_signal(42_i32);
                 *sig_slot.borrow_mut() = Some(local);
                 let c = Rc::clone(&cleanups_ref);
                 on_cleanup(move || c.set(c.get() + 1));
@@ -117,7 +117,7 @@ fn show_mounts_unmounts_and_disposes_implicit_branch_scope_cleanly() {
 fn for_each_reuses_surviving_nodes_and_disposes_implicit_item_scopes() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
-    let mut items = rt.enter(|| signal(vec![1_u32, 2, 3]));
+    let mut items = rt.enter(|| create_signal(vec![1_u32, 2, 3]));
     let disposed = Rc::new(RefCell::new(Vec::<u32>::new()));
 
     let disposed_ref = Rc::clone(&disposed);

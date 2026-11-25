@@ -1,7 +1,7 @@
 //! Unified static-or-reactive property conversion (`Prop<T>` and `IntoProp<T>`).
 
 use opale_core::EdgeInsets;
-use opale_reactive::{Memo, Signal};
+use opale_reactive::{Memo, ReadSignal, Signal};
 use opale_scene::Color;
 
 /// A property value that is either fixed at mount time or driven by a reactive getter.
@@ -15,7 +15,7 @@ pub enum Prop<T> {
     Reactive(Box<dyn Fn() -> T>),
 }
 
-/// Converts static values, [`Signal<T>`], [`Memo<T>`], or reactive closures into [`Prop<T>`].
+/// Converts static values, [`Signal<T>`], [`ReadSignal<T>`], [`Memo<T>`], or reactive closures into [`Prop<T>`].
 pub trait IntoProp<T> {
     /// Convert `self` into a [`Prop<T>`].
     fn into_prop(self) -> Prop<T>;
@@ -28,6 +28,12 @@ impl<T> IntoProp<T> for Prop<T> {
 }
 
 impl<T: Clone + 'static> IntoProp<T> for Signal<T> {
+    fn into_prop(self) -> Prop<T> {
+        Prop::Reactive(Box::new(move || self.get()))
+    }
+}
+
+impl<T: Clone + 'static> IntoProp<T> for ReadSignal<T> {
     fn into_prop(self) -> Prop<T> {
         Prop::Reactive(Box::new(move || self.get()))
     }
@@ -82,16 +88,26 @@ mod tests {
 
         let rt = ReactiveRuntime::new();
         rt.enter(|| {
-            let sig = rt.root_scope().signal(10.0_f64);
-            let doubled = rt.root_scope().memo(move || sig.get() * 2.0);
+            let sig = rt.root_scope().create_signal(10.0_f64);
+            let doubled = rt.root_scope().create_memo(move || sig.get() * 2.0);
+            let ro_sig = sig.read_only();
+            let ro_memo = doubled.read_only();
 
             match sig.into_prop() {
                 Prop::Reactive(getter) => assert_eq!(getter(), 10.0),
                 Prop::Static(_) => panic!("Signal should convert into Prop::Reactive"),
             }
+            match ro_sig.into_prop() {
+                Prop::Reactive(getter) => assert_eq!(getter(), 10.0),
+                Prop::Static(_) => panic!("ReadSignal should convert into Prop::Reactive"),
+            }
             match doubled.into_prop() {
                 Prop::Reactive(getter) => assert_eq!(getter(), 20.0),
                 Prop::Static(_) => panic!("Memo should convert into Prop::Reactive"),
+            }
+            match ro_memo.into_prop() {
+                Prop::Reactive(getter) => assert_eq!(getter(), 20.0),
+                Prop::Static(_) => panic!("ReadSignal(Memo) should convert into Prop::Reactive"),
             }
             match (move || sig.get() + 1.0).into_prop() {
                 Prop::Reactive(getter) => assert_eq!(getter(), 11.0),

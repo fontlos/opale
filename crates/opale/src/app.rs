@@ -66,7 +66,7 @@ impl App {
     /// Mount a declarative reactive [`View`] and run the platform event loop.
     ///
     /// `builder` runs inside the runtime's root scope so implicit reactive
-    /// constructors (`signal`, `memo`, `effect`) bind automatically.
+    /// constructors (`create_signal`, `create_memo`, `create_effect`) bind automatically.
     pub fn run<V: View>(mut self, builder: impl FnOnce() -> V) -> Result<(), Box<dyn Error>> {
         let tree = mount_root_view(&self.runtime, &self.patches, builder);
         self.initial_tree = Some(tree);
@@ -215,7 +215,7 @@ mod tests {
     fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
         let rt = ReactiveRuntime::new();
         let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let mut active = rt.enter(|| rt.root_scope().signal(false));
+        let mut active = rt.enter(|| rt.root_scope().create_signal(false));
 
         let blue = Color::from_rgb8(40, 120, 240);
         let green = Color::from_rgb8(40, 210, 120);

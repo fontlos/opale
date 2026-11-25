@@ -33,9 +33,9 @@ pub struct Show<C, B, V> {
 
 /// Create a conditional reactive [`Show`] view.
 ///
-/// Any reactive primitives (`signal`, `memo`, `effect`, `on_cleanup`) created
-/// inside `builder` automatically bind to the branch's child scope and are
-/// disposed when `cond` evaluates to `false`.
+/// Any reactive primitives (`create_signal`, `create_memo`, `create_effect`,
+/// `on_cleanup`) created inside `builder` automatically bind to the branch's
+/// child scope and are disposed when `cond` evaluates to `false`.
 pub fn show<C, B, V>(cond: C, builder: B) -> Show<C, B, V>
 where
     C: Fn() -> bool + 'static,
@@ -62,7 +62,7 @@ where
         let builder = Rc::new(self.builder);
         let active: Rc<RefCell<Option<MountedBranch>>> = Rc::new(RefCell::new(None));
 
-        parent_scope.effect(move || {
+        parent_scope.create_effect(move || {
             let visible = (self.cond)();
             let is_currently_visible = active.borrow().is_some();
             if visible == is_currently_visible {
@@ -245,7 +245,7 @@ where
         let builder = Rc::new(self.builder);
         let entries: Rc<RefCell<HashMap<K, MountedBranch>>> = Rc::new(RefCell::new(HashMap::new()));
 
-        parent_scope.effect(move || {
+        parent_scope.create_effect(move || {
             let next_items = (self.items)();
             let mut seen = HashSet::with_capacity(next_items.len());
             let mut ordered_cells: Vec<NodeSlot> = Vec::with_capacity(next_items.len());

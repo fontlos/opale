@@ -37,10 +37,10 @@ use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
 /// ```
 ///
 /// ```compile_fail
-/// use opale_reactive::{ReactiveRuntime, signal};
+/// use opale_reactive::{ReactiveRuntime, create_signal};
 /// let rt = ReactiveRuntime::new();
 /// rt.enter(|| {
-///     let count = signal(0_i32);
+///     let count = create_signal(0_i32);
 ///     count += 1;
 /// });
 /// ```

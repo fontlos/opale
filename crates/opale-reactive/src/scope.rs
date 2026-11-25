@@ -140,8 +140,8 @@ impl ScopeId {
 
     /// Execute `f` with this scope bound as the active owner scope.
     ///
-    /// Calls to [`signal`](crate::signal), [`memo`](crate::memo),
-    /// [`effect`](crate::effect), and [`on_cleanup`](crate::on_cleanup) inside
+    /// Calls to [`create_signal`](crate::create_signal), [`create_memo`](crate::create_memo),
+    /// [`create_effect`](crate::create_effect), and [`on_cleanup`](crate::on_cleanup) inside
     /// `f` will belong to `self` and be disposed with it. Nested calls restore
     /// the previous owner automatically even if `f` panics.
     pub fn run<R>(self, f: impl FnOnce() -> R) -> R {
@@ -164,7 +164,7 @@ impl ScopeId {
     }
 
     /// Allocate a reactive [`Signal`] owned by this scope.
-    pub fn signal<T: 'static>(self, value: T) -> Signal<T> {
+    pub fn create_signal<T: 'static>(self, value: T) -> Signal<T> {
         with_active_runtime(self.runtime_id, |rt| {
             let key = rt.create_signal(self.key, value);
             Signal::new(self.runtime_id, key)
@@ -172,7 +172,7 @@ impl ScopeId {
     }
 
     /// Allocate a lazy, glitch-free derived [`Memo`] owned by this scope.
-    pub fn memo<T: PartialEq + 'static>(self, f: impl Fn() -> T + 'static) -> Memo<T> {
+    pub fn create_memo<T: PartialEq + 'static>(self, f: impl Fn() -> T + 'static) -> Memo<T> {
         with_active_runtime(self.runtime_id, |rt| {
             let key = rt.create_memo(self.key, f);
             Memo::new(self.runtime_id, key)
@@ -183,7 +183,7 @@ impl ScopeId {
     ///
     /// Runs once immediately (or at the end of an active `batch`) to record
     /// initial dependencies, and re-runs whenever any dependency changes.
-    pub fn effect(self, f: impl FnMut() + 'static) -> EffectId {
+    pub fn create_effect(self, f: impl FnMut() + 'static) -> EffectId {
         with_active_runtime(self.runtime_id, |rt| {
             let key = rt.create_effect(self.key, f);
             EffectId::new(self.runtime_id, key)
