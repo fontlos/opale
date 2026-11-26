@@ -12,6 +12,6 @@ mod tests;
 
 pub use button::{Button, button};
 pub use container::{Container, container, rect};
-pub use control_flow::{ForEach, Show, for_each, show};
+pub use control_flow::{ForEach, MatchView, Show, for_each, match_view, show};
 pub use ext::ViewExt;
 pub use layout::{FlexView, StackView, column, row, spacer, stack};

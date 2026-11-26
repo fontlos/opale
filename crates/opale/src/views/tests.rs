@@ -6,7 +6,7 @@ use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
 use opale_scene::{Color, hex};
 
 use super::*;
-use crate::mount::{drain_patches_until_quiescent, mount_root_view};
+use crate::mount::{View, drain_patches_until_quiescent, mount_root_view};
 
 fn vp() -> Viewport {
     Viewport::new(PhysicalSize::new(200, 100), 1.0)
@@ -180,5 +180,160 @@ fn view_ext_modifiers_and_option_view_layout_cleanly() {
     assert_eq!(
         tree.rect(children[2]),
         Some(Rect::new(40.0, 0.0, 200.0, 100.0))
+    );
+}
+
+#[test]
+fn show_fallback_swaps_branches_and_disposes_each_scope() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut logged_in = rt.enter(|| create_signal(false));
+    let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+
+    let log_then = Rc::clone(&events);
+    let log_else = Rc::clone(&events);
+    let mut tree = mount_root_view(&rt, &patches, || {
+        show(
+            move || logged_in.get(),
+            move || {
+                let l = Rc::clone(&log_then);
+                l.borrow_mut().push("mount:then");
+                let c = Rc::clone(&log_then);
+                on_cleanup(move || c.borrow_mut().push("drop:then"));
+                rect().size(40.0, 20.0)
+            },
+        )
+        .fallback(move || {
+            let l = Rc::clone(&log_else);
+            l.borrow_mut().push("mount:else");
+            let c = Rc::clone(&log_else);
+            on_cleanup(move || c.borrow_mut().push("drop:else"));
+            rect().size(20.0, 20.0)
+        })
+    });
+
+    // 初始 cond=false: 应挂载 fallback 分支 (RootHost + SlotWidget + else rect = 3).
+    assert_eq!(tree.len(), 3);
+    assert_eq!(*events.borrow(), vec!["mount:else"]);
+
+    // 切为 true: 先销毁 else 作用域, 再挂载 then 分支.
+    rt.batch(|| logged_in.set(true));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(tree.len(), 3);
+    assert_eq!(
+        *events.borrow(),
+        vec!["mount:else", "drop:else", "mount:then"]
+    );
+
+    // 重复写入 true 不得重建分支.
+    rt.batch(|| logged_in.set(true));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(
+        *events.borrow(),
+        vec!["mount:else", "drop:else", "mount:then"]
+    );
+
+    // 切回 false: 销毁 then 作用域, 重新挂载 else 分支.
+    rt.batch(|| logged_in.set(false));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(tree.len(), 3);
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            "mount:else",
+            "drop:else",
+            "mount:then",
+            "drop:then",
+            "mount:else"
+        ]
+    );
+}
+
+#[test]
+fn match_view_deduplicates_equal_keys_and_disposes_previous_arm_scope() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Tab {
+        Home,
+        Settings,
+        About,
+    }
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut score = rt.enter(|| create_signal(1_usize));
+    let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+
+    let log = Rc::clone(&events);
+    let mut tree = mount_root_view(&rt, &patches, || {
+        match_view(
+            move || match score.get() {
+                0..=5 => Tab::Home,
+                6..=10 => Tab::Settings,
+                _ => Tab::About,
+            },
+            move |tab| {
+                let l = Rc::clone(&log);
+                match tab {
+                    Tab::Home => {
+                        l.borrow_mut().push("mount:home");
+                        let c = Rc::clone(&log);
+                        on_cleanup(move || c.borrow_mut().push("drop:home"));
+                        rect().size(10.0, 10.0).into_any()
+                    }
+                    Tab::Settings => {
+                        l.borrow_mut().push("mount:settings");
+                        let c = Rc::clone(&log);
+                        on_cleanup(move || c.borrow_mut().push("drop:settings"));
+                        row().child(rect().size(10.0, 10.0)).into_any()
+                    }
+                    Tab::About => {
+                        l.borrow_mut().push("mount:about");
+                        let c = Rc::clone(&log);
+                        on_cleanup(move || c.borrow_mut().push("drop:about"));
+                        rect().size(30.0, 10.0).into_any()
+                    }
+                }
+            },
+        )
+    });
+
+    assert_eq!(*events.borrow(), vec!["mount:home"]);
+    let home_slot_children = tree
+        .children(tree.children(tree.root_id()).expect("root")[0])
+        .expect("slot")
+        .to_vec();
+
+    // score 1 -> 4 仍映射到 Tab::Home, 应零重建并复用原节点.
+    rt.batch(|| score.set(4));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(*events.borrow(), vec!["mount:home"]);
+    assert_eq!(
+        tree.children(tree.children(tree.root_id()).expect("root")[0])
+            .expect("slot"),
+        home_slot_children.as_slice()
+    );
+
+    // 切换至 Tab::Settings -> 销毁 home 作用域并挂载 settings (多 1 个 Flex 节点).
+    rt.batch(|| score.set(8));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(tree.len(), 4);
+    assert_eq!(
+        *events.borrow(),
+        vec!["mount:home", "drop:home", "mount:settings"]
+    );
+
+    // 切换至 Tab::About -> 销毁 settings 作用域并移除整棵 settings 子树.
+    rt.batch(|| score.set(20));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(tree.len(), 3);
+    assert_eq!(
+        *events.borrow(),
+        vec![
+            "mount:home",
+            "drop:home",
+            "mount:settings",
+            "drop:settings",
+            "mount:about"
+        ]
     );
 }

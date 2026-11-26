@@ -1,4 +1,4 @@
-//! Dynamic reactive control-flow views (`Show` and keyed `ForEach`).
+//! Dynamic reactive control-flow views (`Show`, `MatchView`, and keyed `ForEach`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -9,12 +9,13 @@ use opale_core::{AlignItems, Flex, Justify, NodeId, Point, Rect, Widget};
 use opale_reactive::ScopeId;
 
 use super::container::{BoxStyle, impl_box_style_methods};
-use crate::mount::{MountCx, View};
+use crate::mount::{AnyView, MountCx, SharedPatchQueue, View};
 
 type NodeSlot = Rc<RefCell<Option<NodeId>>>;
 type MountedBranch = (ScopeId, NodeSlot);
+type BranchBuilder = Rc<dyn Fn() -> AnyView>;
 
-/// Transparent single-slot host widget used by [`Show`].
+/// Transparent single-slot host widget used by [`Show`] and [`MatchView`].
 struct SlotWidget;
 
 impl Widget for SlotWidget {
@@ -23,20 +24,72 @@ impl Widget for SlotWidget {
     }
 }
 
-/// Conditional view that mounts `builder` in a child [`ScopeId`] when `cond` is `true`,
-/// and disposes the branch scope and subtree cleanly when `cond` turns `false`.
-pub struct Show<C, B, V> {
+/// Dispose any currently mounted branch in `active` and optionally mount a new
+/// branch built by `next_view` inside a fresh child scope of `parent_scope`.
+fn swap_slot_branch(
+    slot_id: NodeId,
+    parent_scope: ScopeId,
+    patches: &SharedPatchQueue,
+    active: &Rc<RefCell<Option<MountedBranch>>>,
+    next_view: Option<Box<dyn FnOnce() -> AnyView>>,
+) {
+    let old_node = active.borrow_mut().take().map(|(old_scope, old_node)| {
+        // 先销毁旧分支 ScopeId, 立刻取消所有子 Effect 并执行 on_cleanup.
+        old_scope.dispose();
+        old_node
+    });
+
+    if let Some(build_view) = next_view {
+        let branch_scope = parent_scope.child();
+        let mounted_node = Rc::new(RefCell::new(None));
+        *active.borrow_mut() = Some((branch_scope, Rc::clone(&mounted_node)));
+
+        let patches_for_mount = Rc::clone(patches);
+        patches.borrow_mut().mutate_tree(move |tree| {
+            if let Some(prev) = old_node
+                && let Some(prev_id) = prev.borrow_mut().take()
+            {
+                tree.remove_subtree(prev_id);
+            }
+            if !branch_scope.is_alive() {
+                tree.set_children(slot_id, Vec::new());
+                return;
+            }
+            // 在分支作用域内构造并挂载子树, 使隐式 create_signal/create_memo/create_effect 自动归属该分支.
+            branch_scope.run(|| {
+                let view = build_view();
+                let mut sub_cx = MountCx::new(tree, branch_scope, patches_for_mount);
+                let child_id = view.mount(&mut sub_cx);
+                *mounted_node.borrow_mut() = Some(child_id);
+                tree.set_children(slot_id, vec![child_id]);
+            });
+        });
+    } else if let Some(prev) = old_node {
+        patches.borrow_mut().mutate_tree(move |tree| {
+            tree.set_children(slot_id, Vec::new());
+            if let Some(prev_id) = prev.borrow_mut().take() {
+                tree.remove_subtree(prev_id);
+            }
+        });
+    }
+}
+
+/// Conditional view that mounts its primary branch in a child [`ScopeId`] when
+/// `cond` is `true`, and either unmounts it or mounts an optional
+/// [`.fallback(...)`](Show::fallback) branch when `cond` is `false`.
+pub struct Show<C> {
     cond: C,
-    builder: B,
-    _marker: std::marker::PhantomData<fn() -> V>,
+    then_branch: BranchBuilder,
+    else_branch: Option<BranchBuilder>,
 }
 
 /// Create a conditional reactive [`Show`] view.
 ///
+/// Chain [`.fallback(...)`](Show::fallback) for reactive `if / else` branching.
 /// Any reactive primitives (`create_signal`, `create_memo`, `create_effect`,
-/// `on_cleanup`) created inside `builder` automatically bind to the branch's
-/// child scope and are disposed when `cond` evaluates to `false`.
-pub fn show<C, B, V>(cond: C, builder: B) -> Show<C, B, V>
+/// `on_cleanup`) created inside either branch automatically bind to that
+/// branch's child scope and are disposed when the condition flips.
+pub fn show<C, B, V>(cond: C, builder: B) -> Show<C>
 where
     C: Fn() -> bool + 'static,
     B: Fn() -> V + 'static,
@@ -44,15 +97,92 @@ where
 {
     Show {
         cond,
+        then_branch: Rc::new(move || builder().into_any()),
+        else_branch: None,
+    }
+}
+
+impl<C> Show<C> {
+    /// Mount `builder` in its own child [`ScopeId`] whenever `cond` evaluates to `false`.
+    pub fn fallback<B, V>(mut self, builder: B) -> Self
+    where
+        B: Fn() -> V + 'static,
+        V: View,
+    {
+        self.else_branch = Some(Rc::new(move || builder().into_any()));
+        self
+    }
+}
+
+impl<C> View for Show<C>
+where
+    C: Fn() -> bool + 'static,
+{
+    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        let slot_id = cx.create_node(SlotWidget);
+        let parent_scope = cx.scope();
+        let patches = cx.patches();
+        let then_branch = self.then_branch;
+        let else_branch = self.else_branch;
+        let last_visible: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
+        let active: Rc<RefCell<Option<MountedBranch>>> = Rc::new(RefCell::new(None));
+
+        parent_scope.create_effect(move || {
+            let visible = (self.cond)();
+            if *last_visible.borrow() == Some(visible) {
+                return;
+            }
+            *last_visible.borrow_mut() = Some(visible);
+
+            let next: Option<Box<dyn FnOnce() -> AnyView>> = if visible {
+                let f = Rc::clone(&then_branch);
+                Some(Box::new(move || f()))
+            } else {
+                else_branch.as_ref().map(|fb| {
+                    let f = Rc::clone(fb);
+                    Box::new(move || f()) as Box<dyn FnOnce() -> AnyView>
+                })
+            };
+
+            swap_slot_branch(slot_id, parent_scope, &patches, &active, next);
+        });
+
+        slot_id
+    }
+}
+
+/// Keyed multi-branch reactive view that re-mounts only when `selector` produces
+/// a different `PartialEq` value, disposing the previous arm's [`ScopeId`] cleanly.
+pub struct MatchView<S, B, K, V> {
+    selector: S,
+    builder: B,
+    _marker: std::marker::PhantomData<fn(K) -> V>,
+}
+
+/// Create a reactive [`MatchView`] driven by a `PartialEq` selector.
+///
+/// Write native Rust `match` expressions inside `builder` while keeping
+/// fine-grained deduplication: if upstream signals change without altering the
+/// selected `K`, the active subtree and its child [`ScopeId`] are preserved.
+pub fn match_view<S, B, K, V>(selector: S, builder: B) -> MatchView<S, B, K, V>
+where
+    S: Fn() -> K + 'static,
+    B: Fn(K) -> V + 'static,
+    K: PartialEq + Clone + 'static,
+    V: View,
+{
+    MatchView {
+        selector,
         builder,
         _marker: std::marker::PhantomData,
     }
 }
 
-impl<C, B, V> View for Show<C, B, V>
+impl<S, B, K, V> View for MatchView<S, B, K, V>
 where
-    C: Fn() -> bool + 'static,
-    B: Fn() -> V + 'static,
+    S: Fn() -> K + 'static,
+    B: Fn(K) -> V + 'static,
+    K: PartialEq + Clone + 'static,
     V: View,
 {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
@@ -60,45 +190,24 @@ where
         let parent_scope = cx.scope();
         let patches = cx.patches();
         let builder = Rc::new(self.builder);
+        let last_key: Rc<RefCell<Option<K>>> = Rc::new(RefCell::new(None));
         let active: Rc<RefCell<Option<MountedBranch>>> = Rc::new(RefCell::new(None));
 
         parent_scope.create_effect(move || {
-            let visible = (self.cond)();
-            let is_currently_visible = active.borrow().is_some();
-            if visible == is_currently_visible {
+            let next_key = (self.selector)();
+            if last_key.borrow().as_ref() == Some(&next_key) {
                 return;
             }
+            *last_key.borrow_mut() = Some(next_key.clone());
 
-            if visible {
-                let branch_scope = parent_scope.child();
-                let mounted_node = Rc::new(RefCell::new(None));
-                *active.borrow_mut() = Some((branch_scope, Rc::clone(&mounted_node)));
-
-                let builder_fn = Rc::clone(&builder);
-                let patches_for_mount = Rc::clone(&patches);
-                patches.borrow_mut().mutate_tree(move |tree| {
-                    if !branch_scope.is_alive() {
-                        return;
-                    }
-                    // 在分支作用域内构造并挂载子树, 使隐式 signal/memo/effect 自动归属该分支.
-                    branch_scope.run(|| {
-                        let view = builder_fn();
-                        let mut sub_cx = MountCx::new(tree, branch_scope, patches_for_mount);
-                        let child_id = view.mount(&mut sub_cx);
-                        *mounted_node.borrow_mut() = Some(child_id);
-                        tree.set_children(slot_id, vec![child_id]);
-                    });
-                });
-            } else if let Some((old_scope, old_node)) = active.borrow_mut().take() {
-                // 先销毁分支 ScopeId, 立刻取消所有子 Effect 并执行 on_cleanup.
-                old_scope.dispose();
-                patches.borrow_mut().mutate_tree(move |tree| {
-                    tree.set_children(slot_id, Vec::new());
-                    if let Some(node_id) = old_node.borrow_mut().take() {
-                        tree.remove_subtree(node_id);
-                    }
-                });
-            }
+            let builder_fn = Rc::clone(&builder);
+            swap_slot_branch(
+                slot_id,
+                parent_scope,
+                &patches,
+                &active,
+                Some(Box::new(move || builder_fn(next_key).into_any())),
+            );
         });
 
         slot_id
