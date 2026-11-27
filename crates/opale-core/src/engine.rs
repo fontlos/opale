@@ -18,7 +18,7 @@ struct WindowState {
 /// `Engine` owns one [`UiTree`] and [`Scene`] per live [`WindowId`]. Platform
 /// hosts (or headless tests) feed [`PlatformEvent`] values and [`PatchQueue`]
 /// batches into `Engine`, execute emitted [`HostCommand`]s, and pass the
-/// prepared [`Scene`] to any [`Renderer`](opale_scene::Scene) backend.
+/// prepared [`Scene`] to any renderer backend.
 #[derive(Default)]
 pub struct Engine {
     windows: HashMap<WindowId, WindowState>,

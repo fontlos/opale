@@ -41,12 +41,10 @@ fn counter_app() -> impl View {
         .rounded(24.0)
         .border(1.0, card_border)
         .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.57)))
-        .children((
-            status_bar(read_count, read_accent),
-            tally_strip(read_count),
-            progress_bar(read_count, read_accent),
-            controls(count),
-        ));
+        .child(status_bar(read_count, read_accent))
+        .child(tally_strip(read_count))
+        .child(progress_bar(read_count, read_accent))
+        .child(controls(count));
 
     container().background(backdrop).align_center().child(card)
 }
@@ -141,7 +139,7 @@ fn controls(mut count: Signal<usize>) -> impl View {
                 .rounded(14.0)
                 .border(1.0, hex(0x45475a))
                 .colors(hex(0x313244), hex(0x45475a), hex(0x585b70))
-                .label("Decrement")
+                .aria_label("Decrement")
                 .on_click(move || {
                     if count.get() > 0 {
                         count -= 1;
@@ -154,7 +152,7 @@ fn controls(mut count: Signal<usize>) -> impl View {
                 .rounded(14.0)
                 .border(1.0, hex(0x45475a))
                 .colors(hex(0x2a2b3c), hex(0x3c3244), hex(0x50384e))
-                .label("Reset")
+                .aria_label("Reset")
                 .on_click(move || {
                     count.set_if_changed(0);
                 }),
@@ -165,7 +163,7 @@ fn controls(mut count: Signal<usize>) -> impl View {
                 .rounded(14.0)
                 .colors(primary, hex(0xa6c8ff), hex(0x74a0ec))
                 .shadow(BoxShadow::drop(0.0, 8.0, 18.0, primary.with_alpha(0.3)))
-                .label("Increment")
+                .aria_label("Increment")
                 .on_click(move || {
                     if count.get() < MAX_STEPS {
                         count += 1;

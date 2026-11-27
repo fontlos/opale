@@ -164,7 +164,7 @@ impl View for AnyView {
 
 /// An empty placeholder view taking zero space and painting nothing.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct EmptyView;
+pub struct Empty;
 
 struct EmptyWidget;
 impl Widget for EmptyWidget {
@@ -173,7 +173,7 @@ impl Widget for EmptyWidget {
     }
 }
 
-impl View for EmptyView {
+impl View for Empty {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         cx.create_node(EmptyWidget)
     }
@@ -181,7 +181,7 @@ impl View for EmptyView {
 
 impl View for () {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        EmptyView.mount(cx)
+        Empty.mount(cx)
     }
 }
 
@@ -189,67 +189,10 @@ impl<V: View> View for Option<V> {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         match self {
             Some(view) => view.mount(cx),
-            None => EmptyView.mount(cx),
+            None => Empty.mount(cx),
         }
     }
 }
-
-/// A sequence of child views mounted into a container (`()`, tuples up to 16, arrays, or `Vec`).
-pub trait ViewSequence: 'static {
-    /// Mount all children in order and return their node identifiers.
-    fn mount_all(self, cx: &mut MountCx<'_>) -> Vec<NodeId>;
-}
-
-impl ViewSequence for () {
-    fn mount_all(self, _cx: &mut MountCx<'_>) -> Vec<NodeId> {
-        Vec::new()
-    }
-}
-
-impl<V: View> ViewSequence for Vec<V> {
-    fn mount_all(self, cx: &mut MountCx<'_>) -> Vec<NodeId> {
-        self.into_iter().map(|v| v.mount(cx)).collect()
-    }
-}
-
-impl<V: View, const N: usize> ViewSequence for [V; N] {
-    fn mount_all(self, cx: &mut MountCx<'_>) -> Vec<NodeId> {
-        self.into_iter().map(|v| v.mount(cx)).collect()
-    }
-}
-
-macro_rules! impl_view_sequence_tuple {
-    ($($name:ident),+) => {
-        impl<$($name: View),+> ViewSequence for ($($name,)+) {
-            #[allow(non_snake_case)]
-            fn mount_all(self, cx: &mut MountCx<'_>) -> Vec<NodeId> {
-                let ($($name,)+) = self;
-                vec![$($name.mount(cx)),+]
-            }
-        }
-    };
-}
-
-impl_view_sequence_tuple!(V0);
-impl_view_sequence_tuple!(V0, V1);
-impl_view_sequence_tuple!(V0, V1, V2);
-impl_view_sequence_tuple!(V0, V1, V2, V3);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12);
-impl_view_sequence_tuple!(V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13);
-impl_view_sequence_tuple!(
-    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14
-);
-impl_view_sequence_tuple!(
-    V0, V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15
-);
 
 /// Root container widget holding the single mounted root view child.
 struct RootHostWidget;

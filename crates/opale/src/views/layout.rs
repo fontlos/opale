@@ -1,58 +1,40 @@
 //! Declarative layout containers (`row`, `column`, `stack`, and `spacer`) with shared box styling.
 
-use opale_core::{AlignItems, Alignment, Flex, Justify, NodeId, Stack};
+use opale_core::{AlignItems, Alignment, Flex as CoreFlex, Justify, NodeId, Stack as CoreStack};
 
 use super::container::{BoxStyle, impl_box_style_methods};
 use super::ext::ViewExt;
-use crate::mount::{AnyView, EmptyView, MountCx, View, ViewSequence};
+use crate::mount::{AnyView, Empty, MountCx, View};
 
-type SequenceMounter = Box<dyn FnOnce(&mut MountCx<'_>) -> Vec<NodeId>>;
-
-enum ChildEntry {
-    Single(AnyView),
-    Sequence(SequenceMounter),
-}
-
-fn mount_child_entries(entries: Vec<ChildEntry>, cx: &mut MountCx<'_>) -> Vec<NodeId> {
-    let mut ids = Vec::with_capacity(entries.len());
-    for entry in entries {
-        match entry {
-            ChildEntry::Single(view) => ids.push(view.mount(cx)),
-            ChildEntry::Sequence(mount_seq) => ids.extend(mount_seq(cx)),
-        }
-    }
-    ids
-}
-
-/// Declarative horizontal or vertical [`Flex`] container with optional box styling.
+/// Declarative horizontal or vertical flex container with optional box styling.
 ///
 /// When no box style or interaction handler is set, mounting creates only a
-/// single [`Flex`] node in the retained tree with zero wrapper overhead.
-pub struct FlexView {
-    flex: Flex,
+/// single flex node in the retained tree with zero wrapper overhead.
+pub struct Flex {
+    flex: CoreFlex,
     style: BoxStyle,
-    children: Vec<ChildEntry>,
+    children: Vec<AnyView>,
 }
 
-/// Create a horizontal `Row` container (`Flex::row`).
-pub fn row() -> FlexView {
-    FlexView {
-        flex: Flex::row(),
+/// Create a horizontal `Row` container.
+pub fn row() -> Flex {
+    Flex {
+        flex: CoreFlex::row(),
         style: BoxStyle::default(),
         children: Vec::new(),
     }
 }
 
-/// Create a vertical `Column` container (`Flex::column`).
-pub fn column() -> FlexView {
-    FlexView {
-        flex: Flex::column(),
+/// Create a vertical `Column` container.
+pub fn column() -> Flex {
+    Flex {
+        flex: CoreFlex::column(),
         style: BoxStyle::default(),
         children: Vec::new(),
     }
 }
 
-impl FlexView {
+impl Flex {
     /// Set spacing between consecutive children along the main axis.
     pub fn gap(mut self, gap: f64) -> Self {
         self.flex = self.flex.gap(gap);
@@ -118,47 +100,50 @@ impl FlexView {
 
     /// Append a single child view to this flex container.
     pub fn child(mut self, child: impl View) -> Self {
-        self.children.push(ChildEntry::Single(child.into_any()));
+        self.children.push(child.into_any());
         self
     }
 
-    /// Append a sequence of child views (tuple, array, or `Vec`) to this flex container.
-    pub fn children(mut self, children: impl ViewSequence) -> Self {
-        self.children.push(ChildEntry::Sequence(Box::new(move |cx| {
-            children.mount_all(cx)
-        })));
+    /// Append any iterable sequence of homogeneous child views (iterators, `Vec`, arrays, or `Option`).
+    pub fn children<I, V>(mut self, children: I) -> Self
+    where
+        I: IntoIterator<Item = V>,
+        V: View,
+    {
+        self.children
+            .extend(children.into_iter().map(View::into_any));
         self
     }
 
     impl_box_style_methods!();
 }
 
-impl View for FlexView {
+impl View for Flex {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let flex_node = cx.create_node(self.flex);
-        let child_ids = mount_child_entries(self.children, cx);
+        let child_ids: Vec<NodeId> = self.children.into_iter().map(|c| c.mount(cx)).collect();
         cx.tree_mut().set_children(flex_node, child_ids);
         self.style.wrap_if_styled(cx, flex_node)
     }
 }
 
-/// Declarative overlay [`Stack`] container with optional box styling.
-pub struct StackView {
-    stack: Stack,
+/// Declarative overlay stack container with optional box styling.
+pub struct Stack {
+    stack: CoreStack,
     style: BoxStyle,
-    children: Vec<ChildEntry>,
+    children: Vec<AnyView>,
 }
 
 /// Create an overlay `Stack` container.
-pub fn stack() -> StackView {
-    StackView {
-        stack: Stack::new(),
+pub fn stack() -> Stack {
+    Stack {
+        stack: CoreStack::new(),
         style: BoxStyle::default(),
         children: Vec::new(),
     }
 }
 
-impl StackView {
+impl Stack {
     /// Set child alignment inside the stack bounds.
     pub fn align(mut self, alignment: Alignment) -> Self {
         self.stack = self.stack.align(alignment);
@@ -172,25 +157,28 @@ impl StackView {
 
     /// Append an overlay child view to this stack.
     pub fn child(mut self, child: impl View) -> Self {
-        self.children.push(ChildEntry::Single(child.into_any()));
+        self.children.push(child.into_any());
         self
     }
 
-    /// Append a sequence of overlay child views to this stack.
-    pub fn children(mut self, children: impl ViewSequence) -> Self {
-        self.children.push(ChildEntry::Sequence(Box::new(move |cx| {
-            children.mount_all(cx)
-        })));
+    /// Append any iterable sequence of overlay child views.
+    pub fn children<I, V>(mut self, children: I) -> Self
+    where
+        I: IntoIterator<Item = V>,
+        V: View,
+    {
+        self.children
+            .extend(children.into_iter().map(View::into_any));
         self
     }
 
     impl_box_style_methods!();
 }
 
-impl View for StackView {
+impl View for Stack {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let stack_node = cx.create_node(self.stack);
-        let child_ids = mount_child_entries(self.children, cx);
+        let child_ids: Vec<NodeId> = self.children.into_iter().map(|c| c.mount(cx)).collect();
         cx.tree_mut().set_children(stack_node, child_ids);
         self.style.wrap_if_styled(cx, stack_node)
     }
@@ -198,5 +186,5 @@ impl View for StackView {
 
 /// Create a flexible empty spacer claiming remaining main-axis space inside [`row()`] / [`column()`].
 pub fn spacer() -> impl View {
-    EmptyView.expanded(1.0)
+    Empty.expanded(1.0)
 }

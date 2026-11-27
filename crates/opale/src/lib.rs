@@ -5,7 +5,7 @@
 //! organized into layered modules ([`view`], [`reactive`], [`style`],
 //! [`event`], [`window`], [`a11y`], and the low-level [`engine`] escape hatch).
 
-// 门面是唯一知道具体后端并做 feature 组合的地方.
+// 组合后端与 feature
 
 mod app;
 mod mount;
@@ -13,7 +13,7 @@ mod prop;
 mod views;
 
 pub use app::App;
-pub use mount::{AnyView, View, ViewSequence};
+pub use mount::{AnyView, View};
 pub use views::ViewExt;
 
 /// Fine-grained reactive primitives (`Signal`, `Memo`, `ScopeId`, `batch`, and implicit constructors).
@@ -21,11 +21,11 @@ pub use opale_reactive as reactive;
 
 /// Declarative `View` protocol, unified reactive properties, and built-in views.
 pub mod view {
-    pub use crate::mount::{AnyView, EmptyView, View, ViewSequence};
+    pub use crate::mount::{AnyView, Empty, View};
     pub use crate::prop::{IntoProp, Prop};
     pub use crate::views::{
-        Button, Container, FlexView, ForEach, MatchView, Show, StackView, ViewExt, button, column,
-        container, for_each, match_view, rect, row, show, spacer, stack,
+        Button, Container, Flex, ForEach, Match, Show, Stack, ViewExt, button, column, container,
+        for_each, match_view, rect, row, show, spacer, stack,
     };
 }
 
@@ -78,8 +78,8 @@ pub mod prelude {
         AlignItems, Alignment, BoxShadow, Color, CursorIcon, EdgeInsets, Justify, hex, rgb, rgba,
     };
     pub use crate::view::{
-        AnyView, IntoProp, Prop, View, ViewExt, ViewSequence, button, column, container, for_each,
-        match_view, rect, row, show, spacer, stack,
+        AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, match_view,
+        rect, row, show, spacer, stack,
     };
     pub use crate::window::WindowDescriptor;
 }

@@ -1,4 +1,4 @@
-//! Dynamic reactive control-flow views (`Show`, `MatchView`, and keyed `ForEach`).
+//! Dynamic reactive control-flow views (`Show`, `Match`, and keyed `ForEach`).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -15,7 +15,7 @@ type NodeSlot = Rc<RefCell<Option<NodeId>>>;
 type MountedBranch = (ScopeId, NodeSlot);
 type BranchBuilder = Rc<dyn Fn() -> AnyView>;
 
-/// Transparent single-slot host widget used by [`Show`] and [`MatchView`].
+/// Transparent single-slot host widget used by [`Show`] and [`Match`].
 struct SlotWidget;
 
 impl Widget for SlotWidget {
@@ -153,32 +153,32 @@ where
 
 /// Keyed multi-branch reactive view that re-mounts only when `selector` produces
 /// a different `PartialEq` value, disposing the previous arm's [`ScopeId`] cleanly.
-pub struct MatchView<S, B, K, V> {
+pub struct Match<S, B, K, V> {
     selector: S,
     builder: B,
     _marker: std::marker::PhantomData<fn(K) -> V>,
 }
 
-/// Create a reactive [`MatchView`] driven by a `PartialEq` selector.
+/// Create a reactive [`Match`] view driven by a `PartialEq` selector.
 ///
 /// Write native Rust `match` expressions inside `builder` while keeping
 /// fine-grained deduplication: if upstream signals change without altering the
 /// selected `K`, the active subtree and its child [`ScopeId`] are preserved.
-pub fn match_view<S, B, K, V>(selector: S, builder: B) -> MatchView<S, B, K, V>
+pub fn match_view<S, B, K, V>(selector: S, builder: B) -> Match<S, B, K, V>
 where
     S: Fn() -> K + 'static,
     B: Fn(K) -> V + 'static,
     K: PartialEq + Clone + 'static,
     V: View,
 {
-    MatchView {
+    Match {
         selector,
         builder,
         _marker: std::marker::PhantomData,
     }
 }
 
-impl<S, B, K, V> View for MatchView<S, B, K, V>
+impl<S, B, K, V> View for Match<S, B, K, V>
 where
     S: Fn() -> K + 'static,
     B: Fn(K) -> V + 'static,

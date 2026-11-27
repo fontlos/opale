@@ -19,26 +19,10 @@ fn empty_card() -> impl View {
     let accent = hex(0x89b4fa);
     let accent_soft = hex(0x74c7ec);
 
-    let window_dots = row()
-        .gap(8.0)
-        .child(
-            rect()
-                .size(12.0, 12.0)
-                .rounded(6.0)
-                .background(hex(0xf38ba8)),
-        )
-        .child(
-            rect()
-                .size(12.0, 12.0)
-                .rounded(6.0)
-                .background(hex(0xf9e2af)),
-        )
-        .child(
-            rect()
-                .size(12.0, 12.0)
-                .rounded(6.0)
-                .background(hex(0xa6e3a1)),
-        );
+    let window_dots = row().gap(8.0).children(
+        [hex(0xf38ba8), hex(0xf9e2af), hex(0xa6e3a1)]
+            .map(|c| rect().size(12.0, 12.0).rounded(6.0).background(c)),
+    );
 
     let hero = rect()
         .size(320.0, 140.0)
@@ -63,7 +47,9 @@ fn empty_card() -> impl View {
         .rounded(24.0)
         .border(1.0, border)
         .shadow(BoxShadow::drop(0.0, 20.0, 40.0, rgba(0, 0, 0, 0.5)))
-        .children((window_dots, hero, footer));
+        .child(window_dots)
+        .child(hero)
+        .child(footer);
 
     container().background(backdrop).align_center().child(card)
 }

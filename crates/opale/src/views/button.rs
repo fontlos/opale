@@ -97,8 +97,8 @@ impl Button {
         self.width(width).height(height)
     }
 
-    /// Attach an accessible label exposed via [`Semantics`].
-    pub fn label(mut self, label: impl Into<String>) -> Self {
+    /// Attach an accessible name exposed to assistive technologies via [`Semantics`].
+    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }

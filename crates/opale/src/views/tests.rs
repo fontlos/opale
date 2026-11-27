@@ -59,13 +59,13 @@ fn unstyled_flex_creates_single_node_while_styled_flex_wraps_with_box() {
     });
     assert_eq!(plain_tree.len(), 4);
 
-    // 带背景/内边距: RootHost + ContainerWidget + Flex + 2 rect = 5 个节点.
+    // 带背景/内边距 (同时验证 .children 直接接收迭代器): RootHost + ContainerWidget + Flex + 2 rect = 5 个节点.
     let styled_tree = mount_root_view(&rt, &patches, || {
         row()
             .gap(8.0)
             .padding(12.0)
             .background(hex(0x1e1e2e))
-            .children((rect().size(10.0, 10.0), rect().size(10.0, 10.0)))
+            .children((0..2).map(|_| rect().size(10.0, 10.0)))
     });
     assert_eq!(styled_tree.len(), 5);
 }
