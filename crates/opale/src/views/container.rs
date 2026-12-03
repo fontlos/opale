@@ -1,34 +1,32 @@
-//! Shared box-model styling (`BoxStyle`), [`Container`] view, and its retained `ContainerWidget`.
+//! Declarative [`Container`] box view and its retained `ContainerWidget`.
 
 use std::any::Any;
 
 use opale_core::{
     Alignment, BoxConstraints, CursorIcon, EdgeInsets, EventCx, EventPhase, LayoutCx, NodeId,
-    PaintCx, Point, PointerButton, Rect, Semantics, Size, UiEvent, Widget,
+    PaintCx, Point, PointerButton, Rect, Size, UiEvent, Widget,
 };
 use opale_scene::{BoxShadow, Color, RoundedRect};
 
+use super::box_style::{BoxStyle, impl_box_style_methods};
 use crate::mount::{AnyView, MountCx, View};
-use crate::prop::{IntoProp, Prop};
-
-type PropBinder = Box<dyn FnOnce(NodeId, &MountCx<'_>)>;
 
 /// Internal retained widget backing declarative [`Container`] and styled layout containers.
-pub(crate) struct ContainerWidget {
-    background: Option<Color>,
-    rounded: f64,
-    border: Option<(f64, Color)>,
-    shadow: Option<BoxShadow>,
-    padding: EdgeInsets,
-    width: Option<f64>,
-    height: Option<f64>,
-    alignment: Option<Alignment>,
-    cursor: Option<CursorIcon>,
-    focusable: bool,
-    on_click: Option<Box<dyn FnMut()>>,
-    on_hover: Option<Box<dyn FnMut(bool)>>,
-    on_press: Option<Box<dyn FnMut(bool)>>,
-    pressed: bool,
+pub(super) struct ContainerWidget {
+    pub(super) background: Option<Color>,
+    pub(super) rounded: f64,
+    pub(super) border: Option<(f64, Color)>,
+    pub(super) shadow: Option<BoxShadow>,
+    pub(super) padding: EdgeInsets,
+    pub(super) width: Option<f64>,
+    pub(super) height: Option<f64>,
+    pub(super) alignment: Option<Alignment>,
+    pub(super) cursor: Option<CursorIcon>,
+    pub(super) focusable: bool,
+    pub(super) on_click: Option<Box<dyn FnMut()>>,
+    pub(super) on_hover: Option<Box<dyn FnMut(bool)>>,
+    pub(super) on_press: Option<Box<dyn FnMut(bool)>>,
+    pub(super) pressed: bool,
 }
 
 impl Widget for ContainerWidget {
@@ -206,289 +204,6 @@ impl Widget for ContainerWidget {
         Some(self)
     }
 }
-
-/// Shared box-model style and interaction configuration embedded by declarative containers.
-#[derive(Default)]
-pub(crate) struct BoxStyle {
-    background: Option<Color>,
-    rounded: f64,
-    border: Option<(f64, Color)>,
-    shadow: Option<BoxShadow>,
-    padding: EdgeInsets,
-    width: Option<f64>,
-    height: Option<f64>,
-    alignment: Option<Alignment>,
-    cursor: Option<CursorIcon>,
-    focusable: bool,
-    semantics: Option<Semantics>,
-    on_click: Option<Box<dyn FnMut()>>,
-    on_hover: Option<Box<dyn FnMut(bool)>>,
-    on_press: Option<Box<dyn FnMut(bool)>>,
-    binders: Vec<PropBinder>,
-}
-
-impl BoxStyle {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.background.is_none()
-            && self.rounded == 0.0
-            && self.border.is_none()
-            && self.shadow.is_none()
-            && self.padding == EdgeInsets::ZERO
-            && self.width.is_none()
-            && self.height.is_none()
-            && self.alignment.is_none()
-            && self.cursor.is_none()
-            && !self.focusable
-            && self.semantics.is_none()
-            && self.on_click.is_none()
-            && self.on_hover.is_none()
-            && self.on_press.is_none()
-            && self.binders.is_empty()
-    }
-
-    pub(crate) fn set_background(&mut self, color: impl IntoProp<Color>) {
-        match color.into_prop() {
-            Prop::Static(c) => self.background = Some(c),
-            Prop::Reactive(getter) => {
-                self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, Color>(node, getter, |w, c| {
-                        w.background = Some(c);
-                    });
-                }));
-            }
-        }
-    }
-
-    pub(crate) fn set_rounded(&mut self, radius: impl IntoProp<f64>) {
-        match radius.into_prop() {
-            Prop::Static(r) => {
-                self.rounded = if r.is_finite() { r.max(0.0) } else { 0.0 };
-            }
-            Prop::Reactive(getter) => {
-                self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, f64>(node, getter, |w, r| {
-                        w.rounded = if r.is_finite() { r.max(0.0) } else { 0.0 };
-                    });
-                }));
-            }
-        }
-    }
-
-    pub(crate) fn set_border(&mut self, width: f64, color: impl IntoProp<Color>) {
-        let width = width.max(0.0);
-        match color.into_prop() {
-            Prop::Static(c) => self.border = Some((width, c)),
-            Prop::Reactive(getter) => {
-                self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, Color>(node, getter, move |w, c| {
-                        w.border = Some((width, c));
-                    });
-                }));
-            }
-        }
-    }
-
-    pub(crate) fn set_shadow(&mut self, shadow: BoxShadow) {
-        self.shadow = Some(shadow);
-    }
-
-    pub(crate) fn set_padding(&mut self, insets: impl Into<EdgeInsets>) {
-        self.padding = insets.into();
-    }
-
-    pub(crate) fn set_width(&mut self, width: impl IntoProp<f64>) {
-        match width.into_prop() {
-            Prop::Static(w) => self.width = Some(w.max(0.0)),
-            Prop::Reactive(getter) => {
-                self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.width = Some(val.max(0.0));
-                    });
-                }));
-            }
-        }
-    }
-
-    pub(crate) fn set_height(&mut self, height: impl IntoProp<f64>) {
-        match height.into_prop() {
-            Prop::Static(h) => self.height = Some(h.max(0.0)),
-            Prop::Reactive(getter) => {
-                self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.height = Some(val.max(0.0));
-                    });
-                }));
-            }
-        }
-    }
-
-    pub(crate) fn set_alignment(&mut self, alignment: Alignment) {
-        self.alignment = Some(alignment);
-    }
-
-    pub(crate) fn set_cursor(&mut self, cursor: CursorIcon) {
-        self.cursor = Some(cursor);
-    }
-
-    pub(crate) fn set_focusable(&mut self, focusable: bool) {
-        self.focusable = focusable;
-    }
-
-    pub(crate) fn set_semantics(&mut self, semantics: Semantics) {
-        self.semantics = Some(semantics);
-    }
-
-    pub(crate) fn set_on_click(&mut self, cb: impl FnMut() + 'static) {
-        self.on_click = Some(Box::new(cb));
-    }
-
-    pub(crate) fn set_on_hover(&mut self, cb: impl FnMut(bool) + 'static) {
-        self.on_hover = Some(Box::new(cb));
-    }
-
-    pub(crate) fn set_on_press(&mut self, cb: impl FnMut(bool) + 'static) {
-        self.on_press = Some(Box::new(cb));
-    }
-
-    /// Mount a [`ContainerWidget`] with an optional single child node.
-    pub(crate) fn mount_with_child(self, cx: &mut MountCx<'_>, child: Option<NodeId>) -> NodeId {
-        let widget = ContainerWidget {
-            background: self.background,
-            rounded: self.rounded,
-            border: self.border,
-            shadow: self.shadow,
-            padding: self.padding,
-            width: self.width,
-            height: self.height,
-            alignment: self.alignment,
-            cursor: self.cursor,
-            focusable: self.focusable,
-            on_click: self.on_click,
-            on_hover: self.on_hover,
-            on_press: self.on_press,
-            pressed: false,
-        };
-        let node = cx.create_node(widget);
-        if let Some(semantics) = self.semantics {
-            cx.tree_mut().set_semantics(node, semantics);
-        }
-        if let Some(child_id) = child {
-            cx.tree_mut().set_children(node, vec![child_id]);
-        }
-        for binder in self.binders {
-            binder(node, cx);
-        }
-        node
-    }
-
-    /// Wrap `inner_node` in a [`ContainerWidget`] only if any box style or handler is configured.
-    ///
-    /// Unstyled layout containers return `inner_node` directly with zero extra tree nodes.
-    pub(crate) fn wrap_if_styled(self, cx: &mut MountCx<'_>, inner_node: NodeId) -> NodeId {
-        if self.is_empty() {
-            inner_node
-        } else {
-            self.mount_with_child(cx, Some(inner_node))
-        }
-    }
-}
-
-/// Generate shared inherent box-model builder methods delegating to `self.style`.
-macro_rules! impl_box_style_methods {
-    () => {
-        /// Set a static or reactive fill color (reactive updates only `PAINT`, skipping layout).
-        pub fn background(
-            mut self,
-            color: impl $crate::prop::IntoProp<opale_scene::Color>,
-        ) -> Self {
-            self.style.set_background(color);
-            self
-        }
-
-        /// Set a static or reactive corner radius in logical pixels (reactive updates only `PAINT`).
-        pub fn rounded(mut self, radius: impl $crate::prop::IntoProp<f64>) -> Self {
-            self.style.set_rounded(radius);
-            self
-        }
-
-        /// Set a static or reactive border color with `width` (reactive updates only `PAINT`).
-        pub fn border(
-            mut self,
-            width: f64,
-            color: impl $crate::prop::IntoProp<opale_scene::Color>,
-        ) -> Self {
-            self.style.set_border(width, color);
-            self
-        }
-
-        /// Attach a [`BoxShadow`](crate::style::BoxShadow) rendered behind this container.
-        pub fn shadow(mut self, shadow: opale_scene::BoxShadow) -> Self {
-            self.style.set_shadow(shadow);
-            self
-        }
-
-        /// Set inner padding inside this container's border (`f64`, `(h, v)`, or [`EdgeInsets`](crate::style::EdgeInsets)).
-        pub fn padding(mut self, insets: impl Into<opale_core::EdgeInsets>) -> Self {
-            self.style.set_padding(insets);
-            self
-        }
-
-        /// Set a static or reactive width in logical pixels (reactive updates `LAYOUT | PAINT`).
-        pub fn width(mut self, width: impl $crate::prop::IntoProp<f64>) -> Self {
-            self.style.set_width(width);
-            self
-        }
-
-        /// Set a static or reactive height in logical pixels (reactive updates `LAYOUT | PAINT`).
-        pub fn height(mut self, height: impl $crate::prop::IntoProp<f64>) -> Self {
-            self.style.set_height(height);
-            self
-        }
-
-        /// Set both fixed width and height in logical pixels.
-        pub fn size(self, width: f64, height: f64) -> Self {
-            self.width(width).height(height)
-        }
-
-        /// Set the cursor icon shown while hovering this container.
-        pub fn cursor(mut self, cursor: opale_core::CursorIcon) -> Self {
-            self.style.set_cursor(cursor);
-            self
-        }
-
-        /// Allow this container to participate in keyboard focus navigation.
-        pub fn focusable(mut self, focusable: bool) -> Self {
-            self.style.set_focusable(focusable);
-            self
-        }
-
-        /// Attach accessibility [`Semantics`](crate::a11y::Semantics) to this container node.
-        pub fn semantics(mut self, semantics: opale_core::Semantics) -> Self {
-            self.style.set_semantics(semantics);
-            self
-        }
-
-        /// Register a primary-button click handler.
-        pub fn on_click(mut self, cb: impl FnMut() + 'static) -> Self {
-            self.style.set_on_click(cb);
-            self
-        }
-
-        /// Register a hover enter (`true`) / leave (`false`) handler.
-        pub fn on_hover(mut self, cb: impl FnMut(bool) + 'static) -> Self {
-            self.style.set_on_hover(cb);
-            self
-        }
-
-        /// Register a primary-button press (`true`) / release (`false`) handler.
-        pub fn on_press(mut self, cb: impl FnMut(bool) + 'static) -> Self {
-            self.style.set_on_press(cb);
-            self
-        }
-    };
-}
-
-pub(crate) use impl_box_style_methods;
 
 /// A versatile declarative box container supporting background, border, shadow,
 /// inner padding, sizing, child alignment, interaction callbacks, and reactive bindings.

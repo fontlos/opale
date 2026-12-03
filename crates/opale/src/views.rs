@@ -1,10 +1,12 @@
 //! Built-in declarative views, shared box styling, outer modifiers (`ViewExt`),
-//! interactive `Button`, layout builders, and dynamic `Show` / `ForEach` control flow.
+//! interactive `Button`, layout builders, and dynamic `Show` / `Match` / `ForEach` control flow.
 
+mod box_style;
 mod button;
 mod container;
 mod control_flow;
 mod ext;
+mod for_each;
 mod layout;
 
 #[cfg(test)]
@@ -12,6 +14,7 @@ mod tests;
 
 pub use button::{Button, button};
 pub use container::{Container, container, rect};
-pub use control_flow::{ForEach, Match, Show, for_each, match_view, show};
+pub use control_flow::{Match, Show, match_view, show};
 pub use ext::ViewExt;
+pub use for_each::{ForEach, for_each};
 pub use layout::{Flex, Stack, column, row, spacer, stack};

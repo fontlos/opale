@@ -2,7 +2,7 @@
 
 use opale_core::{AlignItems, Alignment, Flex as CoreFlex, Justify, NodeId, Stack as CoreStack};
 
-use super::container::{BoxStyle, impl_box_style_methods};
+use super::box_style::{BoxStyle, impl_box_style_methods};
 use super::ext::ViewExt;
 use crate::mount::{AnyView, Empty, MountCx, View};
 
