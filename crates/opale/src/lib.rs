@@ -72,7 +72,7 @@ pub mod prelude {
     pub use crate::a11y::{Role, Semantics};
     pub use crate::reactive::{
         Memo, ReadSignal, ScopeId, Signal, batch, create_effect, create_memo, create_signal,
-        current_scope, on_cleanup, untracked,
+        current_scope, on_cleanup, provide_context, untracked, use_context,
     };
     pub use crate::style::{
         AlignItems, Alignment, BoxShadow, Color, CursorIcon, EdgeInsets, Justify, hex, rgb, rgba,

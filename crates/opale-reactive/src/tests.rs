@@ -634,3 +634,107 @@ fn display_impls_format_and_track_dependencies() {
         assert_eq!(*rendered.borrow(), vec!["1/1/2", "3/3/6"]);
     });
 }
+
+#[test]
+fn context_di_walks_ancestors_supports_shadowing_and_drops_on_dispose() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Theme(&'static str);
+
+    struct DropFlag(Rc<RefCell<usize>>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            *self.0.borrow_mut() += 1;
+        }
+    }
+
+    let rt = ReactiveRuntime::new();
+    let drops = Rc::new(RefCell::new(0_usize));
+
+    rt.enter(|| {
+        assert_eq!(use_context::<Theme>(), None);
+        provide_context(Theme("dark"));
+        assert_eq!(use_context::<Theme>(), Some(Theme("dark")));
+
+        let section = current_scope().child();
+        section.run(|| {
+            // 未覆盖前继承父级上下文.
+            assert_eq!(use_context::<Theme>(), Some(Theme("dark")));
+
+            // 子作用域可遮蔽同类型上下文, 且挂载独立资源随作用域销毁.
+            provide_context(Theme("light"));
+            provide_context(DropFlag(Rc::clone(&drops)));
+            assert_eq!(use_context::<Theme>(), Some(Theme("light")));
+
+            let leaf = current_scope().child();
+            leaf.run(|| {
+                assert_eq!(use_context::<Theme>(), Some(Theme("light")));
+            });
+        });
+
+        // 退出并销毁子作用域后, 根作用域上下文不受影响且子上下文值被正确 Drop.
+        assert_eq!(use_context::<Theme>(), Some(Theme("dark")));
+        section.dispose();
+        assert_eq!(*drops.borrow(), 1);
+        assert_eq!(section.use_context::<Theme>(), None);
+    });
+}
+
+#[test]
+fn deep_scope_chain_disposes_iteratively_in_lifo_order() {
+    let rt = ReactiveRuntime::new();
+    let order = Rc::new(RefCell::new(Vec::<usize>::new()));
+
+    rt.enter(|| {
+        let top = rt.root_scope().child();
+        let mut cursor = top;
+        for depth in 0..500_usize {
+            let log = Rc::clone(&order);
+            cursor.on_cleanup(move || log.borrow_mut().push(depth));
+            if depth + 1 < 500 {
+                cursor = cursor.child();
+            }
+        }
+
+        top.dispose();
+        assert_eq!(rt.live_scope_count(), 1);
+    });
+
+    let recorded = order.borrow();
+    assert_eq!(recorded.len(), 500);
+    assert_eq!(recorded[0], 499);
+    assert_eq!(recorded[499], 0);
+}
+
+#[test]
+fn try_set_and_try_update_handle_alive_and_disposed_signals_gracefully() {
+    let rt = ReactiveRuntime::new();
+    let runs = Rc::new(RefCell::new(0_usize));
+
+    rt.enter(|| {
+        let child = rt.root_scope().child();
+        let mut sig = child.create_signal(10_i32);
+
+        let counter = Rc::clone(&runs);
+        child.create_effect(move || {
+            let _ = sig.get();
+            *counter.borrow_mut() += 1;
+        });
+
+        assert!(sig.try_set(20));
+        assert_eq!(sig.get(), 20);
+        assert_eq!(
+            sig.try_update(|v| {
+                *v += 5;
+                *v
+            }),
+            Some(25)
+        );
+        assert_eq!(*runs.borrow(), 3);
+
+        child.dispose();
+
+        assert!(!sig.try_set(99));
+        assert_eq!(sig.try_update(|v| *v + 1), None);
+        assert_eq!(*runs.borrow(), 3);
+    });
+}

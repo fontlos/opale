@@ -1,7 +1,8 @@
 //! Hierarchical lifetime scopes (`ScopeId`) and cascading bottom-up disposal.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -16,6 +17,7 @@ pub(crate) struct ScopeNode {
     pub(crate) memos: Vec<SlotKey>,
     pub(crate) effects: Vec<SlotKey>,
     pub(crate) cleanups: Vec<Box<dyn FnOnce()>>,
+    pub(crate) contexts: HashMap<TypeId, Box<dyn Any>>,
 }
 
 impl ScopeNode {
@@ -27,6 +29,7 @@ impl ScopeNode {
             memos: Vec::new(),
             effects: Vec::new(),
             cleanups: Vec::new(),
+            contexts: HashMap::new(),
         }
     }
 }
@@ -39,6 +42,7 @@ impl RuntimeInner {
         let mut signal_keys: Vec<SlotKey> = Vec::new();
         let mut memo_keys: Vec<SlotKey> = Vec::new();
         let mut effect_keys: Vec<SlotKey> = Vec::new();
+        let mut removed_contexts: Vec<Box<dyn Any>> = Vec::new();
 
         {
             let mut scopes = self.scopes.borrow_mut();
@@ -64,6 +68,7 @@ impl RuntimeInner {
                     effect_keys.extend(node.effects);
                     memo_keys.extend(node.memos);
                     signal_keys.extend(node.signals);
+                    removed_contexts.extend(node.contexts.into_values());
                 }
             }
         }
@@ -100,16 +105,25 @@ impl RuntimeInner {
         drop(removed_effects);
         drop(removed_memos);
         drop(removed_values);
+        drop(removed_contexts);
     }
 }
 
-fn collect_post_order(scopes: &Arena<ScopeNode>, key: SlotKey, out: &mut Vec<SlotKey>) {
-    if let Some(node) = scopes.get(key) {
-        // 逆序遍历子节点, 保证后创建的子作用域先清理 (LIFO).
-        for &child in node.children.iter().rev() {
-            collect_post_order(scopes, child, out);
+fn collect_post_order(scopes: &Arena<ScopeNode>, root: SlotKey, out: &mut Vec<SlotKey>) {
+    // 显式栈迭代后序遍历: 子先于父, 同级 LIFO 逆序, 避免深层 UI 树递归爆栈.
+    let mut stack = vec![(root, false)];
+    while let Some((key, expanded)) = stack.pop() {
+        if expanded {
+            out.push(key);
+            continue;
         }
-        out.push(key);
+        let Some(node) = scopes.get(key) else {
+            continue;
+        };
+        stack.push((key, true));
+        for &child in &node.children {
+            stack.push((child, false));
+        }
     }
 }
 
@@ -199,6 +213,40 @@ impl ScopeId {
             };
             node.cleanups.push(Box::new(f));
         });
+    }
+
+    /// Provide a typed context value on this scope, shadowing any ancestor value of type `T`.
+    ///
+    /// Descendant scopes retrieve the nearest value via [`use_context`](ScopeId::use_context).
+    pub fn provide_context<T: 'static>(self, value: T) {
+        with_active_runtime(self.runtime_id, |rt| {
+            let mut scopes = rt.scopes.borrow_mut();
+            let Some(node) = scopes.get_mut(self.key) else {
+                panic!("cannot provide context on a disposed ScopeId");
+            };
+            node.contexts.insert(TypeId::of::<T>(), Box::new(value));
+        });
+    }
+
+    /// Look up the nearest typed context value of type `T` walking up from this scope to root.
+    ///
+    /// Returns `None` if no ancestor provides `T` or if this scope has been disposed.
+    pub fn use_context<T: Clone + 'static>(self) -> Option<T> {
+        try_with_active_runtime(self.runtime_id, |rt| {
+            let scopes = rt.scopes.borrow();
+            let type_id = TypeId::of::<T>();
+            let mut cursor = Some(self.key);
+            while let Some(key) = cursor {
+                let node = scopes.get(key)?;
+                if let Some(found) = node.contexts.get(&type_id)
+                    && let Some(typed) = found.downcast_ref::<T>()
+                {
+                    return Some(typed.clone());
+                }
+                cursor = node.parent;
+            }
+            None
+        })
     }
 
     /// Dispose this scope and all descendant scopes. Calling dispose twice is a no-op.

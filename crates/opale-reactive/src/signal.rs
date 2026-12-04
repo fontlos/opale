@@ -166,7 +166,7 @@ impl<T: 'static> Signal<T> {
     where
         T: PartialEq,
     {
-        self.try_update(|slot| {
+        self.try_update_inner(|slot| {
             if *slot == value {
                 (false, false)
             } else {
@@ -178,7 +178,33 @@ impl<T: 'static> Signal<T> {
 
     /// Mutate the signal's value in place, return `f`'s result, and notify dependents.
     pub fn update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> R {
-        self.try_update(|slot| (true, f(slot)))
+        self.try_update_inner(|slot| (true, f(slot)))
+    }
+
+    /// Replace the signal's value if alive and its runtime is active, returning `true` on success.
+    ///
+    /// Unlike [`set`](Signal::set), this never panics if the owning scope was already disposed.
+    pub fn try_set(&mut self, value: T) -> bool {
+        self.try_update(|slot| *slot = value).is_some()
+    }
+
+    /// Mutate the signal's value in place if alive, its runtime is active, and not currently borrowed.
+    ///
+    /// Returns `None` without panicking if the signal was disposed or cannot be mutably borrowed.
+    pub fn try_update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let cell = try_with_active_runtime(self.runtime_id, |rt| {
+            rt.signals
+                .borrow()
+                .get(self.key)
+                .map(|slot| Rc::clone(&slot.value))
+        })?;
+        let output = {
+            let mut borrowed = cell.try_borrow_mut().ok()?;
+            let slot = borrowed.downcast_mut::<T>()?;
+            f(slot)
+        };
+        self.notify_changed();
+        Some(output)
     }
 
     /// Return the monotonic write version of this signal.
@@ -200,7 +226,7 @@ impl<T: 'static> Signal<T> {
         .unwrap_or(false)
     }
 
-    fn try_update<R>(&mut self, f: impl FnOnce(&mut T) -> (bool, R)) -> R {
+    fn try_update_inner<R>(&mut self, f: impl FnOnce(&mut T) -> (bool, R)) -> R {
         let cell = self.clone_cell_and_track(false);
         let (changed, output) = {
             let mut borrowed = cell.try_borrow_mut().unwrap_or_else(|_| {
@@ -298,7 +324,7 @@ impl<T: 'static> Signal<Vec<T>> {
 
     /// Pop the last element, notifying dependents only if the vector was non-empty.
     pub fn pop(&mut self) -> Option<T> {
-        self.try_update(|vec| {
+        self.try_update_inner(|vec| {
             let popped = vec.pop();
             (popped.is_some(), popped)
         })
@@ -306,7 +332,7 @@ impl<T: 'static> Signal<Vec<T>> {
 
     /// Clear all elements, notifying dependents only if the vector was non-empty.
     pub fn clear(&mut self) {
-        self.try_update(|vec| {
+        self.try_update_inner(|vec| {
             if vec.is_empty() {
                 (false, ())
             } else {
@@ -318,7 +344,7 @@ impl<T: 'static> Signal<Vec<T>> {
 
     /// Retain only elements satisfying `f`, notifying dependents only if the length changed.
     pub fn retain(&mut self, f: impl FnMut(&T) -> bool) {
-        self.try_update(|vec| {
+        self.try_update_inner(|vec| {
             let before = vec.len();
             vec.retain(f);
             (vec.len() != before, ())
@@ -339,7 +365,7 @@ impl<T: 'static> Signal<Vec<T>> {
 impl<T: 'static> Signal<Option<T>> {
     /// Take the contained value leaving `None`, notifying dependents only if it was `Some`.
     pub fn take(&mut self) -> Option<T> {
-        self.try_update(|opt| {
+        self.try_update_inner(|opt| {
             let taken = opt.take();
             (taken.is_some(), taken)
         })
@@ -359,7 +385,7 @@ impl<T: 'static> Signal<Option<T>> {
 impl Signal<String> {
     /// Append a string slice and notify dependents if `s` is non-empty.
     pub fn push_str(&mut self, s: &str) {
-        self.try_update(|text| {
+        self.try_update_inner(|text| {
             if s.is_empty() {
                 (false, ())
             } else {
@@ -371,7 +397,7 @@ impl Signal<String> {
 
     /// Clear the string, notifying dependents only if it was non-empty.
     pub fn clear(&mut self) {
-        self.try_update(|text| {
+        self.try_update_inner(|text| {
             if text.is_empty() {
                 (false, ())
             } else {

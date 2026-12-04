@@ -220,6 +220,20 @@ pub fn on_cleanup(f: impl FnOnce() + 'static) {
     current_scope().on_cleanup(f);
 }
 
+/// Provide a typed context value on the [`current_scope`], visible to this scope and its descendants.
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn provide_context<T: 'static>(value: T) {
+    current_scope().provide_context(value);
+}
+
+/// Look up the nearest typed context value of type `T` starting at the [`current_scope`].
+///
+/// Must be called inside [`ReactiveRuntime::enter`].
+pub fn use_context<T: Clone + 'static>() -> Option<T> {
+    current_scope().use_context()
+}
+
 /// Execute `f` while coalescing all signal writes into a single flush on exit.
 ///
 /// Must be called inside [`ReactiveRuntime::enter`].
