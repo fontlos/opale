@@ -94,6 +94,12 @@ pub enum DrawOp {
         font_size: f32,
         /// Slice range into the owning scene or fragment's glyph buffer.
         glyphs: Range<u32>,
+        /// Slice range into the owning scene or fragment's normalized variation coordinate buffer.
+        normalized_coords: Range<u32>,
+        /// Optional per-glyph transform (such as synthetic oblique skew).
+        glyph_transform: Option<Affine>,
+        /// Whether glyph hinting should be applied when supported by the backend.
+        hint: bool,
         /// The fill brush.
         brush: Brush,
         /// The transform applied to the run.

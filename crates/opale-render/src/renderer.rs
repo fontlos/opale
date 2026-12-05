@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use opale_platform::NativeWindow;
-use opale_scene::{ImageData, ImageId};
+use opale_scene::{FontData, FontId, ImageData, ImageId};
 
 use crate::{
     Capabilities, Frame, OffscreenId, RenderError, RenderTarget, RgbaImage, SurfaceId, SurfaceSize,
@@ -45,6 +45,12 @@ pub trait Renderer {
 
     /// Drop a previously uploaded image resource. Unknown ids are ignored.
     fn drop_image(&mut self, id: ImageId);
+
+    /// Upload or replace a font resource identified by `id`.
+    fn upload_font(&mut self, id: FontId, font: &FontData) -> Result<(), RenderError>;
+
+    /// Drop a previously uploaded font resource. Unknown ids are ignored.
+    fn drop_font(&mut self, id: FontId);
 
     /// Render a frame into `target` without presenting it.
     fn render(&mut self, target: RenderTarget, frame: &Frame<'_>) -> Result<(), RenderError>;
@@ -156,6 +162,12 @@ mod tests {
 
             fn drop_image(&mut self, _id: ImageId) {}
 
+            fn upload_font(&mut self, _id: FontId, _font: &FontData) -> Result<(), RenderError> {
+                Ok(())
+            }
+
+            fn drop_font(&mut self, _id: FontId) {}
+
             fn render(
                 &mut self,
                 _target: RenderTarget,
@@ -173,7 +185,12 @@ mod tests {
             }
         }
 
-        let renderer: Box<dyn Renderer> = Box::new(MockRenderer);
+        let mut renderer: Box<dyn Renderer> = Box::new(MockRenderer);
+        let font = FontData::new(vec![0, 1, 0, 0], 0).expect("non-empty font bytes");
+        renderer
+            .upload_font(FontId::new(1), &font)
+            .expect("mock font upload should succeed");
+        renderer.drop_font(FontId::new(1));
         assert!(!renderer.capabilities().partial_damage);
     }
 }

@@ -3,6 +3,8 @@
 use std::error::Error;
 use std::fmt;
 
+use opale_scene::FontId;
+
 use crate::{OffscreenId, SurfaceId, SurfaceSize};
 
 /// Errors returned by a [`Renderer`](crate::Renderer).
@@ -15,6 +17,8 @@ pub enum RenderError {
     OffscreenNotFound(OffscreenId),
     /// The requested target size is invalid (zero, or above backend limit).
     InvalidSurfaceSize(SurfaceSize),
+    /// The uploaded font data is invalid or the collection face index is out of bounds.
+    InvalidFontData(FontId),
     /// The backend does not support the requested operation.
     Unsupported(String),
     /// An error from the underlying graphics or presentation API.
@@ -36,6 +40,7 @@ impl fmt::Display for RenderError {
             Self::InvalidSurfaceSize(size) => {
                 write!(f, "invalid surface size {}x{}", size.width, size.height)
             }
+            Self::InvalidFontData(id) => write!(f, "invalid font data for {id:?}"),
             Self::Unsupported(message) => {
                 write!(f, "unsupported renderer operation: {message}")
             }

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use kurbo::{Affine, BezPath, Rect, RoundedRect, Stroke};
 use peniko::{Brush, Fill};
 
-use crate::{BoxShadow, ClipShape, DrawOp, FontId, ImageId, Layer, PathId, PositionedGlyph};
+use crate::{
+    BoxShadow, ClipShape, DrawOp, FontId, GlyphRunOptions, ImageId, Layer, PathId, PositionedGlyph,
+};
 
 /// An immutable, thread-safe display list fragment cached for subtree paint reuse.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -14,6 +16,7 @@ pub struct SceneFragment {
     ops: Vec<DrawOp>,
     paths: Vec<BezPath>,
     glyphs: Vec<PositionedGlyph>,
+    normalized_coords: Vec<i16>,
 }
 
 impl SceneFragment {
@@ -33,6 +36,12 @@ impl SceneFragment {
         self.glyphs.get(range.start as usize..range.end as usize)
     }
 
+    /// Look up normalized variable-font coordinates referenced by [`DrawOp::DrawGlyphRun`].
+    pub fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
+        self.normalized_coords
+            .get(range.start as usize..range.end as usize)
+    }
+
     /// Number of recorded operations.
     pub fn len(&self) -> usize {
         self.ops.len()
@@ -48,9 +57,10 @@ impl SceneFragment {
 #[derive(Clone, Debug)]
 pub struct Scene {
     ops: Vec<DrawOp>,
-    // 路径与字形存入侧缓冲区, 保持 DrawOp 紧凑并减少热点原语的堆分配.
+    // 路径, 字形与可变字体轴坐标存入侧缓冲区, 保持 DrawOp 紧凑并减少热点原语的堆分配.
     paths: Vec<BezPath>,
     glyphs: Vec<PositionedGlyph>,
+    normalized_coords: Vec<i16>,
     // revision 仅在内容变更 (含 clear) 时单调递增, 用于后端缓存键.
     revision: u64,
     transform: Affine,
@@ -64,6 +74,7 @@ impl Default for Scene {
             ops: Vec::new(),
             paths: Vec::new(),
             glyphs: Vec::new(),
+            normalized_coords: Vec::new(),
             revision: 0,
             transform: Affine::IDENTITY,
             transform_stack: Vec::new(),
@@ -78,6 +89,7 @@ impl PartialEq for Scene {
         self.ops == other.ops
             && self.paths == other.paths
             && self.glyphs == other.glyphs
+            && self.normalized_coords == other.normalized_coords
             && self.transform == other.transform
             && self.transform_stack == other.transform_stack
             && self.layer_depth == other.layer_depth
@@ -108,6 +120,12 @@ impl Scene {
     /// Look up a glyph slice stored in this scene's glyph pool.
     pub fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
         self.glyphs.get(range.start as usize..range.end as usize)
+    }
+
+    /// Look up normalized variable-font coordinates stored in this scene's pool.
+    pub fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
+        self.normalized_coords
+            .get(range.start as usize..range.end as usize)
     }
 
     /// Number of recorded drawing operations.
@@ -214,7 +232,7 @@ impl Scene {
         });
     }
 
-    /// Record a positioned glyph run into the scene's glyph pool.
+    /// Record a positioned glyph run with default [`GlyphRunOptions`].
     pub fn draw_glyph_run(
         &mut self,
         font: FontId,
@@ -222,16 +240,48 @@ impl Scene {
         glyphs: &[PositionedGlyph],
         brush: impl Into<Brush>,
     ) {
+        self.draw_glyph_run_with(font, font_size, glyphs, brush, GlyphRunOptions::default());
+    }
+
+    /// Record a positioned glyph run with explicit variable-font and rasterization options.
+    pub fn draw_glyph_run_with(
+        &mut self,
+        font: FontId,
+        font_size: f32,
+        glyphs: &[PositionedGlyph],
+        brush: impl Into<Brush>,
+        options: GlyphRunOptions<'_>,
+    ) {
         if glyphs.is_empty() {
             return;
         }
         let start = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
         self.glyphs.extend_from_slice(glyphs);
         let end = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
+
+        let normalized_coords = if options.normalized_coords.is_empty() {
+            0..0
+        } else {
+            let coords_start = u32::try_from(self.normalized_coords.len()).unwrap_or(u32::MAX);
+            self.normalized_coords
+                .extend_from_slice(options.normalized_coords);
+            let coords_end = u32::try_from(self.normalized_coords.len()).unwrap_or(u32::MAX);
+            coords_start..coords_end
+        };
+
+        let font_size = if font_size.is_finite() {
+            font_size.max(0.0)
+        } else {
+            0.0
+        };
+
         self.push(DrawOp::DrawGlyphRun {
             font,
-            font_size: font_size.max(0.0),
+            font_size,
             glyphs: start..end,
+            normalized_coords,
+            glyph_transform: options.glyph_transform,
+            hint: options.hint,
             brush: brush.into(),
             transform: self.transform,
         });
@@ -310,6 +360,7 @@ impl Scene {
             ops: self.ops,
             paths: self.paths,
             glyphs: self.glyphs,
+            normalized_coords: self.normalized_coords,
         })
     }
 
@@ -318,6 +369,7 @@ impl Scene {
         self.ops.clear();
         self.paths.clear();
         self.glyphs.clear();
+        self.normalized_coords.clear();
         self.transform = Affine::IDENTITY;
         self.transform_stack.clear();
         self.layer_depth = 0;

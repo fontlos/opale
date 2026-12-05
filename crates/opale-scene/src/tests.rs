@@ -14,6 +14,7 @@ fn scene_and_fragment_are_send_and_sync() {
     assert_send_sync::<SceneFragment>();
     assert_send_sync::<DrawOp>();
     assert_send_sync::<ImageData>();
+    assert_send_sync::<FontData>();
 }
 
 #[test]
@@ -71,13 +72,83 @@ fn paths_and_glyph_runs_resolve_from_side_pools() {
         DrawOp::DrawGlyphRun {
             font,
             glyphs: range,
+            normalized_coords,
+            glyph_transform,
+            hint,
             ..
         } => {
             assert_eq!(*font, FontId::new(1));
             assert_eq!(scene.glyphs(range.clone()), Some(glyphs.as_slice()));
+            assert_eq!(
+                scene.normalized_coords(normalized_coords.clone()),
+                Some(&[][..])
+            );
+            assert_eq!(*glyph_transform, None);
+            assert!(!*hint);
         }
         other => panic!("unexpected op: {other:?}"),
     }
+}
+
+#[test]
+fn glyph_run_options_and_variation_coords_roundtrip_through_fragment() {
+    let glyphs = [PositionedGlyph {
+        id: 42,
+        x: 1.5,
+        y: 10.0,
+    }];
+    let coords = [4096_i16, -2048_i16];
+    let skew = Affine::skew(0.25, 0.0);
+
+    let mut scene = Scene::new();
+    scene.draw_glyph_run_with(
+        FontId::new(9),
+        18.0,
+        &glyphs,
+        Color::BLACK,
+        GlyphRunOptions::new()
+            .with_normalized_coords(&coords)
+            .with_glyph_transform(skew)
+            .with_hint(true),
+    );
+
+    let fragment = scene.into_fragment();
+    match &fragment.ops()[0] {
+        DrawOp::DrawGlyphRun {
+            font,
+            font_size,
+            glyphs: glyph_range,
+            normalized_coords,
+            glyph_transform,
+            hint,
+            ..
+        } => {
+            assert_eq!(*font, FontId::new(9));
+            assert_eq!(*font_size, 18.0);
+            assert_eq!(
+                fragment.glyphs(glyph_range.clone()),
+                Some(glyphs.as_slice())
+            );
+            assert_eq!(
+                fragment.normalized_coords(normalized_coords.clone()),
+                Some(coords.as_slice())
+            );
+            assert_eq!(*glyph_transform, Some(skew));
+            assert!(*hint);
+        }
+        other => panic!("unexpected op: {other:?}"),
+    }
+}
+
+#[test]
+fn font_data_validates_non_empty_bytes_and_collection_index() {
+    assert!(FontData::new(Vec::<u8>::new(), 0).is_none());
+
+    let bytes = vec![0x00, 0x01, 0x00, 0x00];
+    let font = FontData::new(bytes.clone(), 2).expect("non-empty font bytes should succeed");
+    assert_eq!(font.as_slice(), bytes.as_slice());
+    assert_eq!(font.bytes().as_ref(), bytes.as_slice());
+    assert_eq!(font.index(), 2);
 }
 
 #[test]

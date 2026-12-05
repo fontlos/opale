@@ -19,5 +19,7 @@ pub use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, RoundedRectRadii, Siz
 pub use layer::{BoxShadow, ClipShape, Layer};
 pub use op::DrawOp;
 pub use peniko::{BlendMode, Brush, Color, Fill};
-pub use resource::{FontId, ImageData, ImageId, PathId, PositionedGlyph};
+pub use resource::{
+    FontData, FontId, GlyphRunOptions, ImageData, ImageId, PathId, PositionedGlyph,
+};
 pub use scene::{Scene, SceneFragment};

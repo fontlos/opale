@@ -10,7 +10,7 @@ use opale_render::{
     Capabilities, Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId,
     SurfaceSize,
 };
-use opale_scene::{ImageData, ImageId};
+use opale_scene::{FontData, FontId, ImageData, ImageId};
 use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
 
 use crate::pixel::{clear_pixmap, pack_pixel, premul_pixmap_from_rgba8, softbuffer_error};
@@ -150,6 +150,17 @@ impl Renderer for CpuRenderer {
 
     fn drop_image(&mut self, id: ImageId) {
         self.images.remove(&id);
+    }
+
+    fn upload_font(&mut self, _id: FontId, _font: &FontData) -> Result<(), RenderError> {
+        // TODO(M2-2): 接入字体注册表并在 replay.rs 中启用 vello_cpu 字形光栅化.
+        Err(RenderError::Unsupported(
+            "font upload is not yet implemented".to_owned(),
+        ))
+    }
+
+    fn drop_font(&mut self, _id: FontId) {
+        // TODO(M2-2): 从 CpuRenderer 字体注册表移除对应字体.
     }
 
     fn render(&mut self, target: RenderTarget, frame: &Frame<'_>) -> Result<(), RenderError> {

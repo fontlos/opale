@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use kurbo::Affine;
+
 /// An index referencing a [`BezPath`](kurbo::BezPath) stored in a scene's path pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PathId(u32);
@@ -94,6 +96,84 @@ impl FontId {
     /// Return the underlying raw identifier value.
     pub const fn get(self) -> u64 {
         self.0
+    }
+}
+
+/// Immutable font binary payload shared across threads.
+///
+/// Wraps raw OpenType/TrueType bytes (`ttf`, `otf`, `ttc`, `otc`) together with
+/// a zero-based face `index` for font collections.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontData {
+    bytes: Arc<[u8]>,
+    index: u32,
+}
+
+impl FontData {
+    /// Create validated font data from raw bytes and a face index.
+    ///
+    /// Returns `None` if `bytes` is empty.
+    pub fn new(bytes: impl Into<Arc<[u8]>>, index: u32) -> Option<Self> {
+        let bytes = bytes.into();
+        if bytes.is_empty() {
+            return None;
+        }
+        Some(Self { bytes, index })
+    }
+
+    /// Shared immutable font bytes suitable for zero-copy backend wrappers.
+    pub fn bytes(&self) -> &Arc<[u8]> {
+        &self.bytes
+    }
+
+    /// Borrow the raw font byte slice.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Zero-based face index inside a TrueType/OpenType font collection.
+    pub const fn index(&self) -> u32 {
+        self.index
+    }
+}
+
+/// Optional shaping and rasterization parameters for [`Scene::draw_glyph_run_with`](crate::Scene::draw_glyph_run_with).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlyphRunOptions<'a> {
+    /// Normalized variable-font axis coordinates in F2Dot14 (`i16`) units.
+    pub normalized_coords: &'a [i16],
+    /// Optional per-glyph transform (for example, synthetic oblique skew).
+    pub glyph_transform: Option<Affine>,
+    /// Whether glyph hinting should be applied when supported by the backend.
+    pub hint: bool,
+}
+
+impl<'a> GlyphRunOptions<'a> {
+    /// Create default glyph run options (no variation coordinates, no glyph transform, hinting disabled).
+    pub const fn new() -> Self {
+        Self {
+            normalized_coords: &[],
+            glyph_transform: None,
+            hint: false,
+        }
+    }
+
+    /// Set normalized variable-font axis coordinates in F2Dot14 (`i16`) units.
+    pub const fn with_normalized_coords(mut self, normalized_coords: &'a [i16]) -> Self {
+        self.normalized_coords = normalized_coords;
+        self
+    }
+
+    /// Set an optional per-glyph transform (such as synthetic italic skew).
+    pub const fn with_glyph_transform(mut self, transform: Affine) -> Self {
+        self.glyph_transform = Some(transform);
+        self
+    }
+
+    /// Enable or disable backend glyph hinting.
+    pub const fn with_hint(mut self, hint: bool) -> Self {
+        self.hint = hint;
+        self
     }
 }
 
