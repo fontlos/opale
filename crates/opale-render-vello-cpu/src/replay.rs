@@ -1,14 +1,16 @@
 //! Display list replay from `opale-scene` onto `vello_cpu::RenderContext`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use opale_scene::{
-    Affine, BezPath, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, ImageId, PathId,
-    Rect, RoundedRect, RoundedRectRadii, Scene, SceneFragment, Stroke,
+    Affine, BezPath, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, FontId, ImageId,
+    PathId, PositionedGlyph, Rect, RoundedRect, RoundedRectRadii, Scene, SceneFragment, Stroke,
 };
 use vello_cpu::kurbo::Shape;
-use vello_cpu::{Image, ImageSource, Pixmap, RenderContext};
+use vello_cpu::peniko::FontData as VelloFontData;
+use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
 
 // 限制 SceneFragment 嵌套深度, 防止异常递归场景触发栈溢出.
 const MAX_FRAGMENT_DEPTH: usize = 64;
@@ -16,6 +18,8 @@ const MAX_FRAGMENT_DEPTH: usize = 64;
 pub(crate) trait OpSource {
     fn ops(&self) -> &[DrawOp];
     fn path(&self, id: PathId) -> Option<&BezPath>;
+    fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]>;
+    fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]>;
 }
 
 impl OpSource for Scene {
@@ -25,6 +29,14 @@ impl OpSource for Scene {
 
     fn path(&self, id: PathId) -> Option<&BezPath> {
         Scene::path(self, id)
+    }
+
+    fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
+        Scene::glyphs(self, range)
+    }
+
+    fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
+        Scene::normalized_coords(self, range)
     }
 }
 
@@ -36,21 +48,33 @@ impl OpSource for SceneFragment {
     fn path(&self, id: PathId) -> Option<&BezPath> {
         SceneFragment::path(self, id)
     }
+
+    fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
+        SceneFragment::glyphs(self, range)
+    }
+
+    fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
+        SceneFragment::normalized_coords(self, range)
+    }
 }
 
 pub(crate) fn replay_scene(
     context: &mut RenderContext,
+    resources: &mut Resources,
     images: &HashMap<ImageId, Arc<Pixmap>>,
+    fonts: &HashMap<FontId, VelloFontData>,
     scene: &Scene,
     scale_factor: f64,
 ) {
     let scale = Affine::scale(scale_factor);
-    replay_source(context, images, scene, scale, 0);
+    replay_source(context, resources, images, fonts, scene, scale, 0);
 }
 
 fn replay_source(
     context: &mut RenderContext,
+    resources: &mut Resources,
     images: &HashMap<ImageId, Arc<Pixmap>>,
+    fonts: &HashMap<FontId, VelloFontData>,
     source: &dyn OpSource,
     outer_transform: Affine,
     depth: usize,
@@ -146,8 +170,42 @@ fn replay_source(
                     );
                 }
             }
-            DrawOp::DrawGlyphRun { .. } => {
-                // TODO(M2, 文本): 文本栈与字体注册表落地后接入 vello_cpu 字形光栅化.
+            DrawOp::DrawGlyphRun {
+                font,
+                font_size,
+                glyphs,
+                normalized_coords,
+                glyph_transform,
+                hint,
+                brush,
+                transform,
+            } => {
+                if *font_size > 0.0
+                    && let Some(font_data) = fonts.get(font)
+                    && let Some(glyph_slice) = source.glyphs(glyphs.clone())
+                    && !glyph_slice.is_empty()
+                {
+                    let coords = source
+                        .normalized_coords(normalized_coords.clone())
+                        .unwrap_or(&[]);
+                    set_brush(context, brush);
+                    context.set_transform(outer_transform * *transform);
+
+                    let mut run = context
+                        .glyph_run(resources, font_data)
+                        .font_size(*font_size)
+                        .hint(*hint)
+                        .normalized_coords(coords);
+                    if let Some(glyph_tx) = glyph_transform {
+                        run = run.glyph_transform(*glyph_tx);
+                    }
+                    // 单个坏字形或异常字体表不应阻断整帧重放, 安全忽略返回错误.
+                    let _ = run.fill_glyphs(glyph_slice.iter().map(|g| Glyph {
+                        id: g.id,
+                        x: g.x,
+                        y: g.y,
+                    }));
+                }
             }
             DrawOp::PushLayer { layer, transform } => {
                 let clip_path = match layer.clip {
@@ -179,7 +237,9 @@ fn replay_source(
             } => {
                 replay_source(
                     context,
+                    resources,
                     images,
+                    fonts,
                     fragment.as_ref(),
                     outer_transform * *transform,
                     depth + 1,

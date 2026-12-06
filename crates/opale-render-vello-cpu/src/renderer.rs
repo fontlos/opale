@@ -11,6 +11,7 @@ use opale_render::{
     SurfaceSize,
 };
 use opale_scene::{FontData, FontId, ImageData, ImageId};
+use vello_cpu::peniko::{Blob, FontData as VelloFontData};
 use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
 
 use crate::pixel::{clear_pixmap, pack_pixel, premul_pixmap_from_rgba8, softbuffer_error};
@@ -28,6 +29,8 @@ pub struct CpuRenderer {
     offscreens: HashMap<OffscreenId, CpuSurface>,
     // 图像在 upload_image 时一次性转为预乘 Pixmap, 绘制期零拷贝引用.
     images: HashMap<ImageId, Arc<Pixmap>>,
+    // 字体以零拷贝 Blob 引用共享字节缓冲区, 与 Resources 内的 glyph cache 配合复用.
+    fonts: HashMap<FontId, VelloFontData>,
     next_surface_id: u64,
     next_offscreen_id: u64,
     settings: RenderSettings,
@@ -46,6 +49,7 @@ impl CpuRenderer {
             surfaces: HashMap::new(),
             offscreens: HashMap::new(),
             images: HashMap::new(),
+            fonts: HashMap::new(),
             next_surface_id: 1,
             next_offscreen_id: 1,
             settings,
@@ -152,15 +156,19 @@ impl Renderer for CpuRenderer {
         self.images.remove(&id);
     }
 
-    fn upload_font(&mut self, _id: FontId, _font: &FontData) -> Result<(), RenderError> {
-        // TODO(M2-2): 接入字体注册表并在 replay.rs 中启用 vello_cpu 字形光栅化.
-        Err(RenderError::Unsupported(
-            "font upload is not yet implemented".to_owned(),
-        ))
+    fn upload_font(&mut self, id: FontId, font: &FontData) -> Result<(), RenderError> {
+        if !is_valid_sfnt_or_ttc(font.as_slice(), font.index()) {
+            return Err(RenderError::InvalidFontData(id));
+        }
+        // 通过薄包装让 Arc<[u8]> 满足 Blob 所需的 Sized AsRef<[u8]>, 零字节拷贝.
+        let blob = Blob::new(Arc::new(SharedFontBytes(Arc::clone(font.bytes()))));
+        self.fonts
+            .insert(id, VelloFontData::new(blob, font.index()));
+        Ok(())
     }
 
-    fn drop_font(&mut self, _id: FontId) {
-        // TODO(M2-2): 从 CpuRenderer 字体注册表移除对应字体.
+    fn drop_font(&mut self, id: FontId) {
+        self.fonts.remove(&id);
     }
 
     fn render(&mut self, target: RenderTarget, frame: &Frame<'_>) -> Result<(), RenderError> {
@@ -186,7 +194,14 @@ impl Renderer for CpuRenderer {
         }
 
         context.reset();
-        replay_scene(context, &self.images, frame.scene, frame.scale_factor);
+        replay_scene(
+            context,
+            &mut self.resources,
+            &self.images,
+            &self.fonts,
+            frame.scene,
+            frame.scale_factor,
+        );
 
         // 多线程 dispatcher 必须在 rasterize 前 flush.
         context.flush();
@@ -242,5 +257,29 @@ impl Renderer for CpuRenderer {
                 MAX_SURFACE_DIMENSION,
             )),
         }
+    }
+}
+
+struct SharedFontBytes(Arc<[u8]>);
+
+impl AsRef<[u8]> for SharedFontBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+// 校验最小 OpenType/TrueType 单字体或 TTC/OTC 集合头与字面索引边界, 尽早拦截损坏载荷.
+fn is_valid_sfnt_or_ttc(bytes: &[u8], index: u32) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    let tag = [bytes[0], bytes[1], bytes[2], bytes[3]];
+    match &tag {
+        b"ttcf" => {
+            let num_fonts = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+            index < num_fonts
+        }
+        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true" | b"typ1" => index == 0,
+        _ => false,
     }
 }
