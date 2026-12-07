@@ -195,6 +195,33 @@ fn box_shadow_darkens_offset_pixels_around_box() {
 }
 
 #[test]
+fn inset_box_shadow_darkens_inner_edge_without_leaking_outside() {
+    let mut renderer = test_renderer();
+    let mut scene = Scene::new();
+    let rrect = RoundedRect::new(10.0, 10.0, 50.0, 50.0, 6.0);
+    scene.fill_rounded_rect(rrect, Color::WHITE);
+    scene.box_shadow(
+        rrect,
+        BoxShadow::new(Vec2::new(4.0, 4.0), 8.0, Color::from_rgba8(0, 0, 0, 200)).with_inset(true),
+    );
+
+    let image = render_offscreen(&mut renderer, 60, 60, 1.0, Color::WHITE, &scene);
+
+    // 盒体外侧必须保持纯白; 盒体左上内缘应被内阴影压暗; 盒体中心保持较亮.
+    assert_eq!(image.pixel(2, 2), Some(expected_rgba(Color::WHITE)));
+    let inner_edge = image.pixel(12, 12).unwrap();
+    let center = image.pixel(30, 30).unwrap();
+    assert!(
+        inner_edge[0] < 200,
+        "expected darkened inset edge at (12, 12), got {inner_edge:?}"
+    );
+    assert!(
+        center[0] > inner_edge[0],
+        "expected brighter center {center:?} than inset edge {inner_edge:?}"
+    );
+}
+
+#[test]
 fn draw_image_renders_uploaded_pixels_and_respects_drop() {
     let mut renderer = test_renderer();
     let image_id = ImageId::new(7);

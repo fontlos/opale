@@ -337,7 +337,7 @@ fn render_box_shadow(
         // vello_cpu 提供解析高斯模糊圆角矩形, 适合桌面外阴影的高效光栅化.
         let std_dev = (shadow.blur_radius * 0.5) as f32;
         context.set_paint(shadow.color);
-        context.fill_blurred_rounded_rect(&expanded, avg_radius as f32, std_dev, false);
+        context.fill_blurred_rounded_rect(&expanded, avg_radius as f32, std_dev);
     } else {
         let shadow_rrect = RoundedRect::from_rect(
             expanded,
@@ -355,10 +355,7 @@ fn render_box_shadow(
 }
 
 fn render_inset_shadow(context: &mut RenderContext, rrect: RoundedRect, shadow: BoxShadow) {
-    // 内阴影限制在 rrect 内部, 通过 vello_cpu 的 invert 模糊或 EvenOdd 外环绘制.
     let clip_path = rrect.to_path(0.1);
-    context.push_layer(Some(&clip_path), None, None, None, None);
-
     let spread = shadow.spread_radius;
     let base = rrect.rect();
     let inner = Rect::new(
@@ -375,9 +372,16 @@ fn render_inset_shadow(context: &mut RenderContext, rrect: RoundedRect, shadow: 
 
     context.set_paint(shadow.color);
     if shadow.blur_radius > 0.0 && inner.width() > 0.0 && inner.height() > 0.0 {
+        // vello_cpu 0.5 提供 fill_blurred_rounded_rect_in 直接在 clip_path 内绘制反转模糊阴影, 无需额外裁切层.
         let std_dev = (shadow.blur_radius * 0.5) as f32;
-        context.fill_blurred_rounded_rect(&inner, avg_radius as f32, std_dev, true);
-    } else if inner.width() <= 0.0 || inner.height() <= 0.0 {
+        context.set_fill_rule(Fill::NonZero);
+        context.fill_blurred_rounded_rect_in(&clip_path, &inner, avg_radius as f32, std_dev, true);
+        return;
+    }
+
+    // 非模糊或内框退化分支通过裁切层限制在 rrect 内部绘制.
+    context.push_layer(Some(&clip_path), None, None, None, None);
+    if inner.width() <= 0.0 || inner.height() <= 0.0 {
         context.set_fill_rule(Fill::NonZero);
         context.fill_rect(&base);
     } else {
@@ -399,6 +403,5 @@ fn render_inset_shadow(context: &mut RenderContext, rrect: RoundedRect, shadow: 
         context.set_fill_rule(Fill::EvenOdd);
         context.fill_path(&ring);
     }
-
     context.pop_layer();
 }
