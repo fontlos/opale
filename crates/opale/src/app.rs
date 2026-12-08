@@ -13,24 +13,42 @@ use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
 };
 use opale_reactive::ReactiveRuntime;
+use opale_text::TextSystem;
 
 #[cfg(feature = "render-vello-cpu")]
-use opale_render::{Frame, RenderTarget, Renderer, SurfaceId, SurfaceSize};
+use opale_render::{Frame, RenderError, RenderTarget, Renderer, SurfaceId, SurfaceSize};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
-use crate::mount::{SharedPatchQueue, View, drain_patches_until_quiescent, mount_root_view};
+use crate::mount::{
+    SharedPatchQueue, SharedTextSystem, View, drain_patches_until_quiescent,
+    mount_root_view_with_text,
+};
+
+/// Upload any newly discovered fonts queued by `text` to `renderer`.
+#[cfg(feature = "render-vello-cpu")]
+pub fn sync_pending_fonts(
+    text: &SharedTextSystem,
+    renderer: &mut dyn Renderer,
+) -> Result<(), RenderError> {
+    let pending = text.borrow_mut().drain_pending_fonts();
+    for (font_id, font_data) in pending {
+        renderer.upload_font(font_id, &font_data)?;
+    }
+    Ok(())
+}
 
 /// The application entry point.
 ///
 /// `App` is the composition root wiring the platform host, [`ReactiveRuntime`],
-/// deferred [`PatchQueue`], multi-window headless [`Engine`], and the rendering
-/// backend. Call [`App::run`] for declarative reactive UIs or [`App::run_tree`]
-/// for a low-level prebuilt [`UiTree`].
+/// deferred [`PatchQueue`], [`TextSystem`], multi-window headless [`Engine`],
+/// and the rendering backend. Call [`App::run`] for declarative reactive UIs or
+/// [`App::run_tree`] for a low-level prebuilt [`UiTree`].
 pub struct App {
     window: WindowDescriptor,
     runtime: ReactiveRuntime,
     patches: SharedPatchQueue,
+    text: SharedTextSystem,
     initial_tree: Option<UiTree>,
     engine: Engine,
     wake: Option<WakeHandle>,
@@ -47,6 +65,7 @@ impl App {
             window: WindowDescriptor::default(),
             runtime: ReactiveRuntime::new(),
             patches: Rc::new(RefCell::new(PatchQueue::new())),
+            text: Rc::new(RefCell::new(TextSystem::default())),
             initial_tree: None,
             engine: Engine::new(),
             wake: None,
@@ -63,12 +82,18 @@ impl App {
         self
     }
 
+    /// Register custom in-memory OpenType/TrueType font bytes (`ttf`, `otf`, `ttc`, `otc`).
+    pub fn with_font_bytes(self, bytes: impl Into<Arc<[u8]>>) -> Self {
+        self.text.borrow_mut().register_font_bytes(bytes);
+        self
+    }
+
     /// Mount a declarative reactive [`View`] and run the platform event loop.
     ///
     /// `builder` runs inside the runtime's root scope so implicit reactive
     /// constructors (`create_signal`, `create_memo`, `create_effect`) bind automatically.
     pub fn run<V: View>(mut self, builder: impl FnOnce() -> V) -> Result<(), Box<dyn Error>> {
-        let tree = mount_root_view(&self.runtime, &self.patches, builder);
+        let tree = mount_root_view_with_text(&self.runtime, &self.patches, &self.text, builder);
         self.initial_tree = Some(tree);
         let descriptor = self.window.clone();
         opale_host_winit::run_with(descriptor, self)
@@ -187,6 +212,8 @@ impl HostHandler for App {
             let Some((scene, viewport)) = self.engine.prepare_frame(window_id) else {
                 return Ok(());
             };
+            // 按需将本帧排版首次命中的字体上传到渲染器, 再提交渲染.
+            sync_pending_fonts(&self.text, &mut self.renderer)?;
 
             let frame = Frame::new(scene, None, viewport.scale_factor(), None);
             self.renderer
@@ -206,10 +233,13 @@ mod tests {
 
     use opale_platform::{Modifiers, PhysicalSize, Point, PointerButton, PointerId, PointerType};
     use opale_scene::Color;
+    use opale_text::FontFamily;
 
     use super::*;
+    use crate::mount::mount_root_view;
     use crate::style::Alignment;
-    use crate::view::{button, column, container, rect};
+    use crate::view::{button, column, container, label, rect};
+    use crate::views::tests::build_deterministic_text_system;
 
     #[test]
     fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
@@ -301,5 +331,122 @@ mod tests {
         let after = renderer.readback_rgba(target).unwrap();
         let px_after = after.pixel(50, 25).unwrap();
         assert_eq!(px_after, [40, 210, 120, 255]);
+    }
+
+    #[test]
+    fn headless_click_updates_label_text_syncs_fonts_and_changes_offscreen_pixels() {
+        let rt = ReactiveRuntime::new();
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let text = build_deterministic_text_system();
+        let mut expanded = rt.enter(|| rt.root_scope().create_signal(false));
+
+        let fg = Color::from_rgb8(240, 240, 255);
+        let bg = Color::from_rgb8(16, 16, 24);
+
+        // 顶部左对齐响应文本 ("A" -> "AAAA", 每字 12px 宽) + 下方 100x40 文本按钮.
+        let tree = mount_root_view_with_text(&rt, &patches, &text, || {
+            container().background(bg).padding(10.0).child(
+                column()
+                    .gap(16.0)
+                    .child(
+                        label(move || {
+                            if expanded.get() {
+                                "AAAA".to_owned()
+                            } else {
+                                "A".to_owned()
+                            }
+                        })
+                        .family(FontFamily::named("OpaleTest"))
+                        .font_size(20.0)
+                        .color(fg),
+                    )
+                    .child(
+                        button(
+                            label("GO")
+                                .family(FontFamily::named("OpaleTest"))
+                                .font_size(16.0)
+                                .color(fg),
+                        )
+                        .size(100.0, 40.0)
+                        .on_click(move || expanded.set(true)),
+                    ),
+            )
+        });
+
+        let win = WindowId::new(1);
+        let vp = Viewport::new(PhysicalSize::new(140, 120), 1.0);
+        let mut engine = Engine::new();
+        engine.add_window(win, tree, vp);
+
+        let mut renderer = CpuRenderer::new();
+        let target = renderer
+            .create_offscreen(SurfaceSize::new(140, 120))
+            .unwrap();
+
+        // 第一帧: 同步字体并离屏渲染 "A".
+        // padding=(10,10), 第 1 个字位于 x in [11..21], 第 4 个字位于 x in [47..57].
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            sync_pending_fonts(&text, &mut renderer).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let before = renderer.readback_rgba(target).unwrap();
+        let first_glyph_lit =
+            (10..24).any(|x| (12..32).any(|y| before.pixel(x, y) == Some([240, 240, 255, 255])));
+        let fourth_glyph_before =
+            (46..60).any(|x| (12..32).any(|y| before.pixel(x, y) == Some([240, 240, 255, 255])));
+        assert!(first_glyph_lit, "expected first glyph pixels for 'A'");
+        assert!(
+            !fourth_glyph_before,
+            "fourth glyph slot should be empty before click"
+        );
+
+        // 点击按钮中心 (恰好覆盖按钮内的 label("GO"), 顺带验证 Label 透传点击至 Button).
+        let click_pos = Point::new(60.0, 70.0);
+        let mut commands = Vec::new();
+        for event in [
+            PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: click_pos,
+                modifiers: Modifiers::default(),
+            },
+            PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: click_pos,
+                modifiers: Modifiers::default(),
+            },
+        ] {
+            rt.batch(|| {
+                engine.handle_event(&event, &mut commands);
+            });
+        }
+        let touched = drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+        assert!(touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+
+        // 第二帧: 文本变为 "AAAA", 第 4 个字位置应点亮为前景色像素!
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            sync_pending_fonts(&text, &mut renderer).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let after = renderer.readback_rgba(target).unwrap();
+        let fourth_glyph_after =
+            (46..60).any(|x| (12..32).any(|y| after.pixel(x, y) == Some([240, 240, 255, 255])));
+        assert!(
+            fourth_glyph_after,
+            "expected fourth glyph pixels after clicking button to render 'AAAA'"
+        );
     }
 }

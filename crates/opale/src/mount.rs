@@ -5,9 +5,13 @@ use std::rc::Rc;
 
 use opale_core::{DirtyFlags, NodeId, PatchQueue, UiTree, Widget};
 use opale_reactive::{ReactiveRuntime, ScopeId};
+use opale_text::TextSystem;
 
 /// Shared deferred patch queue populated by reactive effects and drained by the engine.
 pub type SharedPatchQueue = Rc<RefCell<PatchQueue>>;
+
+/// Shared text shaping and font discovery runtime owned by [`App`](crate::App) or a headless test.
+pub type SharedTextSystem = Rc<RefCell<TextSystem>>;
 
 /// Context provided while mounting a [`View`] into a retained [`UiTree`].
 ///
@@ -18,15 +22,22 @@ pub struct MountCx<'a> {
     tree: &'a mut UiTree,
     scope: ScopeId,
     patches: SharedPatchQueue,
+    text: SharedTextSystem,
 }
 
 impl<'a> MountCx<'a> {
-    /// Create a mount context targeting `tree` under `scope` and `patches`.
-    pub fn new(tree: &'a mut UiTree, scope: ScopeId, patches: SharedPatchQueue) -> Self {
+    /// Create a mount context targeting `tree` under `scope`, `patches`, and `text`.
+    pub fn new(
+        tree: &'a mut UiTree,
+        scope: ScopeId,
+        patches: SharedPatchQueue,
+        text: SharedTextSystem,
+    ) -> Self {
         Self {
             tree,
             scope,
             patches,
+            text,
         }
     }
 
@@ -38,6 +49,11 @@ impl<'a> MountCx<'a> {
     /// Clone a handle to the shared deferred [`PatchQueue`].
     pub fn patches(&self) -> SharedPatchQueue {
         Rc::clone(&self.patches)
+    }
+
+    /// Clone a handle to the shared [`TextSystem`].
+    pub fn text_system(&self) -> SharedTextSystem {
+        Rc::clone(&self.text)
     }
 
     /// Borrow the underlying retained tree.
@@ -64,7 +80,12 @@ impl<'a> MountCx<'a> {
     /// and return its root [`NodeId`].
     pub fn mount_in_scope(&mut self, scope: ScopeId, view: impl View) -> NodeId {
         scope.run(|| {
-            let mut child_cx = MountCx::new(self.tree, scope, Rc::clone(&self.patches));
+            let mut child_cx = MountCx::new(
+                self.tree,
+                scope,
+                Rc::clone(&self.patches),
+                Rc::clone(&self.text),
+            );
             view.mount(&mut child_cx)
         })
     }
@@ -217,14 +238,29 @@ impl Widget for RootHostWidget {
     }
 }
 
-/// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime`, draining initial patches.
+/// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime` using an
+/// isolated empty [`TextSystem`] (no OS font scan), draining initial patches.
+///
+/// For apps or tests that render text, prefer [`mount_root_view_with_text`].
+pub fn mount_root_view<V: View>(
+    runtime: &ReactiveRuntime,
+    patches: &SharedPatchQueue,
+    builder: impl FnOnce() -> V,
+) -> UiTree {
+    let text = Rc::new(RefCell::new(TextSystem::empty()));
+    mount_root_view_with_text(runtime, patches, &text, builder)
+}
+
+/// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime` using an
+/// explicit [`SharedTextSystem`], draining initial patches.
 ///
 /// `builder` and the resulting view's [`View::mount`] execute inside the runtime's
 /// root scope so implicit reactive constructors (`create_signal`, `create_memo`,
 /// `create_effect`) bind automatically.
-pub fn mount_root_view<V: View>(
+pub fn mount_root_view_with_text<V: View>(
     runtime: &ReactiveRuntime,
     patches: &SharedPatchQueue,
+    text: &SharedTextSystem,
     builder: impl FnOnce() -> V,
 ) -> UiTree {
     let mut tree = UiTree::new(RootHostWidget);
@@ -234,7 +270,7 @@ pub fn mount_root_view<V: View>(
     runtime.batch(|| {
         root_scope.run(|| {
             let view = builder();
-            let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(patches));
+            let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(patches), Rc::clone(text));
             let child_id = view.mount(&mut cx);
             tree.set_children(root_id, vec![child_id]);
         });

@@ -24,16 +24,17 @@ pub mod view {
     pub use crate::mount::{AnyView, Empty, View};
     pub use crate::prop::{IntoProp, Prop};
     pub use crate::views::{
-        Button, Container, Flex, ForEach, Match, Show, Stack, ViewExt, button, column, container,
-        for_each, match_view, rect, row, show, spacer, stack,
+        Button, Container, Flex, ForEach, Label, Match, Show, Stack, ViewExt, button, column,
+        container, for_each, label, match_view, rect, row, show, spacer, stack,
     };
 }
 
-/// Colors, shadows, layout insets, alignment, cursor icons, and 2D geometry types.
+/// Colors, shadows, typography, layout insets, alignment, cursor icons, and 2D geometry types.
 pub mod style {
     pub use opale_core::{AlignItems, Alignment, Axis, CursorIcon, EdgeInsets, Justify};
     pub use opale_core::{Point, Rect, Size};
     pub use opale_scene::{BoxShadow, Color, Vec2, hex, rgb, rgba};
+    pub use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextStyle};
 }
 
 /// Input events, pointer/keyboard descriptors, modifiers, and IME events.
@@ -56,14 +57,18 @@ pub mod a11y {
 
 /// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
 pub mod engine {
+    #[cfg(feature = "render-vello-cpu")]
+    pub use crate::app::sync_pending_fonts;
     pub use crate::mount::{
-        MountCx, SharedPatchQueue, drain_patches_until_quiescent, mount_root_view,
+        MountCx, SharedPatchQueue, SharedTextSystem, drain_patches_until_quiescent,
+        mount_root_view, mount_root_view_with_text,
     };
     pub use opale_core::{
         Align, BoxConstraints, Clip, DirtyFlags, Engine, EventCx, Expanded, Flex, HostCommand,
         LayoutCx, NodeId, Padding, PaintCx, PatchQueue, PlatformEvent, Rectangle, Scene,
         SceneFragment, SizedBox, Stack, TreeMutator, TreePatch, UiTree, Widget, WidgetUpdater,
     };
+    pub use opale_text::{LineMetrics, ShapedRun, TextLayout, TextSystem};
 }
 
 /// Curated high-level imports for declarative Opale applications.
@@ -75,11 +80,12 @@ pub mod prelude {
         current_scope, on_cleanup, provide_context, untracked, use_context,
     };
     pub use crate::style::{
-        AlignItems, Alignment, BoxShadow, Color, CursorIcon, EdgeInsets, Justify, hex, rgb, rgba,
+        AlignItems, Alignment, BoxShadow, Color, CursorIcon, EdgeInsets, FontFamily, FontStyle,
+        FontWeight, Justify, LineHeight, TextAlign, hex, rgb, rgba,
     };
     pub use crate::view::{
-        AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, match_view,
-        rect, row, show, spacer, stack,
+        AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, label,
+        match_view, rect, row, show, spacer, stack,
     };
     pub use crate::window::WindowDescriptor;
 }

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use opale_core::{NodeId, Point, Rect, Widget};
 use opale_reactive::ScopeId;
 
-use crate::mount::{AnyView, MountCx, SharedPatchQueue, View};
+use crate::mount::{AnyView, MountCx, SharedPatchQueue, SharedTextSystem, View};
 
 type NodeSlot = Rc<RefCell<Option<NodeId>>>;
 type MountedBranch = (ScopeId, NodeSlot);
@@ -27,6 +27,7 @@ fn swap_slot_branch(
     slot_id: NodeId,
     parent_scope: ScopeId,
     patches: &SharedPatchQueue,
+    text: &SharedTextSystem,
     active: &Rc<RefCell<Option<MountedBranch>>>,
     next_view: Option<Box<dyn FnOnce() -> AnyView>>,
 ) {
@@ -42,6 +43,7 @@ fn swap_slot_branch(
         *active.borrow_mut() = Some((branch_scope, Rc::clone(&mounted_node)));
 
         let patches_for_mount = Rc::clone(patches);
+        let text_for_mount = Rc::clone(text);
         patches.borrow_mut().mutate_tree(move |tree| {
             if let Some(prev) = old_node
                 && let Some(prev_id) = prev.borrow_mut().take()
@@ -55,7 +57,8 @@ fn swap_slot_branch(
             // 在分支作用域内构造并挂载子树, 使隐式 create_signal/create_memo/create_effect 自动归属该分支.
             branch_scope.run(|| {
                 let view = build_view();
-                let mut sub_cx = MountCx::new(tree, branch_scope, patches_for_mount);
+                let mut sub_cx =
+                    MountCx::new(tree, branch_scope, patches_for_mount, text_for_mount);
                 let child_id = view.mount(&mut sub_cx);
                 *mounted_node.borrow_mut() = Some(child_id);
                 tree.set_children(slot_id, vec![child_id]);
@@ -119,6 +122,7 @@ where
         let slot_id = cx.create_node(SlotWidget);
         let parent_scope = cx.scope();
         let patches = cx.patches();
+        let text = cx.text_system();
         let then_branch = self.then_branch;
         let else_branch = self.else_branch;
         let last_visible: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
@@ -141,7 +145,7 @@ where
                 })
             };
 
-            swap_slot_branch(slot_id, parent_scope, &patches, &active, next);
+            swap_slot_branch(slot_id, parent_scope, &patches, &text, &active, next);
         });
 
         slot_id
@@ -186,6 +190,7 @@ where
         let slot_id = cx.create_node(SlotWidget);
         let parent_scope = cx.scope();
         let patches = cx.patches();
+        let text = cx.text_system();
         let builder = Rc::new(self.builder);
         let last_key: Rc<RefCell<Option<K>>> = Rc::new(RefCell::new(None));
         let active: Rc<RefCell<Option<MountedBranch>>> = Rc::new(RefCell::new(None));
@@ -202,6 +207,7 @@ where
                 slot_id,
                 parent_scope,
                 &patches,
+                &text,
                 &active,
                 Some(Box::new(move || builder_fn(next_key).into_any())),
             );

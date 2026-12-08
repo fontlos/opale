@@ -1,12 +1,228 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use opale_core::{DirtyFlags, PatchQueue, PhysicalSize, Rect, Viewport};
+use opale_core::{DirtyFlags, PatchQueue, PhysicalSize, Rect, Role, Viewport};
 use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
 use opale_scene::{Color, hex};
+use opale_text::{FontFamily, TextSystem};
 
 use super::*;
-use crate::mount::{View, drain_patches_until_quiescent, mount_root_view};
+use crate::mount::{
+    SharedTextSystem, View, drain_patches_until_quiescent, mount_root_view,
+    mount_root_view_with_text,
+};
+
+// 构造纯内存确定性 ASCII TrueType 字体 ("OpaleTest", 1000 UPEM, 可见字符 600 宽),
+// 供 views::tests 与 app::tests 共享, 无 OS 系统字体依赖.
+pub(crate) fn build_deterministic_text_system() -> SharedTextSystem {
+    const NUM_GLYPHS: u16 = 96;
+
+    let mut head = Vec::with_capacity(54);
+    head.extend_from_slice(&1u16.to_be_bytes());
+    head.extend_from_slice(&0u16.to_be_bytes());
+    head.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    head.extend_from_slice(&0u32.to_be_bytes());
+    head.extend_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head.extend_from_slice(&0u16.to_be_bytes());
+    head.extend_from_slice(&1000u16.to_be_bytes());
+    head.extend_from_slice(&0i64.to_be_bytes());
+    head.extend_from_slice(&0i64.to_be_bytes());
+    head.extend_from_slice(&0i16.to_be_bytes());
+    head.extend_from_slice(&(-200i16).to_be_bytes());
+    head.extend_from_slice(&600i16.to_be_bytes());
+    head.extend_from_slice(&800i16.to_be_bytes());
+    head.extend_from_slice(&0u16.to_be_bytes());
+    head.extend_from_slice(&8u16.to_be_bytes());
+    head.extend_from_slice(&2i16.to_be_bytes());
+    head.extend_from_slice(&1i16.to_be_bytes());
+    head.extend_from_slice(&0i16.to_be_bytes());
+
+    let mut hhea = Vec::with_capacity(36);
+    hhea.extend_from_slice(&1u16.to_be_bytes());
+    hhea.extend_from_slice(&0u16.to_be_bytes());
+    hhea.extend_from_slice(&800i16.to_be_bytes());
+    hhea.extend_from_slice(&(-200i16).to_be_bytes());
+    hhea.extend_from_slice(&0i16.to_be_bytes());
+    hhea.extend_from_slice(&600u16.to_be_bytes());
+    hhea.extend_from_slice(&0i16.to_be_bytes());
+    hhea.extend_from_slice(&0i16.to_be_bytes());
+    hhea.extend_from_slice(&550i16.to_be_bytes());
+    hhea.extend_from_slice(&1i16.to_be_bytes());
+    hhea.extend_from_slice(&0i16.to_be_bytes());
+    hhea.extend_from_slice(&0i16.to_be_bytes());
+    hhea.extend_from_slice(&[0u8; 8]);
+    hhea.extend_from_slice(&0i16.to_be_bytes());
+    hhea.extend_from_slice(&NUM_GLYPHS.to_be_bytes());
+
+    let mut maxp = Vec::with_capacity(32);
+    maxp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp.extend_from_slice(&NUM_GLYPHS.to_be_bytes());
+    maxp.extend_from_slice(&4u16.to_be_bytes());
+    maxp.extend_from_slice(&1u16.to_be_bytes());
+    maxp.extend_from_slice(&[0u8; 22]);
+
+    let mut os2 = Vec::with_capacity(78);
+    os2.extend_from_slice(&0u16.to_be_bytes());
+    os2.extend_from_slice(&600i16.to_be_bytes());
+    os2.extend_from_slice(&400u16.to_be_bytes());
+    os2.extend_from_slice(&5u16.to_be_bytes());
+    os2.extend_from_slice(&0u16.to_be_bytes());
+    os2.extend_from_slice(&[0u8; 20]);
+    os2.extend_from_slice(&0i16.to_be_bytes());
+    os2.extend_from_slice(&[0u8; 10]);
+    os2.extend_from_slice(&[0u8; 16]);
+    os2.extend_from_slice(b"OPAL");
+    os2.extend_from_slice(&0x0040u16.to_be_bytes());
+    os2.extend_from_slice(&0x0020u16.to_be_bytes());
+    os2.extend_from_slice(&0x007Eu16.to_be_bytes());
+    os2.extend_from_slice(&800i16.to_be_bytes());
+    os2.extend_from_slice(&(-200i16).to_be_bytes());
+    os2.extend_from_slice(&0i16.to_be_bytes());
+    os2.extend_from_slice(&800u16.to_be_bytes());
+    os2.extend_from_slice(&200u16.to_be_bytes());
+
+    let mut square = Vec::with_capacity(36);
+    square.extend_from_slice(&1i16.to_be_bytes());
+    square.extend_from_slice(&50i16.to_be_bytes());
+    square.extend_from_slice(&0i16.to_be_bytes());
+    square.extend_from_slice(&550i16.to_be_bytes());
+    square.extend_from_slice(&700i16.to_be_bytes());
+    square.extend_from_slice(&3u16.to_be_bytes());
+    square.extend_from_slice(&0u16.to_be_bytes());
+    square.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+    for dx in [50i16, 0, 500, 0] {
+        square.extend_from_slice(&dx.to_be_bytes());
+    }
+    for dy in [0i16, 700, 0, -700] {
+        square.extend_from_slice(&dy.to_be_bytes());
+    }
+    while !square.len().is_multiple_of(4) {
+        square.push(0);
+    }
+
+    let mut hmtx = Vec::with_capacity(usize::from(NUM_GLYPHS) * 4);
+    let mut glyf = Vec::new();
+    let mut loca = Vec::with_capacity((usize::from(NUM_GLYPHS) + 1) * 4);
+    for gid in 0..NUM_GLYPHS {
+        loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
+        match gid {
+            0 | 1 => {
+                hmtx.extend_from_slice(&500u16.to_be_bytes());
+                hmtx.extend_from_slice(&0i16.to_be_bytes());
+            }
+            _ => {
+                hmtx.extend_from_slice(&600u16.to_be_bytes());
+                hmtx.extend_from_slice(&50i16.to_be_bytes());
+                glyf.extend_from_slice(&square);
+            }
+        }
+    }
+    loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
+
+    let mut subtable = Vec::new();
+    subtable.extend_from_slice(&4u16.to_be_bytes());
+    let len_pos = subtable.len();
+    subtable.extend_from_slice(&0u16.to_be_bytes());
+    subtable.extend_from_slice(&0u16.to_be_bytes());
+    subtable.extend_from_slice(&4u16.to_be_bytes());
+    subtable.extend_from_slice(&4u16.to_be_bytes());
+    subtable.extend_from_slice(&1u16.to_be_bytes());
+    subtable.extend_from_slice(&0u16.to_be_bytes());
+    subtable.extend_from_slice(&0x007Eu16.to_be_bytes());
+    subtable.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    subtable.extend_from_slice(&0u16.to_be_bytes());
+    subtable.extend_from_slice(&0x0020u16.to_be_bytes());
+    subtable.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    subtable.extend_from_slice(&(-0x1Fi16).to_be_bytes());
+    subtable.extend_from_slice(&1i16.to_be_bytes());
+    subtable.extend_from_slice(&0u16.to_be_bytes());
+    subtable.extend_from_slice(&0u16.to_be_bytes());
+    let sub_len = (subtable.len() as u16).to_be_bytes();
+    subtable[len_pos..len_pos + 2].copy_from_slice(&sub_len);
+
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&0u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&3u16.to_be_bytes());
+    cmap.extend_from_slice(&1u16.to_be_bytes());
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&subtable);
+
+    let family_utf16: Vec<u8> = "OpaleTest"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let sub_utf16: Vec<u8> = "Regular"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let records = [(1u16, &family_utf16), (2u16, &sub_utf16)];
+    let string_offset = 6u16 + (records.len() as u16) * 12;
+
+    let mut name = Vec::new();
+    name.extend_from_slice(&0u16.to_be_bytes());
+    name.extend_from_slice(&(records.len() as u16).to_be_bytes());
+    name.extend_from_slice(&string_offset.to_be_bytes());
+    let mut cur_off = 0u16;
+    for (name_id, bytes) in &records {
+        name.extend_from_slice(&3u16.to_be_bytes());
+        name.extend_from_slice(&1u16.to_be_bytes());
+        name.extend_from_slice(&0x0409u16.to_be_bytes());
+        name.extend_from_slice(&name_id.to_be_bytes());
+        name.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        name.extend_from_slice(&cur_off.to_be_bytes());
+        cur_off += bytes.len() as u16;
+    }
+    for (_, bytes) in &records {
+        name.extend_from_slice(bytes);
+    }
+
+    let mut post = Vec::with_capacity(32);
+    post.extend_from_slice(&0x0003_0000u32.to_be_bytes());
+    post.extend_from_slice(&[0u8; 28]);
+
+    let tables: [([u8; 4], &[u8]); 10] = [
+        (*b"OS/2", &os2),
+        (*b"cmap", &cmap),
+        (*b"glyf", &glyf),
+        (*b"head", &head),
+        (*b"hhea", &hhea),
+        (*b"hmtx", &hmtx),
+        (*b"loca", &loca),
+        (*b"maxp", &maxp),
+        (*b"name", &name),
+        (*b"post", &post),
+    ];
+
+    let num_tables = tables.len() as u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&num_tables.to_be_bytes());
+    out.extend_from_slice(&128u16.to_be_bytes());
+    out.extend_from_slice(&3u16.to_be_bytes());
+    out.extend_from_slice(&32u16.to_be_bytes());
+
+    let mut offset = 12u32 + u32::from(num_tables) * 16;
+    for (tag, data) in &tables {
+        let len = data.len() as u32;
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&offset.to_be_bytes());
+        out.extend_from_slice(&len.to_be_bytes());
+        offset += (len + 3) & !3;
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+
+    let mut system = TextSystem::empty();
+    let count = system.register_font_bytes(out);
+    assert!(count >= 1);
+    Rc::new(RefCell::new(system))
+}
 
 fn vp() -> Viewport {
     Viewport::new(PhysicalSize::new(200, 100), 1.0)
@@ -336,4 +552,70 @@ fn match_view_deduplicates_equal_keys_and_disposes_previous_arm_scope() {
             "mount:about"
         ]
     );
+}
+
+#[test]
+fn label_color_update_dirties_only_paint_while_text_update_dirties_layout_and_semantics() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text = build_deterministic_text_system();
+
+    let mut content = rt.enter(|| create_signal("HI".to_owned()));
+    let mut color = rt.enter(|| create_signal(Color::WHITE));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text, || {
+        column().child(
+            label(content)
+                .family(FontFamily::named("OpaleTest"))
+                .font_size(20.0)
+                .color(color),
+        )
+    });
+
+    tree.layout(vp());
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let label_id = tree.children(col_id).expect("col")[0];
+
+    let initial_rect = tree.rect(label_id).expect("label rect");
+    assert!(initial_rect.width() > 20.0);
+    assert_eq!(
+        tree.semantics(label_id)
+            .map(|s| (s.role, s.label.as_deref())),
+        Some((Role::Label, Some("HI")))
+    );
+
+    // 1. 仅改变颜色: 只标 PAINT, 完全跳过 LAYOUT 与重塑形.
+    rt.batch(|| color.set(Color::from_rgb8(255, 0, 0)));
+    let color_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(color_touched.contains(DirtyFlags::PAINT));
+    assert!(!color_touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    // 触发一次 layout 确认缓存完全命中 (shape_count 仍为 1).
+    tree.layout(vp());
+    let mut inspect_shapes = PatchQueue::new();
+    let recorded_shapes = Rc::new(Cell::new(0_usize));
+    let recorded_ref = Rc::clone(&recorded_shapes);
+    inspect_shapes.update_widget(label_id, DirtyFlags::NONE, move |w| {
+        if let Some(lw) = w
+            .as_any_mut()
+            .and_then(|a| a.downcast_mut::<label::LabelWidget>())
+        {
+            recorded_ref.set(lw.shape_count());
+        }
+    });
+    tree.apply_patches(&mut inspect_shapes);
+    assert_eq!(recorded_shapes.get(), 1);
+
+    // 2. 改变文本内容: 标 LAYOUT | PAINT 并同步更新无障碍 Semantics::label.
+    rt.batch(|| content.set("HELLO WORLD".to_owned()));
+    let text_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(text_touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y));
+    assert_eq!(
+        tree.semantics(label_id).map(|s| s.label.as_deref()),
+        Some(Some("HELLO WORLD"))
+    );
+
+    tree.layout(vp());
+    let wider_rect = tree.rect(label_id).expect("wider label rect");
+    assert!(wider_rect.width() > initial_rect.width() * 3.0);
 }

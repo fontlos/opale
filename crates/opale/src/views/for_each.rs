@@ -151,6 +151,7 @@ where
         let host_id = cx.create_node(flex);
         let parent_scope = cx.scope();
         let patches = cx.patches();
+        let text = cx.text_system();
         let builder = Rc::new(self.builder);
         let entries: Rc<RefCell<HashMap<K, MountedItem>>> = Rc::new(RefCell::new(HashMap::new()));
 
@@ -192,6 +193,7 @@ where
 
                 let builder_fn = Rc::clone(&builder);
                 let patches_for_mount = Rc::clone(&patches);
+                let text_for_mount = Rc::clone(&text);
                 patches.borrow_mut().mutate_tree(move |tree| {
                     for cell in to_remove {
                         if let Some(node_id) = cell.borrow_mut().take() {
@@ -205,8 +207,12 @@ where
                         }
                         item_scope.run(|| {
                             let view = builder_fn(item);
-                            let mut sub_cx =
-                                MountCx::new(tree, item_scope, Rc::clone(&patches_for_mount));
+                            let mut sub_cx = MountCx::new(
+                                tree,
+                                item_scope,
+                                Rc::clone(&patches_for_mount),
+                                Rc::clone(&text_for_mount),
+                            );
                             let node_id = view.mount(&mut sub_cx);
                             *cell.borrow_mut() = Some(node_id);
                         });

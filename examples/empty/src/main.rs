@@ -1,4 +1,4 @@
-//! A minimal declarative Opale window displaying an elevated card.
+//! A minimal declarative Opale window displaying an elevated typography card.
 
 use opale::prelude::*;
 
@@ -17,31 +17,55 @@ fn empty_card() -> impl View {
     let surface = hex(0x1e1e2e);
     let border = hex(0x313244);
     let accent = hex(0x89b4fa);
-    let accent_soft = hex(0x74c7ec);
+    let text_primary = hex(0xcdd6f4);
+    let text_muted = hex(0xa6adc8);
+    let dark_fg = hex(0x11111b);
 
-    let window_dots = row().gap(8.0).children(
-        [hex(0xf38ba8), hex(0xf9e2af), hex(0xa6e3a1)]
-            .map(|c| rect().size(12.0, 12.0).rounded(6.0).background(c)),
-    );
+    let window_dots = row()
+        .gap(8.0)
+        .align_center()
+        .children(
+            [hex(0xf38ba8), hex(0xf9e2af), hex(0xa6e3a1)]
+                .map(|c| rect().size(12.0, 12.0).rounded(6.0).background(c)),
+        );
 
-    let hero = rect()
-        .size(320.0, 140.0)
+    let hero = column()
+        .gap(8.0)
+        .width(360.0)
+        .padding((24.0, 22.0))
         .rounded(16.0)
         .background(accent)
-        .shadow(BoxShadow::drop(0.0, 10.0, 24.0, accent.with_alpha(0.28)));
+        .shadow(BoxShadow::drop(0.0, 10.0, 24.0, accent.with_alpha(0.28)))
+        .child(label("Hello, Opale!").font_size(30.0).bold().color(dark_fg))
+        .child(
+            label("Declarative fine-grained reactive GUI framework in pure Rust.")
+                .font_size(14.0)
+                .medium()
+                .color(dark_fg.with_alpha(0.82)),
+        );
 
     let footer = row()
-        .gap(12.0)
+        .gap(10.0)
+        .align_center()
         .child(
-            rect()
-                .size(140.0, 14.0)
-                .rounded(7.0)
-                .background(accent_soft),
+            container()
+                .padding((10.0, 5.0))
+                .rounded(8.0)
+                .background(hex(0x313244))
+                .child(
+                    label("vello_cpu backend")
+                        .font_size(12.0)
+                        .monospace()
+                        .color(text_primary),
+                ),
         )
-        .child(rect().size(84.0, 14.0).rounded(7.0).background(border));
+        .child(spacer())
+        .child(label("100% safe Rust").font_size(12.0).color(text_muted));
 
     let card = column()
         .gap(20.0)
+        .stretch()
+        .width(416.0)
         .padding(28.0)
         .background(surface)
         .rounded(24.0)

@@ -7,14 +7,16 @@ mod container;
 mod control_flow;
 mod ext;
 mod for_each;
+mod label;
 mod layout;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use button::{Button, button};
 pub use container::{Container, container, rect};
 pub use control_flow::{Match, Show, match_view, show};
 pub use ext::ViewExt;
 pub use for_each::{ForEach, for_each};
+pub use label::{Label, label};
 pub use layout::{Flex, Stack, column, row, spacer, stack};

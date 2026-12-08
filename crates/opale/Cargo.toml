@@ -25,6 +25,7 @@ opale-reactive = { workspace = true }
 opale-render = { workspace = true, optional = true }
 opale-render-vello-cpu = { workspace = true, optional = true }
 opale-scene = { workspace = true }
+opale-text = { workspace = true }
 
 [lints]
 workspace = true
