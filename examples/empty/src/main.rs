@@ -21,13 +21,10 @@ fn empty_card() -> impl View {
     let text_muted = hex(0xa6adc8);
     let dark_fg = hex(0x11111b);
 
-    let window_dots = row()
-        .gap(8.0)
-        .align_center()
-        .children(
-            [hex(0xf38ba8), hex(0xf9e2af), hex(0xa6e3a1)]
-                .map(|c| rect().size(12.0, 12.0).rounded(6.0).background(c)),
-        );
+    let window_dots = row().gap(8.0).align_center().children(
+        [hex(0xf38ba8), hex(0xf9e2af), hex(0xa6e3a1)]
+            .map(|c| rect().size(12.0, 12.0).rounded(6.0).background(c)),
+    );
 
     let hero = column()
         .gap(8.0)

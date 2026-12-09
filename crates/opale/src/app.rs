@@ -231,14 +231,17 @@ impl HostHandler for App {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use opale_platform::{Modifiers, PhysicalSize, Point, PointerButton, PointerId, PointerType};
+    use opale_platform::{
+        ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PhysicalSize, Point,
+        PointerButton, PointerId, PointerType,
+    };
     use opale_scene::Color;
     use opale_text::FontFamily;
 
     use super::*;
     use crate::mount::mount_root_view;
     use crate::style::Alignment;
-    use crate::view::{button, column, container, label, rect};
+    use crate::view::{button, column, container, label, rect, text_input};
     use crate::views::tests::build_deterministic_text_system;
 
     #[test]
@@ -447,6 +450,115 @@ mod tests {
         assert!(
             fourth_glyph_after,
             "expected fourth glyph pixels after clicking button to render 'AAAA'"
+        );
+    }
+
+    #[test]
+    fn headless_text_input_renders_caret_and_typed_glyphs_offscreen() {
+        let rt = ReactiveRuntime::new();
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let text = build_deterministic_text_system();
+        let value = rt.enter(|| rt.root_scope().create_signal(String::new()));
+
+        let bg = Color::from_rgb8(20, 20, 30);
+        let fg = Color::from_rgb8(245, 245, 250);
+        let caret_color = Color::from_rgb8(80, 220, 120);
+
+        let tree = mount_root_view_with_text(&rt, &patches, &text, move || {
+            container().background(bg).padding(10.0).child(
+                text_input(value)
+                    .family(FontFamily::named("OpaleTest"))
+                    .font_size(20.0)
+                    .size(120.0, 40.0)
+                    .background(bg)
+                    .color(fg)
+                    .caret_color(caret_color),
+            )
+        });
+
+        let win = WindowId::new(1);
+        let vp = Viewport::new(PhysicalSize::new(140, 60), 1.0);
+        let mut engine = Engine::new();
+        engine.add_window(win, tree, vp);
+
+        let mut renderer = CpuRenderer::new();
+        let target = renderer
+            .create_offscreen(SurfaceSize::new(140, 60))
+            .unwrap();
+
+        // 先执行首帧布局, 确保控件拥有有效命中区域后再模拟点击.
+        engine.prepare_frame(win).unwrap();
+
+        // 1. 点击输入框获取焦点并渲染 -> 应可见绿色光标像素.
+        let mut commands = Vec::new();
+        let click = PlatformEvent::PointerDown {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(30.0, 30.0),
+            modifiers: Modifiers::default(),
+        };
+        rt.batch(|| {
+            engine.handle_event(&click, &mut commands);
+        });
+        drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            sync_pending_fonts(&text, &mut renderer).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let img_caret = renderer.readback_rgba(target).unwrap();
+        let caret_visible = (16..34).any(|x| {
+            (14..46).any(|y| {
+                img_caret
+                    .pixel(x, y)
+                    .is_some_and(|px| px[1] > 180 && px[0] < 120)
+            })
+        });
+        assert!(
+            caret_visible,
+            "expected green caret pixels inside focused TextInput"
+        );
+
+        // 2. 键入 "AA" 后离屏渲染 -> 输入框内应出现白色字形像素.
+        for ch in ["A", "A"] {
+            let ev = PlatformEvent::KeyInput {
+                window: win,
+                event: KeyEvent {
+                    logical_key: LogicalKey::Character(ch.to_owned()),
+                    physical_key: PhysicalKey::KeyA,
+                    state: ElementState::Pressed,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                    text: Some(ch.to_owned()),
+                },
+            };
+            rt.batch(|| {
+                engine.handle_event(&ev, &mut commands);
+            });
+            drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+        }
+        assert_eq!(rt.enter(|| value.get()), "AA");
+
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            sync_pending_fonts(&text, &mut renderer).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let img_text = renderer.readback_rgba(target).unwrap();
+        let glyph_visible =
+            (20..50).any(|x| (14..46).any(|y| img_text.pixel(x, y) == Some([245, 245, 250, 255])));
+        assert!(
+            glyph_visible,
+            "expected rendered foreground glyph pixels after typing into TextInput"
         );
     }
 }

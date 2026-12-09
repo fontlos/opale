@@ -139,6 +139,7 @@ impl UiTree {
                 modifiers,
                 ..
             } => {
+                let prev_focused = self.focused;
                 let target = self
                     .pointer_captures
                     .get(pointer)
@@ -146,6 +147,9 @@ impl UiTree {
                     .filter(|&id| self.nodes.contains(id))
                     .or_else(|| self.hit_test(*position));
                 let Some(target) = target else {
+                    if prev_focused.is_some() {
+                        self.set_focus(window_id, &viewport, None, commands);
+                    }
                     return false;
                 };
                 let ui_event = UiEvent::PointerDown {
@@ -155,7 +159,16 @@ impl UiTree {
                     position: *position,
                     modifiers: *modifiers,
                 };
-                self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
+                let handled =
+                    self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands);
+                // 若点击落在当前焦点节点子树之外且目标未主动接管焦点, 自动清除旧焦点 (触发 FocusOut).
+                if let Some(prev) = prev_focused
+                    && self.focused == Some(prev)
+                    && !self.ancestor_path(target).contains(&prev)
+                {
+                    self.set_focus(window_id, &viewport, None, commands);
+                }
+                handled
             }
             PlatformEvent::PointerUp {
                 pointer,

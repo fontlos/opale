@@ -372,3 +372,55 @@ fn tab_focus_traversal_and_ime_delivery_to_focused_node() {
         ]
     );
 }
+
+#[test]
+fn pointer_down_outside_focused_node_clears_focus() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Flex::row());
+    let input = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("input", Rc::clone(&log))
+                .with_size(40.0, 20.0)
+                .focusable(),
+        )
+        .expect("root exists");
+    let _other = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("other", Rc::clone(&log)).with_size(40.0, 20.0),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    tree.set_focus(win(), &vp, Some(input), &mut commands);
+    assert_eq!(tree.focused(), Some(input));
+
+    // 点击焦点节点自身保持焦点不变.
+    let down_inside = PlatformEvent::PointerDown {
+        window: win(),
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(10.0, 10.0),
+        modifiers: Modifiers::default(),
+    };
+    tree.dispatch_event(win(), vp, &down_inside, &mut commands);
+    assert_eq!(tree.focused(), Some(input));
+
+    // 点击非可聚焦兄弟节点 -> 自动触发 FocusOut 并清空焦点.
+    let down_outside = PlatformEvent::PointerDown {
+        window: win(),
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(60.0, 10.0),
+        modifiers: Modifiers::default(),
+    };
+    tree.dispatch_event(win(), vp, &down_outside, &mut commands);
+    assert_eq!(tree.focused(), None);
+    assert!(log.borrow().contains(&"input:focus_out".to_owned()));
+}

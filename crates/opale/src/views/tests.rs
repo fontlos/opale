@@ -1,7 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use opale_core::{DirtyFlags, PatchQueue, PhysicalSize, Rect, Role, Viewport};
+use opale_core::{
+    DirtyFlags, ElementState, HostCommand, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey,
+    PatchQueue, PhysicalKey, PhysicalSize, PlatformEvent, Point, PointerButton, PointerId,
+    PointerType, Rect, Role, Viewport, WindowId,
+};
 use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
 use opale_scene::{Color, hex};
 use opale_text::{FontFamily, TextSystem};
@@ -618,4 +622,263 @@ fn label_color_update_dirties_only_paint_while_text_update_dirties_layout_and_se
     tree.layout(vp());
     let wider_rect = tree.rect(label_id).expect("wider label rect");
     assert!(wider_rect.width() > initial_rect.width() * 3.0);
+}
+
+fn press_key(window: WindowId, logical_key: LogicalKey, text: Option<&str>) -> PlatformEvent {
+    PlatformEvent::KeyInput {
+        window,
+        event: KeyEvent {
+            logical_key,
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: text.map(ToOwned::to_owned),
+        },
+    }
+}
+
+#[test]
+fn text_input_focus_keyboard_editing_and_click_outside_blur() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text = build_deterministic_text_system();
+    let mut value = rt.enter(|| create_signal(String::new()));
+
+    let changes = Rc::new(RefCell::new(Vec::<String>::new()));
+    let submitted = Rc::new(RefCell::new(Vec::<String>::new()));
+    let changes_cb = Rc::clone(&changes);
+    let submitted_cb = Rc::clone(&submitted);
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text, move || {
+        column()
+            .gap(10.0)
+            .child(
+                text_input(value)
+                    .family(FontFamily::named("OpaleTest"))
+                    .font_size(16.0)
+                    .size(180.0, 36.0)
+                    .aria_label("Username")
+                    .on_change(move |s| changes_cb.borrow_mut().push(s.to_owned()))
+                    .on_submit(move |s| submitted_cb.borrow_mut().push(s.to_owned())),
+            )
+            .child(rect().size(180.0, 36.0).background(hex(0x313244)))
+    });
+
+    let win = WindowId::new(1);
+    let vp = Viewport::new(PhysicalSize::new(220, 120), 1.0);
+    tree.layout(vp);
+
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let input_id = tree.children(col_id).expect("col")[0];
+    let mut commands = Vec::new();
+
+    // 1. 点击输入框获取焦点并开启 IME + 报告光标区域.
+    let click_input = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(20.0, 18.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| {
+        tree.dispatch_event(win, vp, &click_input, &mut commands);
+    });
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+
+    assert_eq!(tree.focused(), Some(input_id));
+    assert!(commands.contains(&HostCommand::SetImeAllowed {
+        window: win,
+        allowed: true,
+    }));
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::SetImeArea { window, .. } if *window == win))
+    );
+
+    // 2. 键盘输入 "ABC" -> 左移插入 'X' -> Backspace -> Home + Delete -> End + '!' -> Enter.
+    let sequence = [
+        press_key(win, LogicalKey::Character("A".into()), Some("A")),
+        press_key(win, LogicalKey::Character("B".into()), Some("B")),
+        press_key(win, LogicalKey::Character("C".into()), Some("C")),
+        press_key(win, LogicalKey::Named(NamedKey::ArrowLeft), None),
+        press_key(win, LogicalKey::Character("X".into()), Some("X")),
+        press_key(win, LogicalKey::Named(NamedKey::Backspace), None),
+        press_key(win, LogicalKey::Named(NamedKey::Home), None),
+        press_key(win, LogicalKey::Named(NamedKey::Delete), None),
+        press_key(win, LogicalKey::Named(NamedKey::End), None),
+        press_key(win, LogicalKey::Character("!".into()), Some("!")),
+        // Ctrl+A 组合键不得当作普通字符插入.
+        PlatformEvent::KeyInput {
+            window: win,
+            event: KeyEvent {
+                logical_key: LogicalKey::Character("a".into()),
+                physical_key: PhysicalKey::KeyA,
+                state: ElementState::Pressed,
+                repeat: false,
+                modifiers: Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+                text: Some("a".to_owned()),
+            },
+        },
+        press_key(win, LogicalKey::Named(NamedKey::Enter), Some("\r")),
+    ];
+
+    for ev in &sequence {
+        rt.batch(|| {
+            tree.dispatch_event(win, vp, ev, &mut commands);
+        });
+        drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    }
+
+    assert_eq!(rt.enter(|| value.get()), "BC!");
+    assert_eq!(*submitted.borrow(), vec!["BC!".to_owned()]);
+    assert_eq!(changes.borrow().last().map(String::as_str), Some("BC!"));
+    assert_eq!(
+        tree.semantics(input_id).map(|s| (
+            s.role,
+            s.label.as_deref(),
+            s.value.as_deref(),
+            s.focusable
+        )),
+        Some((Role::TextInput, Some("Username"), Some("BC!"), true))
+    );
+
+    // 3. 外部直接修改 Signal 后回流同步到输入框.
+    rt.batch(|| value.set("OK".to_owned()));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            vp,
+            &press_key(win, LogicalKey::Named(NamedKey::End), None),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            vp,
+            &press_key(win, LogicalKey::Character("2".into()), Some("2")),
+            &mut commands,
+        );
+    });
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(rt.enter(|| value.get()), "OK2");
+
+    // 4. 点击外部非可聚焦兄弟节点 -> 自动失焦并关闭 IME.
+    commands.clear();
+    let click_outside = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(20.0, 60.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| {
+        tree.dispatch_event(win, vp, &click_outside, &mut commands);
+    });
+    assert_eq!(tree.focused(), None);
+    assert!(commands.contains(&HostCommand::SetImeAllowed {
+        window: win,
+        allowed: false,
+    }));
+}
+
+#[test]
+fn text_input_ime_preedit_commit_utf8_backspace_and_blur_cleanup() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text = build_deterministic_text_system();
+    let value = rt.enter(|| create_signal("Hi ".to_owned()));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text, move || {
+        text_input(value)
+            .family(FontFamily::named("OpaleTest"))
+            .font_size(16.0)
+            .size(180.0, 36.0)
+    });
+
+    let win = WindowId::new(1);
+    let vp = Viewport::new(PhysicalSize::new(200, 80), 1.0);
+    tree.layout(vp);
+
+    let input_id = tree.children(tree.root_id()).expect("root")[0];
+    let mut commands = Vec::new();
+    tree.set_focus(win, &vp, Some(input_id), &mut commands);
+
+    // 1. IME Preedit 不得污染已提交的 Signal<String>, 且会刷新 SetImeArea.
+    commands.clear();
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            vp,
+            &PlatformEvent::Ime {
+                window: win,
+                event: ImeEvent::Preedit {
+                    text: "nihao".to_owned(),
+                    cursor: Some((0, 5)),
+                },
+            },
+            &mut commands,
+        );
+    });
+    assert_eq!(rt.enter(|| value.get()), "Hi ");
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::SetImeArea { .. }))
+    );
+
+    // 2. IME Commit 提交中文并推进光标; 随后的 Backspace 按 UTF-8 字符边界安全删除.
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            vp,
+            &PlatformEvent::Ime {
+                window: win,
+                event: ImeEvent::Commit("你好".to_owned()),
+            },
+            &mut commands,
+        );
+    });
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(rt.enter(|| value.get()), "Hi 你好");
+
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            vp,
+            &press_key(win, LogicalKey::Named(NamedKey::Backspace), None),
+            &mut commands,
+        );
+    });
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(rt.enter(|| value.get()), "Hi 你");
+
+    // 3. 未提交的 Preedit 在失焦时被清空且发出 SetImeAllowed(false).
+    commands.clear();
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            vp,
+            &PlatformEvent::Ime {
+                window: win,
+                event: ImeEvent::Preedit {
+                    text: "abc".to_owned(),
+                    cursor: None,
+                },
+            },
+            &mut commands,
+        );
+    });
+    tree.set_focus(win, &vp, None, &mut commands);
+    assert_eq!(rt.enter(|| value.get()), "Hi 你");
+    assert!(commands.contains(&HostCommand::SetImeAllowed {
+        window: win,
+        allowed: false,
+    }));
 }

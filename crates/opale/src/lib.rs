@@ -24,8 +24,8 @@ pub mod view {
     pub use crate::mount::{AnyView, Empty, View};
     pub use crate::prop::{IntoProp, Prop};
     pub use crate::views::{
-        Button, Container, Flex, ForEach, Label, Match, Show, Stack, ViewExt, button, column,
-        container, for_each, label, match_view, rect, row, show, spacer, stack,
+        Button, Container, Flex, ForEach, Label, Match, Show, Stack, TextInput, ViewExt, button,
+        column, container, for_each, label, match_view, rect, row, show, spacer, stack, text_input,
     };
 }
 
@@ -85,7 +85,7 @@ pub mod prelude {
     };
     pub use crate::view::{
         AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, label,
-        match_view, rect, row, show, spacer, stack,
+        match_view, rect, row, show, spacer, stack, text_input,
     };
     pub use crate::window::WindowDescriptor;
 }

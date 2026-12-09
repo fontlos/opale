@@ -9,6 +9,7 @@ mod ext;
 mod for_each;
 mod label;
 mod layout;
+mod text_input;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -20,3 +21,4 @@ pub use ext::ViewExt;
 pub use for_each::{ForEach, for_each};
 pub use label::{Label, label};
 pub use layout::{Flex, Stack, column, row, spacer, stack};
+pub use text_input::{TextInput, text_input};
