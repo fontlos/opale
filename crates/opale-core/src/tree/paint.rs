@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use kurbo::{Affine, Point, Rect};
-use opale_scene::{Scene, SceneFragment};
+use opale_scene::{Layer, Scene, SceneFragment};
 
 use super::UiTree;
-use crate::{DirtyFlags, NodeId, context::PaintCx};
+use crate::{DirtyFlags, NodeId, Widget, context::PaintCx};
 
 impl UiTree {
     /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s
@@ -27,7 +27,7 @@ impl UiTree {
     }
 
     fn paint_subtree_fragment(&mut self, id: NodeId) -> Arc<SceneFragment> {
-        let (local_bounds, mut widget, children, clip) = {
+        let (local_bounds, mut widget, children, clip, visible, opacity) = {
             let Some(node) = self.nodes.get_mut(id) else {
                 return Arc::new(SceneFragment::default());
             };
@@ -40,16 +40,40 @@ impl UiTree {
             }
 
             let local_bounds = Rect::from_origin_size(Point::ZERO, node.size);
+            let visible = node.widget.as_deref().is_none_or(Widget::is_visible);
+            let raw_opacity = node.widget.as_deref().map_or(1.0, Widget::opacity);
+            let opacity = if raw_opacity.is_finite() {
+                raw_opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let clip = node
                 .widget
                 .as_deref()
                 .and_then(|w| w.clip_rect(local_bounds));
             let widget = node.widget.take();
             let children = node.children.clone();
-            (local_bounds, widget, children, clip)
+            (local_bounds, widget, children, clip, visible, opacity)
         };
 
+        // 不可见或组透明度为 0 时直接跳过绘制, 仍保留已有布局占位.
+        if !visible || opacity <= 0.0 {
+            let empty = Arc::new(SceneFragment::default());
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.widget = widget;
+                node.cached_fragment = Some(Arc::clone(&empty));
+                node.dirty
+                    .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+            }
+            return empty;
+        }
+
         let mut local_scene = Scene::new();
+        let has_opacity_layer = opacity < 1.0;
+        if has_opacity_layer {
+            local_scene.push_layer(Layer::new().with_opacity(opacity));
+        }
+
         if let Some(w) = widget.as_mut() {
             let mut cx = PaintCx::new(&mut local_scene, local_bounds);
             w.paint(&mut cx);
@@ -76,6 +100,9 @@ impl UiTree {
         }
 
         if clip.is_some() {
+            local_scene.pop_layer();
+        }
+        if has_opacity_layer {
             local_scene.pop_layer();
         }
 

@@ -241,7 +241,7 @@ mod tests {
     use super::*;
     use crate::mount::mount_root_view;
     use crate::style::Alignment;
-    use crate::view::{button, column, container, label, rect, text_input};
+    use crate::view::{ViewExt, button, column, container, label, rect, text_input};
     use crate::views::tests::build_deterministic_text_system;
 
     #[test]
@@ -559,6 +559,82 @@ mod tests {
         assert!(
             glyph_visible,
             "expected rendered foreground glyph pixels after typing into TextInput"
+        );
+    }
+
+    #[test]
+    fn headless_opacity_and_visible_modifiers_change_offscreen_pixels() {
+        let rt = ReactiveRuntime::new();
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let mut alpha = rt.enter(|| rt.root_scope().create_signal(0.5_f32));
+        let mut shown = rt.enter(|| rt.root_scope().create_signal(true));
+
+        let tree = mount_root_view(&rt, &patches, move || {
+            container().background(Color::BLACK).child(
+                rect()
+                    .size(40.0, 40.0)
+                    .background(Color::from_rgb8(255, 0, 0))
+                    .opacity(alpha)
+                    .visible(shown),
+            )
+        });
+
+        let win = WindowId::new(1);
+        let vp = Viewport::new(PhysicalSize::new(40, 40), 1.0);
+        let mut engine = Engine::new();
+        engine.add_window(win, tree, vp);
+
+        let mut renderer = CpuRenderer::new();
+        let target = renderer.create_offscreen(SurfaceSize::new(40, 40)).unwrap();
+
+        // 1. opacity = 0.5 叠在纯黑背景上 -> R 通道接近 128.
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let half = renderer
+            .readback_rgba(target)
+            .unwrap()
+            .pixel(20, 20)
+            .unwrap();
+        assert!(
+            (120..=136).contains(&half[0]),
+            "expected half-alpha red pixel, got {half:?}"
+        );
+
+        // 2. visible = false -> 跳过绘制, 像素恢复纯黑; 随后恢复 opacity = 1.0 & visible = true -> 纯红.
+        rt.batch(|| shown.set(false));
+        drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        assert_eq!(
+            renderer.readback_rgba(target).unwrap().pixel(20, 20),
+            Some([0, 0, 0, 255])
+        );
+
+        rt.batch(|| {
+            alpha.set(1.0);
+            shown.set(true);
+        });
+        drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        assert_eq!(
+            renderer.readback_rgba(target).unwrap().pixel(20, 20),
+            Some([255, 0, 0, 255])
         );
     }
 }

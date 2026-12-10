@@ -19,6 +19,10 @@ pub(super) struct BoxStyle {
     padding: EdgeInsets,
     width: Option<f64>,
     height: Option<f64>,
+    min_width: Option<f64>,
+    min_height: Option<f64>,
+    max_width: Option<f64>,
+    max_height: Option<f64>,
     alignment: Option<Alignment>,
     cursor: Option<CursorIcon>,
     focusable: bool,
@@ -38,6 +42,10 @@ impl BoxStyle {
             && self.padding == EdgeInsets::ZERO
             && self.width.is_none()
             && self.height.is_none()
+            && self.min_width.is_none()
+            && self.min_height.is_none()
+            && self.max_width.is_none()
+            && self.max_height.is_none()
             && self.alignment.is_none()
             && self.cursor.is_none()
             && !self.focusable
@@ -100,11 +108,11 @@ impl BoxStyle {
 
     pub(super) fn set_width(&mut self, width: impl IntoProp<f64>) {
         match width.into_prop() {
-            Prop::Static(w) => self.width = Some(w.max(0.0)),
+            Prop::Static(w) => self.width = Some(sanitize_dim(w)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
                     cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.width = Some(val.max(0.0));
+                        w.width = Some(sanitize_dim(val));
                     });
                 }));
             }
@@ -113,11 +121,63 @@ impl BoxStyle {
 
     pub(super) fn set_height(&mut self, height: impl IntoProp<f64>) {
         match height.into_prop() {
-            Prop::Static(h) => self.height = Some(h.max(0.0)),
+            Prop::Static(h) => self.height = Some(sanitize_dim(h)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
                     cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.height = Some(val.max(0.0));
+                        w.height = Some(sanitize_dim(val));
+                    });
+                }));
+            }
+        }
+    }
+
+    pub(super) fn set_min_width(&mut self, width: impl IntoProp<f64>) {
+        match width.into_prop() {
+            Prop::Static(w) => self.min_width = Some(sanitize_finite_dim(w)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
+                        w.min_width = Some(sanitize_finite_dim(val));
+                    });
+                }));
+            }
+        }
+    }
+
+    pub(super) fn set_min_height(&mut self, height: impl IntoProp<f64>) {
+        match height.into_prop() {
+            Prop::Static(h) => self.min_height = Some(sanitize_finite_dim(h)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
+                        w.min_height = Some(sanitize_finite_dim(val));
+                    });
+                }));
+            }
+        }
+    }
+
+    pub(super) fn set_max_width(&mut self, width: impl IntoProp<f64>) {
+        match width.into_prop() {
+            Prop::Static(w) => self.max_width = Some(sanitize_dim(w)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
+                        w.max_width = Some(sanitize_dim(val));
+                    });
+                }));
+            }
+        }
+    }
+
+    pub(super) fn set_max_height(&mut self, height: impl IntoProp<f64>) {
+        match height.into_prop() {
+            Prop::Static(h) => self.max_height = Some(sanitize_dim(h)),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
+                        w.max_height = Some(sanitize_dim(val));
                     });
                 }));
             }
@@ -162,6 +222,10 @@ impl BoxStyle {
             padding: self.padding,
             width: self.width,
             height: self.height,
+            min_width: self.min_width,
+            min_height: self.min_height,
+            max_width: self.max_width,
+            max_height: self.max_height,
             alignment: self.alignment,
             cursor: self.cursor,
             focusable: self.focusable,
@@ -252,6 +316,45 @@ macro_rules! impl_box_style_methods {
             self.width(width).height(height)
         }
 
+        /// Set a static or reactive minimum width in logical pixels (reactive updates `LAYOUT | PAINT`).
+        pub fn min_width(mut self, width: impl $crate::prop::IntoProp<f64>) -> Self {
+            self.style.set_min_width(width);
+            self
+        }
+
+        /// Set a static or reactive minimum height in logical pixels (reactive updates `LAYOUT | PAINT`).
+        pub fn min_height(mut self, height: impl $crate::prop::IntoProp<f64>) -> Self {
+            self.style.set_min_height(height);
+            self
+        }
+
+        /// Set a static or reactive maximum width in logical pixels (reactive updates `LAYOUT | PAINT`).
+        pub fn max_width(mut self, width: impl $crate::prop::IntoProp<f64>) -> Self {
+            self.style.set_max_width(width);
+            self
+        }
+
+        /// Set a static or reactive maximum height in logical pixels (reactive updates `LAYOUT | PAINT`).
+        pub fn max_height(mut self, height: impl $crate::prop::IntoProp<f64>) -> Self {
+            self.style.set_max_height(height);
+            self
+        }
+
+        /// Expand horizontally to fill the parent's bounded maximum width.
+        pub fn fill_width(self) -> Self {
+            self.width(f64::INFINITY)
+        }
+
+        /// Expand vertically to fill the parent's bounded maximum height.
+        pub fn fill_height(self) -> Self {
+            self.height(f64::INFINITY)
+        }
+
+        /// Expand to fill the parent's bounded width and height.
+        pub fn fill(self) -> Self {
+            self.fill_width().fill_height()
+        }
+
         /// Set the cursor icon shown while hovering this container.
         pub fn cursor(mut self, cursor: opale_core::CursorIcon) -> Self {
             self.style.set_cursor(cursor);
@@ -291,3 +394,11 @@ macro_rules! impl_box_style_methods {
 }
 
 pub(super) use impl_box_style_methods;
+
+fn sanitize_dim(v: f64) -> f64 {
+    if v.is_nan() { 0.0 } else { v.max(0.0) }
+}
+
+fn sanitize_finite_dim(v: f64) -> f64 {
+    if v.is_finite() { v.max(0.0) } else { 0.0 }
+}

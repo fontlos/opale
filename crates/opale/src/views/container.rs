@@ -20,6 +20,10 @@ pub(super) struct ContainerWidget {
     pub(super) padding: EdgeInsets,
     pub(super) width: Option<f64>,
     pub(super) height: Option<f64>,
+    pub(super) min_width: Option<f64>,
+    pub(super) min_height: Option<f64>,
+    pub(super) max_width: Option<f64>,
+    pub(super) max_height: Option<f64>,
     pub(super) alignment: Option<Alignment>,
     pub(super) cursor: Option<CursorIcon>,
     pub(super) focusable: bool,
@@ -31,18 +35,20 @@ pub(super) struct ContainerWidget {
 
 impl Widget for ContainerWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        let min_w = self
-            .width
-            .map_or(bc.min().width, |w| w.clamp(bc.min().width, bc.max().width));
-        let max_w = self
-            .width
-            .map_or(bc.max().width, |w| w.clamp(bc.min().width, bc.max().width));
-        let min_h = self.height.map_or(bc.min().height, |h| {
-            h.clamp(bc.min().height, bc.max().height)
-        });
-        let max_h = self.height.map_or(bc.max().height, |h| {
-            h.clamp(bc.min().height, bc.max().height)
-        });
+        let (min_w, max_w) = resolve_axis(
+            bc.min().width,
+            bc.max().width,
+            self.width,
+            self.min_width,
+            self.max_width,
+        );
+        let (min_h, max_h) = resolve_axis(
+            bc.min().height,
+            bc.max().height,
+            self.height,
+            self.min_height,
+            self.max_height,
+        );
 
         let own_bc = BoxConstraints::new(Size::new(min_w, min_h), Size::new(max_w, max_h));
         let inner_bc = own_bc.deflate(self.padding);
@@ -62,8 +68,8 @@ impl Widget for ContainerWidget {
 
         let natural = if children.is_empty() {
             own_bc.fill_or(Size::new(
-                self.width.unwrap_or(0.0),
-                self.height.unwrap_or(0.0),
+                self.width.filter(|v| v.is_finite()).unwrap_or(0.0),
+                self.height.filter(|v| v.is_finite()).unwrap_or(0.0),
             ))
         } else if self.alignment.is_some() {
             own_bc.fill_or(Size::new(
@@ -249,4 +255,33 @@ impl View for Container {
         let child_id = self.child.map(|child| child.mount(cx));
         self.style.mount_with_child(cx, child_id)
     }
+}
+
+// 合并父级约束与自身 exact / min / max 覆写, 保持 lo <= hi 且永不向无界父轴输出无限 min.
+fn resolve_axis(
+    bc_min: f64,
+    bc_max: f64,
+    exact: Option<f64>,
+    min_override: Option<f64>,
+    max_override: Option<f64>,
+) -> (f64, f64) {
+    let mut lo = bc_min;
+    let mut hi = bc_max;
+    if let Some(min_v) = min_override {
+        lo = lo.max(min_v);
+    }
+    if let Some(max_v) = max_override {
+        hi = hi.min(max_v);
+    }
+    if let Some(exact_v) = exact {
+        if exact_v.is_finite() {
+            lo = exact_v;
+            hi = exact_v;
+        } else if hi.is_finite() {
+            lo = hi;
+        }
+    }
+    let clamped_hi = hi.clamp(bc_min, bc_max);
+    let clamped_lo = lo.clamp(bc_min, clamped_hi);
+    (clamped_lo, clamped_hi)
 }

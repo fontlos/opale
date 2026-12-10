@@ -882,3 +882,105 @@ fn text_input_ime_preedit_commit_utf8_backspace_and_blur_cleanup() {
         allowed: false,
     }));
 }
+
+#[test]
+fn box_min_max_and_fill_constraints_clamp_layout_cleanly() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut min_h = rt.enter(|| create_signal(24.0_f64));
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        column()
+            .gap(4.0)
+            .child(
+                row()
+                    .min_height(min_h)
+                    .min_width(80.0)
+                    .max_width(120.0)
+                    .child(rect().size(30.0, 12.0)),
+            )
+            .child(container().fill_width().max_width(150.0).height(10.0))
+    });
+
+    tree.layout(vp());
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let items = tree.children(col_id).expect("col").to_vec();
+
+    // 首个 row 子项仅 30x12, 受 min_width(80) 与 min_height(24) 抬升至 80x24.
+    assert_eq!(tree.rect(items[0]), Some(Rect::new(0.0, 0.0, 80.0, 24.0)));
+    // 第二个 container 使用 fill_width() + max_width(150) 在 200 视口下精确为 150x10.
+    assert_eq!(tree.rect(items[1]), Some(Rect::new(0.0, 28.0, 150.0, 38.0)));
+
+    // 响应式修改 min_height -> 标 LAYOUT | PAINT 并更新高度.
+    rt.batch(|| min_h.set(36.0));
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    tree.layout(vp());
+    assert_eq!(tree.rect(items[0]), Some(Rect::new(0.0, 0.0, 80.0, 36.0)));
+}
+
+#[test]
+fn reactive_opacity_and_visible_dirty_only_paint_and_preserve_layout() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut alpha = rt.enter(|| create_signal(1.0_f32));
+    let mut shown = rt.enter(|| create_signal(true));
+    let clicks = Rc::new(Cell::new(0_usize));
+    let clicks_cb = Rc::clone(&clicks);
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        row()
+            .child(
+                button(rect().size(20.0, 20.0))
+                    .size(40.0, 30.0)
+                    .on_click(move || clicks_cb.set(clicks_cb.get() + 1))
+                    .visible(shown)
+                    .opacity(alpha),
+            )
+            .child(rect().size(20.0, 20.0))
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let row_id = tree.children(tree.root_id()).expect("root")[0];
+    let sibling = tree.children(row_id).expect("row")[1];
+    let sibling_rect_before = tree.rect(sibling);
+
+    // 切换 opacity 与 visible 均仅标 PAINT, 绝不标 LAYOUT.
+    rt.batch(|| {
+        alpha.set(0.5);
+        shown.set(false);
+    });
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    // 隐藏后兄弟节点占位纹丝不动 (零 Layout Shift), 且隐藏按钮不可点击.
+    tree.layout(vp());
+    assert_eq!(tree.rect(sibling), sibling_rect_before);
+
+    let mut commands = Vec::new();
+    for ev in [
+        PlatformEvent::PointerDown {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(20.0, 15.0),
+            modifiers: Modifiers::default(),
+        },
+        PlatformEvent::PointerUp {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(20.0, 15.0),
+            modifiers: Modifiers::default(),
+        },
+    ] {
+        rt.batch(|| {
+            tree.dispatch_event(win, vp(), &ev, &mut commands);
+        });
+    }
+    assert_eq!(clicks.get(), 0);
+}

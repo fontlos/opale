@@ -65,8 +65,9 @@ pub mod engine {
     };
     pub use opale_core::{
         Align, BoxConstraints, Clip, DirtyFlags, Engine, EventCx, Expanded, Flex, HostCommand,
-        LayoutCx, NodeId, Padding, PaintCx, PatchQueue, PlatformEvent, Rectangle, Scene,
-        SceneFragment, SizedBox, Stack, TreeMutator, TreePatch, UiTree, Widget, WidgetUpdater,
+        LayoutCx, NodeId, Opacity, Padding, PaintCx, PatchQueue, PlatformEvent, Rectangle, Scene,
+        SceneFragment, SizedBox, Stack, TreeMutator, TreePatch, UiTree, Visibility, Widget,
+        WidgetUpdater,
     };
     pub use opale_text::{LineMetrics, ShapedRun, TextLayout, TextSystem};
 }

@@ -7,12 +7,12 @@ use opale_platform::{
     PhysicalKey, PhysicalSize, PlatformEvent, PointerButton, PointerId, PointerType, Viewport,
     WindowId,
 };
-use opale_scene::Color;
+use opale_scene::{Color, DrawOp, Scene};
 
 use super::UiTree;
 use crate::{
-    BoxConstraints, Clip, DirtyFlags, EventCx, EventPhase, Flex, LayoutCx, Padding, Rectangle,
-    SizedBox, Stack, UiEvent, Widget,
+    BoxConstraints, Clip, DirtyFlags, EventCx, EventPhase, Flex, LayoutCx, Opacity, Padding,
+    Rectangle, SizedBox, Stack, UiEvent, Visibility, Widget,
 };
 
 fn viewport(w: u32, h: u32) -> Viewport {
@@ -423,4 +423,83 @@ fn pointer_down_outside_focused_node_clears_focus() {
     tree.dispatch_event(win(), vp, &down_outside, &mut commands);
     assert_eq!(tree.focused(), None);
     assert!(log.borrow().contains(&"input:focus_out".to_owned()));
+}
+
+#[test]
+fn visibility_preserves_layout_while_skipping_paint_hit_test_and_focus() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Flex::row());
+    let hidden_wrap = tree
+        .add_child(tree.root_id(), Visibility::new(false))
+        .expect("root exists");
+    let hidden_btn = tree
+        .add_child(
+            hidden_wrap,
+            Recorder::new("hidden", Rc::clone(&log))
+                .with_size(40.0, 20.0)
+                .focusable(),
+        )
+        .expect("wrap exists");
+    let visible_btn = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("visible", Rc::clone(&log))
+                .with_size(40.0, 20.0)
+                .focusable(),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+
+    // 隐藏节点依然占据 [0..40, 0..20], 右侧兄弟节点紧随其后位于 [40..80, 0..20].
+    assert_eq!(
+        tree.rect(hidden_btn),
+        Some(kurbo::Rect::new(0.0, 0.0, 40.0, 20.0))
+    );
+    assert_eq!(
+        tree.rect(visible_btn),
+        Some(kurbo::Rect::new(40.0, 0.0, 80.0, 20.0))
+    );
+
+    // 隐藏节点跳过命中测试与 Tab 焦点遍历.
+    assert_eq!(tree.hit_test(Point::new(10.0, 10.0)), None);
+    assert_eq!(tree.hit_test(Point::new(50.0, 10.0)), Some(visible_btn));
+
+    let mut commands = Vec::new();
+    let focused = tree.move_focus(win(), &vp, true, &mut commands);
+    assert_eq!(focused, Some(visible_btn));
+
+    // 隐藏节点不会在 Scene 中产生任何绘制片段.
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    assert!(scene.is_empty());
+}
+
+#[test]
+fn opacity_wraps_child_fragment_in_layer_and_skips_zero() {
+    let mut tree = UiTree::new(Opacity::new(0.5));
+    let _child = tree
+        .add_child(
+            tree.root_id(),
+            Rectangle::new(Color::WHITE).size(20.0, 20.0),
+        )
+        .expect("root exists");
+
+    tree.layout(viewport(40, 40));
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+
+    // 根碎片应包含 PushLayer(opacity = 0.5) -> IncludeFragment -> PopLayer.
+    let DrawOp::IncludeFragment { fragment, .. } = &scene.ops()[0] else {
+        panic!("expected root fragment");
+    };
+    assert!(matches!(
+        fragment.ops(),
+        [
+            DrawOp::PushLayer { layer, .. },
+            DrawOp::IncludeFragment { .. },
+            DrawOp::PopLayer
+        ] if (layer.opacity - 0.5).abs() < 1e-6
+    ));
 }

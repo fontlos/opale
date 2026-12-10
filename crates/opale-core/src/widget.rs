@@ -50,6 +50,19 @@ pub trait Widget {
         None
     }
 
+    /// Whether this widget and its subtree should be painted and participate in hit-testing/focus.
+    ///
+    /// Returning `false` preserves the widget's layout size and position (similar to CSS
+    /// `visibility: hidden`) while skipping painting, pointer hit-testing, and Tab focus.
+    fn is_visible(&self) -> bool {
+        true
+    }
+
+    /// Group opacity multiplier in `0.0..=1.0` applied to this widget and its subtree.
+    fn opacity(&self) -> f32 {
+        1.0
+    }
+
     /// Whether this widget can receive keyboard focus via clicks or Tab traversal.
     fn focusable(&self) -> bool {
         false

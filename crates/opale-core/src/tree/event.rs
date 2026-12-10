@@ -300,6 +300,11 @@ impl UiTree {
         let bounds = node.world_rect();
         let widget = node.widget.as_deref()?;
 
+        // 不可见节点剪枝整棵子树, 防止隐藏控件误响应指针点击.
+        if !widget.is_visible() {
+            return None;
+        }
+
         // 若容器定义了裁切矩形且落点在裁切外, 直接剪枝整棵子树.
         if let Some(clip) = widget.clip_rect(bounds)
             && !clip.contains(point)
@@ -336,6 +341,9 @@ impl UiTree {
         let Some(node) = self.nodes.get(id) else {
             return;
         };
+        if node.widget.as_deref().is_some_and(|w| !w.is_visible()) {
+            return;
+        }
         if node.widget.as_deref().is_some_and(Widget::focusable) {
             out.push(id);
         }
