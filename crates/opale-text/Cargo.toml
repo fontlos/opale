@@ -11,8 +11,9 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["system-fonts"]
+default = ["system-fonts", "complex-scripts"]
 system-fonts = ["parley/system"]
+complex-scripts = ["parley/complex-scripts"]
 
 [dependencies]
 opale-scene = { workspace = true }

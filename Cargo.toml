@@ -12,6 +12,7 @@ members = [
 
     "examples/counter",
     "examples/empty",
+    "examples/todo",
 ]
 resolver = "3"
 

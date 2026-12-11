@@ -87,6 +87,34 @@ fn flex_row_distributes_fixed_gap_and_expanded_children() {
 }
 
 #[test]
+fn expanded_preserves_child_cross_axis_size_when_cross_is_unbounded() {
+    // Column -> Row -> [Expanded(Rectangle 20x42), Fixed 80x42]:
+    // Row 交叉轴 (高度) 无界, Expanded 应透传交叉轴约束保留子控件自然高度 42.
+    let mut tree = UiTree::new(Flex::column().align(AlignItems::Stretch));
+    let row = tree
+        .add_child(tree.root_id(), Flex::row().gap(10.0))
+        .expect("root exists");
+    let exp = tree.add_child(row, Expanded::new(1.0)).expect("row exists");
+    let input_box = tree
+        .add_child(exp, Rectangle::new(Color::WHITE).size(20.0, 42.0))
+        .expect("exp exists");
+    let btn = tree
+        .add_child(row, Rectangle::new(Color::BLACK).size(80.0, 42.0))
+        .expect("row exists");
+
+    tree.layout(viewport(300, 200));
+
+    assert_eq!(
+        tree.rect(input_box),
+        Some(Rect::from_origin_size((0.0, 0.0), (210.0, 42.0)))
+    );
+    assert_eq!(
+        tree.rect(btn),
+        Some(Rect::from_origin_size((220.0, 0.0), (80.0, 42.0)))
+    );
+}
+
+#[test]
 fn flex_column_respects_main_and_cross_alignment() {
     let mut tree = UiTree::new(
         Flex::column()

@@ -32,13 +32,16 @@ impl Default for Expanded {
 
 impl Widget for Expanded {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        let size = bc.fill_or(Size::ZERO);
-        let child_bc = BoxConstraints::tight(size);
+        // Flex 已将主轴钳紧到分配份额, 交叉轴保留父级约束 (可能是无界 inf),
+        // 原样透传 bc 避免交叉轴无界时把子控件高度/宽度错误压扁为 0.
+        let mut max_size = Size::ZERO;
         for child in cx.children() {
-            cx.layout_child(child, child_bc);
+            let size = cx.layout_child(child, bc);
             cx.place_child(child, Point::ZERO);
+            max_size.width = max_size.width.max(size.width);
+            max_size.height = max_size.height.max(size.height);
         }
-        size
+        bc.constrain(max_size)
     }
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
