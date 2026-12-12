@@ -738,3 +738,139 @@ fn try_set_and_try_update_handle_alive_and_disposed_signals_gracefully() {
         assert_eq!(*runs.borrow(), 3);
     });
 }
+
+mod async_tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    use super::*;
+
+    struct CountWaker(AtomicUsize);
+
+    impl CountWaker {
+        fn new() -> Arc<Self> {
+            Arc::new(Self(AtomicUsize::new(0)))
+        }
+
+        fn count(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Wake for CountWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn poll_once(fut: &mut SignalChanged, waker: &Arc<CountWaker>) -> Poll<bool> {
+        let w: Waker = Arc::clone(waker).into();
+        let mut cx = Context::from_waker(&w);
+        Pin::new(fut).poll(&mut cx)
+    }
+
+    #[test]
+    fn signal_changed_wakes_on_write_and_returns_true() {
+        let rt = ReactiveRuntime::new();
+        let waker = CountWaker::new();
+
+        rt.enter(|| {
+            let mut count = create_signal(0_i32);
+            assert_eq!(rt.active_signal_waker_count(), 0);
+
+            let mut fut = count.changed();
+            assert_eq!(poll_once(&mut fut, &waker), Poll::Pending);
+            assert_eq!(rt.active_signal_waker_count(), 1);
+            assert_eq!(waker.count(), 0);
+
+            // set_if_changed 同值写入不应误唤醒等待者.
+            assert!(!count.set_if_changed(0));
+            assert_eq!(waker.count(), 0);
+
+            count.set(1);
+            assert_eq!(waker.count(), 1);
+            assert_eq!(rt.active_signal_waker_count(), 0);
+            assert_eq!(poll_once(&mut fut, &waker), Poll::Ready(true));
+        });
+    }
+
+    #[test]
+    fn signal_changed_resolves_immediately_if_written_before_first_poll() {
+        let rt = ReactiveRuntime::new();
+        let waker = CountWaker::new();
+
+        rt.enter(|| {
+            let mut count = create_signal(1_i32);
+            let mut fut = count.changed();
+            count.set(2);
+            assert_eq!(poll_once(&mut fut, &waker), Poll::Ready(true));
+            assert_eq!(rt.active_signal_waker_count(), 0);
+        });
+    }
+
+    #[test]
+    fn signal_changed_wakes_with_false_when_scope_or_runtime_is_disposed() {
+        let rt = ReactiveRuntime::new();
+        let waker = CountWaker::new();
+
+        rt.enter(|| {
+            let child = current_scope().child();
+            let sig = child.create_signal(42_i32);
+            let mut fut = sig.changed();
+
+            assert_eq!(poll_once(&mut fut, &waker), Poll::Pending);
+            assert_eq!(rt.active_signal_waker_count(), 1);
+
+            child.dispose();
+            assert_eq!(waker.count(), 1);
+            assert_eq!(rt.active_signal_waker_count(), 0);
+            assert_eq!(poll_once(&mut fut, &waker), Poll::Ready(false));
+
+            // 对已销毁信号新建 changed() 应直接就绪返回 false.
+            let mut already_dead = sig.changed();
+            assert_eq!(poll_once(&mut already_dead, &waker), Poll::Ready(false));
+        });
+
+        // 整个 ReactiveRuntime 被 drop 后, 外部持有的 SignalChanged 也安全返回 false.
+        let rt2 = ReactiveRuntime::new();
+        let mut fut2 = rt2.enter(|| create_signal(1_i32).changed());
+        assert_eq!(poll_once(&mut fut2, &waker), Poll::Pending);
+        drop(rt2);
+        assert_eq!(poll_once(&mut fut2, &waker), Poll::Ready(false));
+    }
+
+    #[test]
+    fn dropping_signal_changed_unregisters_waker_even_outside_runtime_enter() {
+        let rt = ReactiveRuntime::new();
+        let waker_a = CountWaker::new();
+        let waker_b = CountWaker::new();
+
+        let (mut sig, mut fut_a, mut fut_b) = rt.enter(|| {
+            let sig = create_signal(0_i32);
+            let fut_a = sig.changed();
+            let fut_b = sig.changed();
+            (sig, fut_a, fut_b)
+        });
+
+        assert_eq!(poll_once(&mut fut_a, &waker_a), Poll::Pending);
+        assert_eq!(poll_once(&mut fut_b, &waker_b), Poll::Pending);
+        assert_eq!(rt.active_signal_waker_count(), 2);
+
+        // 在 ReactiveRuntime::enter 之外 drop fut_a 依然自动清理 waker, 零泄漏.
+        drop(fut_a);
+        assert_eq!(rt.active_signal_waker_count(), 1);
+
+        rt.enter(|| sig.set(1));
+        assert_eq!(waker_a.count(), 0);
+        assert_eq!(waker_b.count(), 1);
+        assert_eq!(poll_once(&mut fut_b, &waker_b), Poll::Ready(true));
+        assert_eq!(rt.active_signal_waker_count(), 0);
+    }
+}

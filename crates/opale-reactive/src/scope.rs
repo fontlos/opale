@@ -97,10 +97,13 @@ impl RuntimeInner {
         let removed_values: Vec<Rc<RefCell<dyn Any>>> = {
             let mut signals = self.signals.borrow_mut();
             signal_keys
-                .into_iter()
-                .filter_map(|key| signals.remove(key).map(|slot| slot.value))
+                .iter()
+                .filter_map(|&key| signals.remove(key).map(|slot| slot.value))
                 .collect()
         };
+
+        // 释放信号槽后唤醒等待这些信号的 async Future, 使它们立刻观测到销毁并返回 false.
+        self.wake_signals_waiters(&signal_keys);
 
         drop(removed_effects);
         drop(removed_memos);

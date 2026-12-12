@@ -12,8 +12,11 @@ use std::rc::Rc;
 
 use crate::ReadSignal;
 use crate::arena::SlotKey;
+use crate::future::SignalChanged;
 use crate::graph::SourceKey;
-use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
+use crate::runtime::{
+    RuntimeId, try_with_active_runtime, try_with_active_runtime_rc, with_active_runtime,
+};
 
 /// A lightweight `Copy` handle to a writable reactive value owned by a [`ScopeId`](crate::ScopeId).
 ///
@@ -218,6 +221,25 @@ impl<T: 'static> Signal<T> {
         })
     }
 
+    /// Return the monotonic write version if alive and its runtime is active.
+    pub fn try_version(self) -> Option<u64> {
+        try_with_active_runtime(self.runtime_id, |rt| {
+            rt.signals.borrow().get(self.key).map(|slot| slot.version)
+        })
+    }
+
+    /// Create a `!Send` future that resolves to `true` on the next write to this
+    /// signal, or `false` if the signal (or its runtime) is disposed.
+    ///
+    /// Dropping the returned [`SignalChanged`] automatically unregisters its waker.
+    pub fn changed(self) -> SignalChanged {
+        try_with_active_runtime_rc(self.runtime_id, |rt| {
+            let version = rt.signals.borrow().get(self.key)?.version;
+            Some(SignalChanged::new(Rc::downgrade(rt), self.key, version))
+        })
+        .unwrap_or_else(|| SignalChanged::disposed(self.key))
+    }
+
     /// Whether this signal is still alive in the active runtime.
     pub fn is_alive(self) -> bool {
         try_with_active_runtime(self.runtime_id, |rt| {
@@ -275,6 +297,7 @@ impl<T: 'static> Signal<T> {
                 .borrow_mut()
                 .propagate_dirty(SourceKey::Signal(self.key));
             rt.maybe_flush();
+            rt.wake_signal_waiters(self.key);
         });
     }
 }
