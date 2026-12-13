@@ -1,6 +1,7 @@
 //! Interactive fine-grained reactive counter and stepped meter example.
 
 use opale::prelude::*;
+use opale::style::{Alignment, BoxShadow, hex};
 
 const MAX_STEPS: usize = 12;
 

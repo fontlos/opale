@@ -18,6 +18,7 @@ render-vello-cpu = [
 ]
 
 [dependencies]
+opale-async = { workspace = true }
 opale-core = { workspace = true }
 opale-host-winit = { workspace = true }
 opale-platform = { workspace = true }

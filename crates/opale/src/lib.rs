@@ -19,6 +19,15 @@ pub use views::ViewExt;
 /// Fine-grained reactive primitives (`Signal`, `Memo`, `ScopeId`, `batch`, and implicit constructors).
 pub use opale_reactive as reactive;
 
+/// UI-thread async tasks, host-backed timers, and cross-thread signal bridges.
+pub mod task {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use opale_async::{BlockingTask, spawn_blocking};
+    pub use opale_async::{
+        SignalSender, Sleep, TaskHandle, create_signal_sender, sleep, spawn_local,
+    };
+}
+
 /// Declarative `View` protocol, unified reactive properties, and built-in views.
 pub mod view {
     pub use crate::mount::{AnyView, Empty, View};
@@ -63,6 +72,7 @@ pub mod engine {
         MountCx, SharedPatchQueue, SharedTextSystem, drain_patches_until_quiescent,
         mount_root_view, mount_root_view_with_text,
     };
+    pub use opale_async::AsyncRuntime;
     pub use opale_core::{
         Align, BoxConstraints, Clip, DirtyFlags, Engine, EventCx, Expanded, Flex, HostCommand,
         LayoutCx, NodeId, Opacity, Padding, PaintCx, PatchQueue, PlatformEvent, Rectangle, Scene,
@@ -75,15 +85,11 @@ pub mod engine {
 /// Curated high-level imports for declarative Opale applications.
 pub mod prelude {
     pub use crate::App;
-    pub use crate::a11y::{Role, Semantics};
     pub use crate::reactive::{
-        Memo, ReadSignal, ScopeId, Signal, batch, create_effect, create_memo, create_signal,
-        current_scope, on_cleanup, provide_context, untracked, use_context,
+        Memo, ReadSignal, Signal, batch, create_effect, create_memo, create_signal,
+        provide_context, use_context,
     };
-    pub use crate::style::{
-        AlignItems, Alignment, BoxShadow, Color, CursorIcon, EdgeInsets, FontFamily, FontStyle,
-        FontWeight, Justify, LineHeight, TextAlign, hex, rgb, rgba,
-    };
+    pub use crate::style::{Color, rgb, rgba};
     pub use crate::view::{
         AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, label,
         match_view, rect, row, show, spacer, stack, text_input,

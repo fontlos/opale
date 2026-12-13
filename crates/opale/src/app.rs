@@ -7,6 +7,7 @@ use std::error::Error;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use opale_async::AsyncRuntime;
 use opale_core::{DirtyFlags, Engine, PatchQueue, UiTree};
 use opale_host_winit::{HostHandler, INITIAL_WINDOW_ID};
 use opale_platform::{
@@ -47,6 +48,7 @@ pub fn sync_pending_fonts(
 pub struct App {
     window: WindowDescriptor,
     runtime: ReactiveRuntime,
+    async_rt: AsyncRuntime,
     patches: SharedPatchQueue,
     text: SharedTextSystem,
     initial_tree: Option<UiTree>,
@@ -61,9 +63,17 @@ pub struct App {
 impl App {
     /// Create a new application with a default window descriptor.
     pub fn new() -> Self {
+        let runtime = ReactiveRuntime::new();
+        let async_rt = AsyncRuntime::new();
+        // 将 AsyncRuntime 挂到根作用域上下文, 使任意挂载视图内可直接调用 spawn_local / sleep / create_signal_sender.
+        runtime.enter(|| {
+            runtime.root_scope().provide_context(async_rt.clone());
+        });
+
         Self {
             window: WindowDescriptor::default(),
-            runtime: ReactiveRuntime::new(),
+            runtime,
+            async_rt,
             patches: Rc::new(RefCell::new(PatchQueue::new())),
             text: Rc::new(RefCell::new(TextSystem::default())),
             initial_tree: None,
@@ -106,7 +116,22 @@ impl App {
         opale_host_winit::run_with(descriptor, self)
     }
 
-    fn flush_reactive_patches(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
+    fn pump_async_and_patches(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
+        // 交替驱动异步任务与结构补丁直到静止: 保证 Show/ForEach 新挂载的 spawn_local/sleep 当帧生效.
+        for _ in 0..8 {
+            let did_async = self.runtime.batch(|| self.async_rt.pump(commands));
+            let touched = self.flush_reactive_patches(window_id, commands);
+            if !did_async && touched.is_empty() {
+                break;
+            }
+        }
+    }
+
+    fn flush_reactive_patches(
+        &mut self,
+        window_id: WindowId,
+        commands: &mut Vec<HostCommand>,
+    ) -> DirtyFlags {
         if let Some(tree) = self.engine.tree_mut(window_id) {
             let touched = drain_patches_until_quiescent(&self.runtime, tree, &self.patches);
             if touched.intersects(
@@ -118,6 +143,9 @@ impl App {
             ) {
                 commands.push(HostCommand::RequestRedraw(window_id));
             }
+            touched
+        } else {
+            DirtyFlags::NONE
         }
     }
 }
@@ -130,6 +158,7 @@ impl Default for App {
 
 impl HostHandler for App {
     fn on_ready(&mut self, wake: WakeHandle) {
+        self.async_rt.attach_wake(wake.clone());
         self.wake = Some(wake);
     }
 
@@ -188,13 +217,17 @@ impl HostHandler for App {
             let _ = (window, viewport);
         }
 
+        if let PlatformEvent::TimerFired(timer_id) = &event {
+            self.async_rt.fire_timer(*timer_id);
+        }
+
         // 将单次输入事件的全部信号写入自动合并在一次 batch flush 内.
         self.runtime.batch(|| {
             self.engine.handle_event(&event, commands);
         });
 
         let target_window = event.window_id().unwrap_or(INITIAL_WINDOW_ID);
-        self.flush_reactive_patches(target_window, commands);
+        self.pump_async_and_patches(target_window, commands);
 
         Ok(())
     }

@@ -1,6 +1,7 @@
 //! A minimal declarative Opale window displaying an elevated typography card.
 
 use opale::prelude::*;
+use opale::style::{BoxShadow, hex};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     App::new()

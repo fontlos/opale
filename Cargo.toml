@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/opale",
+    "crates/opale-async",
     "crates/opale-core",
     "crates/opale-host-winit",
     "crates/opale-platform",
@@ -45,6 +46,7 @@ winit = "0.30.13"
 
 # workspace crates
 opale = { path = "crates/opale" }
+opale-async = { path = "crates/opale-async" }
 opale-core = { path = "crates/opale-core" }
 opale-host-winit = { path = "crates/opale-host-winit" }
 opale-platform = { path = "crates/opale-platform" }

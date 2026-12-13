@@ -2,6 +2,7 @@
 //! `min_height`, and `.opacity(...)`.
 
 use opale::prelude::*;
+use opale::style::{BoxShadow, hex};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TodoItem {
