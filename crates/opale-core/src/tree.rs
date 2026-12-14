@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use kurbo::{Point, Rect, Size};
-use opale_platform::PointerId;
+use opale_platform::event::PointerId;
 use opale_scene::SceneFragment;
 
 use crate::{

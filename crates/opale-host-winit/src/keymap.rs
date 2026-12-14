@@ -1,6 +1,7 @@
 //! Keyboard and cursor lookup tables translating `winit` enums into `opale-platform` contracts.
 
-use opale_platform::{CursorIcon, LogicalKey, NamedKey, PhysicalKey};
+use opale_platform::command::CursorIcon;
+use opale_platform::event::{LogicalKey, NamedKey, PhysicalKey};
 use winit::keyboard::{
     Key as WinitKey, KeyCode, NamedKey as WinitNamedKey, PhysicalKey as WinitPhysicalKey,
 };

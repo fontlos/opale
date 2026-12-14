@@ -1,6 +1,6 @@
 //! Concise CSS-style color constructors built on [`peniko::Color`].
 
-use peniko::Color;
+pub use peniko::Color;
 
 /// Create an opaque sRGB [`Color`] from 8-bit red, green, and blue channels.
 pub const fn rgb(r: u8, g: u8, b: u8) -> Color {

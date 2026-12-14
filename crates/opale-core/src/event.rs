@@ -1,7 +1,7 @@
 //! UI-level dispatched events and three-phase propagation descriptors.
 
 use kurbo::Point;
-use opale_platform::{
+use opale_platform::event::{
     ImeEvent, KeyEvent, Modifiers, PointerButton, PointerId, PointerType, ScrollDelta,
 };
 

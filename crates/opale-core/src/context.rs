@@ -1,7 +1,9 @@
 //! Scoped contexts passed to widgets during layout, painting, and event routing.
 
 use kurbo::{Point, Rect, Size};
-use opale_platform::{CursorIcon, HostCommand, PointerId, Viewport, WindowId};
+use opale_platform::command::CursorIcon;
+use opale_platform::event::PointerId;
+use opale_platform::{HostCommand, Viewport, WindowId};
 use opale_scene::Scene;
 
 use crate::{BoxConstraints, DirtyFlags, EventPhase, NodeId, UiTree};

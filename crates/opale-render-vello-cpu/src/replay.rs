@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+use opale_scene::resource::{FontId, ImageId, PathId, PositionedGlyph};
 use opale_scene::{
-    Affine, BezPath, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, FontId, ImageId,
-    PathId, PositionedGlyph, Rect, RoundedRect, RoundedRectRadii, Scene, SceneFragment, Stroke,
+    Affine, BezPath, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, Rect,
+    RoundedRect, RoundedRectRadii, Scene, SceneFragment, Stroke,
 };
 use vello_cpu::kurbo::Shape;
 use vello_cpu::peniko::FontData as VelloFontData;

@@ -42,7 +42,8 @@ pub mod view {
 pub mod style {
     pub use opale_core::{AlignItems, Alignment, Axis, CursorIcon, EdgeInsets, Justify};
     pub use opale_core::{Point, Rect, Size};
-    pub use opale_scene::{BoxShadow, Color, Vec2, hex, rgb, rgba};
+    pub use opale_scene::color::{Color, hex, rgb, rgba};
+    pub use opale_scene::{BoxShadow, Vec2};
     pub use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextStyle};
 }
 

@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use opale_scene::{Affine, FontData, FontId, PositionedGlyph, Size};
+use opale_scene::resource::{FontData, FontId, PositionedGlyph};
+use opale_scene::{Affine, Size};
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use parley::{
     AlignmentOptions, FontContext, FontData as ParleyFontData, Layout, LayoutContext,

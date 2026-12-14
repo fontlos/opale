@@ -3,7 +3,7 @@
 use kurbo::{Rect, RoundedRect, Vec2};
 use peniko::{BlendMode, Color};
 
-use crate::PathId;
+use crate::resource::PathId;
 
 /// A drop or inset shadow attached to a rounded rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -7,7 +7,7 @@ use opale_core::{
     PointerType, Rect, Role, Viewport, WindowId,
 };
 use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
-use opale_scene::{Color, hex};
+use opale_scene::color::{Color, hex};
 use opale_text::{FontFamily, TextSystem};
 
 use super::*;

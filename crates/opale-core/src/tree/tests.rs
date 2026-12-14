@@ -2,11 +2,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kurbo::{Point, Size};
-use opale_platform::{
-    CursorIcon, ElementState, HostCommand, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey,
-    PhysicalKey, PhysicalSize, PlatformEvent, PointerButton, PointerId, PointerType, Viewport,
-    WindowId,
+use opale_platform::command::CursorIcon;
+use opale_platform::event::{
+    ElementState, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey, PointerButton,
+    PointerId, PointerType,
 };
+use opale_platform::window::PhysicalSize;
+use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 use opale_scene::{Color, DrawOp, Scene};
 
 use super::UiTree;

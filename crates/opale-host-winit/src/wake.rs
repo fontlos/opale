@@ -1,6 +1,6 @@
 //! Cross-thread event-loop wake bridge backed by `winit::event_loop::EventLoopProxy`.
 
-use opale_platform::WakeBackend;
+use opale_platform::wake::WakeBackend;
 use winit::event_loop::EventLoopProxy;
 
 #[derive(Clone, Copy, Debug)]

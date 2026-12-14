@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use opale_platform::{HostCommand, TimerId, WakeBackend, WakeHandle};
+use opale_platform::command::TimerId;
+use opale_platform::wake::WakeBackend;
+use opale_platform::{HostCommand, WakeHandle};
 use opale_reactive::{
     ReactiveRuntime, create_effect, create_signal, current_scope, provide_context,
 };

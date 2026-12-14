@@ -6,7 +6,8 @@ mod theme;
 
 use kurbo::Point;
 
-use crate::{TimerId, Viewport, WindowId};
+use crate::command::TimerId;
+use crate::{Viewport, WindowId};
 
 pub use keyboard::{ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey};
 pub use pointer::{PointerButton, PointerId, PointerType, ScrollDelta};
@@ -207,7 +208,7 @@ impl PlatformEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PhysicalSize;
+    use crate::window::PhysicalSize;
 
     #[test]
     fn modifiers_primary_switches_between_macos_and_other_platforms() {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use opale_platform::NativeWindow;
-use opale_scene::{FontData, FontId, ImageData, ImageId};
+use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
 
 use crate::{
     Capabilities, Frame, OffscreenId, RenderError, RenderTarget, RgbaImage, SurfaceId, SurfaceSize,

@@ -10,7 +10,8 @@ use std::rc::Weak;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use opale_platform::{HostCommand, TimerId};
+use opale_platform::HostCommand;
+use opale_platform::command::TimerId;
 
 use crate::runtime::AsyncRuntimeInner;
 

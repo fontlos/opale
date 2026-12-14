@@ -2,9 +2,8 @@
 
 use std::ops::Range;
 
-use opale_scene::{
-    Affine, Brush, FontId, GlyphRunOptions, Point, PositionedGlyph, Rect, Scene, Size,
-};
+use opale_scene::resource::{FontId, GlyphRunOptions, PositionedGlyph};
+use opale_scene::{Affine, Brush, Point, Rect, Scene, Size};
 use parley::{Affinity, BoundingBox, Cursor, Layout, Selection};
 
 /// A pre-shaped run of positioned glyphs sharing one font face and size.

@@ -1,10 +1,8 @@
 //! Hit-testing, focus traversal, hover synthesis, pointer capture, and 3-phase event dispatch.
 
 use kurbo::Point;
-use opale_platform::{
-    ElementState, HostCommand, LogicalKey, NamedKey, PlatformEvent, PointerId, PointerType,
-    Viewport, WindowId,
-};
+use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerId, PointerType};
+use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 
 use super::UiTree;
 use crate::{EventPhase, NodeId, UiEvent, Widget, context::EventCx};

@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
-use opale_scene::FontId;
+use opale_scene::resource::FontId;
 
 use crate::{OffscreenId, SurfaceId, SurfaceSize};
 

@@ -264,10 +264,12 @@ impl HostHandler for App {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use opale_platform::{
-        ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PhysicalSize, Point,
-        PointerButton, PointerId, PointerType,
+    use opale_platform::Point;
+    use opale_platform::event::{
+        ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PointerButton, PointerId,
+        PointerType,
     };
+    use opale_platform::window::PhysicalSize;
     use opale_scene::Color;
     use opale_text::FontFamily;
 

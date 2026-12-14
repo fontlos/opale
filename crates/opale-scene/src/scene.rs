@@ -6,9 +6,8 @@ use std::sync::Arc;
 use kurbo::{Affine, BezPath, Rect, RoundedRect, Stroke};
 use peniko::{Brush, Fill};
 
-use crate::{
-    BoxShadow, ClipShape, DrawOp, FontId, GlyphRunOptions, ImageId, Layer, PathId, PositionedGlyph,
-};
+use crate::resource::{FontId, GlyphRunOptions, ImageId, PathId, PositionedGlyph};
+use crate::{BoxShadow, ClipShape, DrawOp, Layer};
 
 /// An immutable, thread-safe display list fragment cached for subtree paint reuse.
 #[derive(Clone, Debug, Default, PartialEq)]

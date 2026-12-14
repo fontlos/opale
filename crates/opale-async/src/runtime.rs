@@ -6,7 +6,8 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
-use opale_platform::{HostCommand, TimerId, WakeHandle};
+use opale_platform::command::TimerId;
+use opale_platform::{HostCommand, WakeHandle};
 use opale_reactive::{Signal, use_context};
 
 use crate::executor::{LocalExecutor, TaskHandle};

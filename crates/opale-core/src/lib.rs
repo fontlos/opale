@@ -25,11 +25,13 @@ pub use dirty::DirtyFlags;
 pub use engine::Engine;
 pub use event::{EventPhase, UiEvent};
 pub use kurbo::{Point, Rect, Size};
-pub use opale_platform::{
-    CursorIcon, ElementState, HostCommand, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey,
-    PhysicalKey, PhysicalSize, PlatformEvent, PointerButton, PointerId, PointerType, ScrollDelta,
-    Viewport, WindowDescriptor, WindowId,
+pub use opale_platform::command::CursorIcon;
+pub use opale_platform::event::{
+    ElementState, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey, PointerButton,
+    PointerId, PointerType, ScrollDelta,
 };
+pub use opale_platform::window::PhysicalSize;
+pub use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowDescriptor, WindowId};
 pub use opale_scene::{Color, Scene, SceneFragment};
 pub use patch::{PatchQueue, TreeMutator, TreePatch, WidgetUpdater};
 pub use semantics::{Role, Semantics};

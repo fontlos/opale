@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use super::color::{hex, rgb, rgba};
+use super::resource::{FontData, FontId, GlyphRunOptions, ImageData, PositionedGlyph};
 use super::*;
 
 fn unit_rect() -> Rect {

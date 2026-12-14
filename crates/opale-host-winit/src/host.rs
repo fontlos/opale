@@ -5,9 +5,10 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
+use opale_platform::command::TimerId;
+use opale_platform::window::PhysicalSize;
 use opale_platform::{
-    HostCommand, NativeWindow, PhysicalSize, PlatformEvent, TimerId, Viewport, WindowDescriptor,
-    WindowId,
+    HostCommand, NativeWindow, PlatformEvent, Viewport, WindowDescriptor, WindowId,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize};

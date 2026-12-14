@@ -9,7 +9,8 @@ use opale_core::{
     PointerButton, Rect, Role, Semantics, Size, UiEvent, Widget,
 };
 use opale_reactive::Signal;
-use opale_scene::{Color, RoundedRect, hex};
+use opale_scene::RoundedRect;
+use opale_scene::color::{Color, hex};
 use opale_text::{FontFamily, FontWeight, TextAlign, TextLayout, TextStyle};
 
 use crate::mount::{MountCx, SharedTextSystem, View};

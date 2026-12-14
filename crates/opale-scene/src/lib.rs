@@ -4,22 +4,23 @@
 //! [`SceneFragment`] subtrees) using logical pixel coordinates, and render
 //! backends consume the recorded stream without calling back into the engine.
 //! Both [`Scene`] and [`SceneFragment`] are `Send + Sync`.
+//!
+//! Color helpers live in [`color`] and uploaded/pooled resource descriptors
+//! live in [`resource`], while core display-list primitives are re-exported at
+//! the crate root.
 
-mod color;
-mod layer;
-mod op;
-mod resource;
+pub mod color;
+pub mod layer;
+pub mod op;
+pub mod resource;
 mod scene;
 
 #[cfg(test)]
 mod tests;
 
-pub use color::{hex, rgb, rgba};
+pub use color::Color;
 pub use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, RoundedRectRadii, Size, Stroke, Vec2};
 pub use layer::{BoxShadow, ClipShape, Layer};
 pub use op::DrawOp;
-pub use peniko::{BlendMode, Brush, Color, Fill};
-pub use resource::{
-    FontData, FontId, GlyphRunOptions, ImageData, ImageId, PathId, PositionedGlyph,
-};
+pub use peniko::{BlendMode, Brush, Fill};
 pub use scene::{Scene, SceneFragment};

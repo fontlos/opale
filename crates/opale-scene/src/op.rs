@@ -1,4 +1,4 @@
-//! Drawing instruction enum stored inside [`Scene`](crate::Scene) and [`SceneFragment`](crate::SceneFragment).
+//! Drawing instruction enum stored inside [`Scene`](crate::Scene) and [`SceneFragment`].
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -6,7 +6,8 @@ use std::sync::Arc;
 use kurbo::{Affine, Rect, RoundedRect, Stroke};
 use peniko::{Brush, Fill};
 
-use crate::{BoxShadow, FontId, ImageId, Layer, PathId, SceneFragment};
+use crate::resource::{FontId, ImageId, PathId};
+use crate::{BoxShadow, Layer, SceneFragment};
 
 /// A single self-contained drawing operation in a [`Scene`](crate::Scene) or [`SceneFragment`].
 ///

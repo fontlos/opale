@@ -3,10 +3,12 @@
 //! This module only performs pure data translation so it can be unit-tested
 //! without creating an OS event loop or native window.
 
-use opale_platform::{
-    Appearance, ElementState, ImeEvent, KeyEvent, Modifiers, PhysicalSize, PlatformEvent, Point,
-    PointerButton, PointerId, PointerType, ScrollDelta, SystemTheme, Viewport, WindowId,
+use opale_platform::event::{
+    Appearance, ElementState, ImeEvent, KeyEvent, Modifiers, PointerButton, PointerId, PointerType,
+    ScrollDelta, SystemTheme,
 };
+use opale_platform::window::PhysicalSize;
+use opale_platform::{PlatformEvent, Point, Viewport, WindowId};
 use winit::event::{
     ElementState as WinitElementState, Ime as WinitIme, MouseButton, MouseScrollDelta, TouchPhase,
     WindowEvent,
@@ -245,7 +247,8 @@ fn map_ime(ime: &WinitIme) -> ImeEvent {
 mod tests {
     use super::*;
     use crate::keymap::map_cursor;
-    use opale_platform::{CursorIcon, LogicalKey, NamedKey, PhysicalKey};
+    use opale_platform::command::CursorIcon;
+    use opale_platform::event::{LogicalKey, NamedKey, PhysicalKey};
     use winit::dpi::{PhysicalPosition, PhysicalSize as WinitPhysicalSize};
     use winit::keyboard::{
         Key as WinitKey, KeyCode, NamedKey as WinitNamedKey, PhysicalKey as WinitPhysicalKey,

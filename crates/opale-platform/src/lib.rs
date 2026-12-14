@@ -3,22 +3,20 @@
 //! This leaf crate sits at the bottom of the dependency graph: both the
 //! headless engine (`opale-core`) and platform hosts (such as
 //! `opale-host-winit`) depend downward on `opale-platform`.
+//!
+//! Detailed contracts live in domain submodules ([`command`], [`event`],
+//! [`service`], [`wake`], and [`window`]), while the crate root re-exports the
+//! core top-level contract types.
 
-mod command;
-mod event;
-mod service;
-mod wake;
-mod window;
+pub mod command;
+pub mod event;
+pub mod service;
+pub mod wake;
+pub mod window;
 
-pub use command::{CursorIcon, HostCommand, TimerId};
-pub use event::{
-    Appearance, ElementState, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey,
-    PlatformEvent, PointerButton, PointerId, PointerType, ScrollDelta, SystemTheme,
-};
+pub use command::HostCommand;
+pub use event::PlatformEvent;
 pub use kurbo::{Point, Rect, Size};
-pub use service::{
-    ClipboardService, FileDialogOptions, FileDialogService, FileFilter, NoopPlatformServices,
-    PlatformServices, ServiceCallback, ServiceError, TrayMenuItem, TrayService, UrlService,
-};
-pub use wake::{WakeBackend, WakeHandle};
-pub use window::{NativeWindow, PhysicalSize, Viewport, WindowDescriptor, WindowId};
+pub use service::PlatformServices;
+pub use wake::WakeHandle;
+pub use window::{NativeWindow, Viewport, WindowDescriptor, WindowId};

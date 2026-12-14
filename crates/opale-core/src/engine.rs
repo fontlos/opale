@@ -160,7 +160,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use opale_platform::PhysicalSize;
+    use opale_platform::window::PhysicalSize;
     use opale_scene::Color;
 
     use super::*;

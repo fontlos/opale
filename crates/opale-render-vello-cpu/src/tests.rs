@@ -3,10 +3,10 @@
 use opale_render::{
     Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId, SurfaceSize,
 };
-use opale_scene::{
-    Affine, BoxShadow, Color, FontData, FontId, GlyphRunOptions, ImageData, ImageId, Layer,
-    PositionedGlyph, Rect, RoundedRect, Scene, Vec2,
+use opale_scene::resource::{
+    FontData, FontId, GlyphRunOptions, ImageData, ImageId, PositionedGlyph,
 };
+use opale_scene::{Affine, BoxShadow, Color, Layer, Rect, RoundedRect, Scene, Vec2};
 use vello_cpu::{Level, RenderSettings};
 
 use crate::CpuRenderer;

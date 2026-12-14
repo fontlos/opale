@@ -10,7 +10,7 @@ use opale_render::{
     Capabilities, Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId,
     SurfaceSize,
 };
-use opale_scene::{FontData, FontId, ImageData, ImageId};
+use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
 use vello_cpu::peniko::{Blob, FontData as VelloFontData};
 use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
 
