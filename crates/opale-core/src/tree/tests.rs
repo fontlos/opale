@@ -11,10 +11,11 @@ use opale_platform::window::PhysicalSize;
 use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 use opale_scene::{Color, DrawOp, Scene};
 
-use super::UiTree;
-use crate::{
-    BoxConstraints, Clip, DirtyFlags, EventCx, EventPhase, Flex, LayoutCx, Opacity, Padding,
-    Rectangle, SizedBox, Stack, UiEvent, Visibility, Widget,
+use super::{DirtyFlags, UiTree};
+use crate::event::{EventPhase, UiEvent};
+use crate::layout::BoxConstraints;
+use crate::widget::{
+    Clip, EventCx, Flex, LayoutCx, Opacity, Padding, Rectangle, SizedBox, Stack, Visibility, Widget,
 };
 
 fn viewport(w: u32, h: u32) -> Viewport {

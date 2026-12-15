@@ -14,9 +14,14 @@ use kurbo::{Point, Rect, Size};
 use opale_platform::event::PointerId;
 use opale_scene::SceneFragment;
 
-use crate::{
-    BoxConstraints, DirtyFlags, NodeId, PatchQueue, Semantics, TreePatch, Widget, arena::Arena,
-};
+pub use crate::arena::NodeId;
+pub use crate::dirty::DirtyFlags;
+
+use crate::Widget;
+use crate::a11y::Semantics;
+use crate::arena::Arena;
+use crate::layout::BoxConstraints;
+use crate::patch::{PatchQueue, TreePatch};
 
 struct Node {
     parent: Option<NodeId>,

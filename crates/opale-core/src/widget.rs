@@ -1,13 +1,33 @@
-//! The retained widget protocol driven by native box constraints and 3-phase events.
+//! The retained [`Widget`] protocol, lifecycle contexts, and built-in primitive widgets.
+
+pub(crate) mod align;
+mod clip;
+pub(crate) mod flex;
+mod layer;
+mod padding;
+mod rectangle;
+mod sized_box;
+mod stack;
+
+#[cfg(test)]
+mod tests;
 
 use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use crate::{
-    BoxConstraints, UiEvent,
-    context::{EventCx, LayoutCx, PaintCx},
-};
+pub use crate::context::{EventCx, LayoutCx, PaintCx};
+pub use align::Align;
+pub use clip::Clip;
+pub use flex::{Expanded, Flex};
+pub use layer::{Opacity, Visibility};
+pub use padding::Padding;
+pub use rectangle::Rectangle;
+pub use sized_box::SizedBox;
+pub use stack::Stack;
+
+use crate::UiEvent;
+use crate::layout::BoxConstraints;
 
 /// A retained UI element stored inside [`UiTree`](crate::UiTree).
 ///
@@ -40,7 +60,7 @@ pub trait Widget {
     ///
     /// Visual and interactive widgets default to `bounds.contains(point)`.
     /// Pure layout containers override this to `false` so empty spacing does
-    /// not block hits on underlying siblings in a [`Stack`](crate::Stack).
+    /// not block hits on underlying siblings in a [`Stack`].
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {
         bounds.contains(point)
     }
@@ -68,7 +88,7 @@ pub trait Widget {
         false
     }
 
-    /// Optional flex grow factor consumed by parent [`Flex`](crate::Flex) containers.
+    /// Optional flex grow factor consumed by parent [`Flex`] containers.
     fn flex_factor(&self) -> f64 {
         0.0
     }

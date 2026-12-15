@@ -5,8 +5,9 @@ use std::sync::Arc;
 use kurbo::{Affine, Point, Rect};
 use opale_scene::{Layer, Scene, SceneFragment};
 
-use super::UiTree;
-use crate::{DirtyFlags, NodeId, Widget, context::PaintCx};
+use super::{DirtyFlags, UiTree};
+use crate::context::PaintCx;
+use crate::{NodeId, Widget};
 
 impl UiTree {
     /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s

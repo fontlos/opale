@@ -1,6 +1,9 @@
 //! Interactive declarative [`Button`] view built on [`container`](super::container).
 
-use opale_core::{Alignment, CursorIcon, EdgeInsets, NodeId, Role, Semantics};
+use opale_core::NodeId;
+use opale_core::a11y::{Role, Semantics};
+use opale_core::layout::{Alignment, EdgeInsets};
+use opale_platform::command::CursorIcon;
 use opale_reactive::create_signal;
 use opale_scene::{BoxShadow, Color};
 

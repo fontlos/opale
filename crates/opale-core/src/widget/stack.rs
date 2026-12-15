@@ -4,8 +4,8 @@ use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use super::Alignment;
-use crate::{BoxConstraints, LayoutCx, Widget};
+use crate::layout::{Alignment, BoxConstraints};
+use crate::widget::{LayoutCx, Widget};
 
 /// An overlay layout container that stacks children on top of one another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

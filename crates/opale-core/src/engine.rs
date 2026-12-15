@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 use opale_scene::Scene;
 
-use crate::{DirtyFlags, PatchQueue, UiTree};
+use crate::PatchQueue;
+use crate::tree::{DirtyFlags, UiTree};
 
 struct WindowState {
     tree: UiTree,
@@ -164,7 +165,8 @@ mod tests {
     use opale_scene::Color;
 
     use super::*;
-    use crate::{BoxConstraints, Flex, LayoutCx, PaintCx, Rectangle, Widget};
+    use crate::layout::BoxConstraints;
+    use crate::widget::{Flex, LayoutCx, PaintCx, Rectangle, Widget};
 
     fn vp(w: u32, h: u32) -> Viewport {
         Viewport::new(PhysicalSize::new(w, h), 1.0)

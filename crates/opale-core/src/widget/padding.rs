@@ -4,7 +4,8 @@ use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use crate::{BoxConstraints, EdgeInsets, LayoutCx, Widget};
+use crate::layout::{BoxConstraints, EdgeInsets};
+use crate::widget::{LayoutCx, Widget};
 
 /// A layout container that insets its child by [`EdgeInsets`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

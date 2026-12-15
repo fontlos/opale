@@ -1,6 +1,9 @@
-//! Native box constraints and edge insets for Opale's layout protocol.
+//! Native box constraints, edge insets, and alignment/axis layout types.
 
 use kurbo::Size;
+
+pub use crate::widget::align::Alignment;
+pub use crate::widget::flex::{AlignItems, Axis, Justify};
 
 /// Logical-pixel padding or margin insets on all four edges.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -90,7 +93,7 @@ impl From<(f64, f64)> for EdgeInsets {
 ///
 /// Follows the native box-constraints protocol: parents pass `BoxConstraints`
 /// downward, children return their chosen [`Size`] upward, and parents position
-/// children via [`LayoutCx::place_child`](crate::LayoutCx::place_child).
+/// children via [`LayoutCx::place_child`](crate::widget::LayoutCx::place_child).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxConstraints {
     min: Size,

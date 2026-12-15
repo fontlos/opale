@@ -3,8 +3,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use opale_core::{DirtyFlags, NodeId, PatchQueue, UiTree, Widget};
+use opale_core::layout::BoxConstraints;
+use opale_core::tree::DirtyFlags;
+use opale_core::widget::LayoutCx;
+use opale_core::{NodeId, PatchQueue, UiTree, Widget};
 use opale_reactive::{ReactiveRuntime, ScopeId};
+use opale_scene::{Point, Rect, Size};
 use opale_text::TextSystem;
 
 /// Shared deferred patch queue populated by reactive effects and drained by the engine.
@@ -189,7 +193,7 @@ pub struct Empty;
 
 struct EmptyWidget;
 impl Widget for EmptyWidget {
-    fn hit_test(&self, _bounds: opale_core::Rect, _point: opale_core::Point) -> bool {
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
     }
 }
@@ -219,21 +223,17 @@ impl<V: View> View for Option<V> {
 struct RootHostWidget;
 
 impl Widget for RootHostWidget {
-    fn layout(
-        &mut self,
-        cx: &mut opale_core::LayoutCx<'_>,
-        bc: opale_core::BoxConstraints,
-    ) -> opale_core::Size {
-        let size = bc.fill_or(opale_core::Size::ZERO);
-        let child_bc = opale_core::BoxConstraints::tight(size);
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        let size = bc.fill_or(Size::ZERO);
+        let child_bc = BoxConstraints::tight(size);
         for child in cx.children() {
             cx.layout_child(child, child_bc);
-            cx.place_child(child, opale_core::Point::ZERO);
+            cx.place_child(child, Point::ZERO);
         }
         size
     }
 
-    fn hit_test(&self, _bounds: opale_core::Rect, _point: opale_core::Point) -> bool {
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
     }
 }

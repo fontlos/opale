@@ -40,29 +40,30 @@ pub mod view {
 
 /// Colors, shadows, typography, layout insets, alignment, cursor icons, and 2D geometry types.
 pub mod style {
-    pub use opale_core::{AlignItems, Alignment, Axis, CursorIcon, EdgeInsets, Justify};
-    pub use opale_core::{Point, Rect, Size};
+    pub use opale_core::layout::{AlignItems, Alignment, Axis, EdgeInsets, Justify};
+    pub use opale_platform::command::CursorIcon;
     pub use opale_scene::color::{Color, hex, rgb, rgba};
-    pub use opale_scene::{BoxShadow, Vec2};
+    pub use opale_scene::{BoxShadow, Point, Rect, Size, Vec2};
     pub use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextStyle};
 }
 
 /// Input events, pointer/keyboard descriptors, modifiers, and IME events.
 pub mod event {
-    pub use opale_core::{
-        ElementState, EventPhase, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey,
-        PointerButton, PointerId, PointerType, ScrollDelta, UiEvent,
+    pub use opale_core::event::{EventPhase, UiEvent};
+    pub use opale_platform::event::{
+        ElementState, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey,
+        PointerButton, PointerId, PointerType, ScrollDelta,
     };
 }
 
 /// Window descriptors, identifiers, and viewport/DPI geometry.
 pub mod window {
-    pub use opale_core::{PhysicalSize, Viewport, WindowDescriptor, WindowId};
+    pub use opale_platform::window::{PhysicalSize, Viewport, WindowDescriptor, WindowId};
 }
 
 /// Accessibility semantic roles and metadata.
 pub mod a11y {
-    pub use opale_core::{Role, Semantics};
+    pub use opale_core::a11y::{Role, Semantics};
 }
 
 /// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
@@ -74,12 +75,16 @@ pub mod engine {
         mount_root_view, mount_root_view_with_text,
     };
     pub use opale_async::AsyncRuntime;
-    pub use opale_core::{
-        Align, BoxConstraints, Clip, DirtyFlags, Engine, EventCx, Expanded, Flex, HostCommand,
-        LayoutCx, NodeId, Opacity, Padding, PaintCx, PatchQueue, PlatformEvent, Rectangle, Scene,
-        SceneFragment, SizedBox, Stack, TreeMutator, TreePatch, UiTree, Visibility, Widget,
-        WidgetUpdater,
+    pub use opale_core::Engine;
+    pub use opale_core::layout::BoxConstraints;
+    pub use opale_core::patch::{PatchQueue, TreeMutator, TreePatch, WidgetUpdater};
+    pub use opale_core::tree::{DirtyFlags, NodeId, UiTree};
+    pub use opale_core::widget::{
+        Align, Clip, EventCx, Expanded, Flex, LayoutCx, Opacity, Padding, PaintCx, Rectangle,
+        SizedBox, Stack, Visibility, Widget,
     };
+    pub use opale_platform::{HostCommand, PlatformEvent};
+    pub use opale_scene::{Scene, SceneFragment};
     pub use opale_text::{LineMetrics, ShapedRun, TextLayout, TextSystem};
 }
 

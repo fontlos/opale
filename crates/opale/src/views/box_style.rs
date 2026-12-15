@@ -1,6 +1,9 @@
 //! Shared box-model styling (`BoxStyle`) and builder method macro for declarative containers.
 
-use opale_core::{Alignment, CursorIcon, EdgeInsets, NodeId, Semantics};
+use opale_core::NodeId;
+use opale_core::a11y::Semantics;
+use opale_core::layout::{Alignment, EdgeInsets};
+use opale_platform::command::CursorIcon;
 use opale_scene::{BoxShadow, Color};
 
 use super::container::ContainerWidget;
@@ -294,7 +297,7 @@ macro_rules! impl_box_style_methods {
         }
 
         /// Set inner padding inside this container's border (`f64`, `(h, v)`, or [`EdgeInsets`](crate::style::EdgeInsets)).
-        pub fn padding(mut self, insets: impl Into<opale_core::EdgeInsets>) -> Self {
+        pub fn padding(mut self, insets: impl Into<opale_core::layout::EdgeInsets>) -> Self {
             self.style.set_padding(insets);
             self
         }
@@ -356,7 +359,7 @@ macro_rules! impl_box_style_methods {
         }
 
         /// Set the cursor icon shown while hovering this container.
-        pub fn cursor(mut self, cursor: opale_core::CursorIcon) -> Self {
+        pub fn cursor(mut self, cursor: opale_platform::command::CursorIcon) -> Self {
             self.style.set_cursor(cursor);
             self
         }
@@ -368,7 +371,7 @@ macro_rules! impl_box_style_methods {
         }
 
         /// Attach accessibility [`Semantics`](crate::a11y::Semantics) to this container node.
-        pub fn semantics(mut self, semantics: opale_core::Semantics) -> Self {
+        pub fn semantics(mut self, semantics: opale_core::a11y::Semantics) -> Self {
             self.style.set_semantics(semantics);
             self
         }

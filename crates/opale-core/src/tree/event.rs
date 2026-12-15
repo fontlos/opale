@@ -5,7 +5,9 @@ use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerId, Point
 use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 
 use super::UiTree;
-use crate::{EventPhase, NodeId, UiEvent, Widget, context::EventCx};
+use crate::context::EventCx;
+use crate::event::{EventPhase, UiEvent};
+use crate::{NodeId, Widget};
 
 impl UiTree {
     /// Find the deepest front-most node at `point` (logical window coordinates),

@@ -3,8 +3,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use opale_core::{NodeId, Point, Rect, Widget};
+use opale_core::{NodeId, Widget};
 use opale_reactive::ScopeId;
+use opale_scene::{Point, Rect};
 
 use crate::mount::{AnyView, MountCx, SharedPatchQueue, SharedTextSystem, View};
 

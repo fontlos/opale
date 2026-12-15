@@ -1,6 +1,8 @@
 //! Declarative layout containers (`row`, `column`, `stack`, and `spacer`) with shared box styling.
 
-use opale_core::{AlignItems, Alignment, Flex as CoreFlex, Justify, NodeId, Stack as CoreStack};
+use opale_core::NodeId;
+use opale_core::layout::{AlignItems, Alignment, Justify};
+use opale_core::widget::{Flex as CoreFlex, Stack as CoreStack};
 
 use super::box_style::{BoxStyle, impl_box_style_methods};
 use super::ext::ViewExt;

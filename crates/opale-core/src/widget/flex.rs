@@ -4,7 +4,8 @@ use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use crate::{BoxConstraints, LayoutCx, Widget};
+use crate::layout::BoxConstraints;
+use crate::widget::{LayoutCx, Widget};
 
 /// A wrapper widget that claims proportional remaining space inside a parent [`Flex`].
 #[derive(Clone, Copy, Debug, PartialEq)]

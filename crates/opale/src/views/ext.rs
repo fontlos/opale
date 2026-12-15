@@ -1,8 +1,8 @@
 //! Outer layout, placement, opacity, and visibility modifiers available on every [`View`].
 
-use opale_core::{
-    Align, Alignment, Clip, EdgeInsets, Expanded, NodeId, Opacity, Padding, Visibility, Widget,
-};
+use opale_core::NodeId;
+use opale_core::layout::{Alignment, EdgeInsets};
+use opale_core::widget::{Align, Clip, Expanded, Opacity, Padding, Visibility, Widget};
 
 use crate::mount::{MountCx, View};
 use crate::prop::{IntoProp, Prop};

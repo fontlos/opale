@@ -1,6 +1,6 @@
 //! Unified static-or-reactive property conversion (`Prop<T>` and `IntoProp<T>`).
 
-use opale_core::EdgeInsets;
+use opale_core::layout::EdgeInsets;
 use opale_reactive::{Memo, ReadSignal, Signal};
 use opale_scene::Color;
 

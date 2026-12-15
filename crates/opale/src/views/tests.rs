@@ -1,11 +1,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use opale_core::{
-    DirtyFlags, ElementState, HostCommand, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey,
-    PatchQueue, PhysicalKey, PhysicalSize, PlatformEvent, Point, PointerButton, PointerId,
-    PointerType, Rect, Role, Viewport, WindowId,
+use opale_core::PatchQueue;
+use opale_core::a11y::Role;
+use opale_core::tree::DirtyFlags;
+use opale_platform::event::{
+    ElementState, ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey, PointerButton,
+    PointerId, PointerType,
 };
+use opale_platform::window::PhysicalSize;
+use opale_platform::{HostCommand, PlatformEvent, Point, Rect, Viewport, WindowId};
 use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
 use opale_scene::color::{Color, hex};
 use opale_text::{FontFamily, TextSystem};

@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use opale_async::AsyncRuntime;
-use opale_core::{DirtyFlags, Engine, PatchQueue, UiTree};
+use opale_core::tree::DirtyFlags;
+use opale_core::{Engine, PatchQueue, UiTree};
 use opale_host_winit::{HostHandler, INITIAL_WINDOW_ID};
 use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,

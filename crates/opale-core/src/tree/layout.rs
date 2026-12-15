@@ -3,8 +3,10 @@
 use kurbo::{Point, Rect, Size};
 use opale_platform::Viewport;
 
-use super::UiTree;
-use crate::{BoxConstraints, DirtyFlags, NodeId, Widget, context::LayoutCx};
+use super::{DirtyFlags, UiTree};
+use crate::context::LayoutCx;
+use crate::layout::BoxConstraints;
+use crate::{NodeId, Widget};
 
 impl UiTree {
     /// Lay out the tree against `viewport` using incremental constraint caching.

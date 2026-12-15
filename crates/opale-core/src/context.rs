@@ -6,7 +6,9 @@ use opale_platform::event::PointerId;
 use opale_platform::{HostCommand, Viewport, WindowId};
 use opale_scene::Scene;
 
-use crate::{BoxConstraints, DirtyFlags, EventPhase, NodeId, UiTree};
+use crate::event::EventPhase;
+use crate::layout::BoxConstraints;
+use crate::tree::{DirtyFlags, NodeId, UiTree};
 
 /// Context available while a widget computes its layout and places its children.
 pub struct LayoutCx<'a> {

@@ -5,7 +5,8 @@ use std::any::Any;
 use kurbo::{Point, RoundedRect, Size};
 use opale_scene::Color;
 
-use crate::{BoxConstraints, LayoutCx, PaintCx, Widget};
+use crate::layout::BoxConstraints;
+use crate::widget::{LayoutCx, PaintCx, Widget};
 
 /// A solid or rounded rectangle leaf/container widget.
 #[derive(Clone, Copy, Debug, PartialEq)]

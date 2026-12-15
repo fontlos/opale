@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 
-use opale_core::{AlignItems, Flex, Justify, NodeId};
+use opale_core::NodeId;
+use opale_core::layout::{AlignItems, Justify};
+use opale_core::widget::Flex;
 use opale_reactive::ScopeId;
 
 use super::box_style::{BoxStyle, impl_box_style_methods};

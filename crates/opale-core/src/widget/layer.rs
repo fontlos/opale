@@ -4,7 +4,8 @@ use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use crate::{BoxConstraints, LayoutCx, Widget};
+use crate::layout::BoxConstraints;
+use crate::widget::{LayoutCx, Widget};
 
 /// A layout-transparent wrapper that applies group opacity (`0.0..=1.0`) to its subtree.
 #[derive(Clone, Copy, Debug, PartialEq)]

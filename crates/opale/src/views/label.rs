@@ -2,11 +2,12 @@
 
 use std::any::Any;
 
-use opale_core::{
-    BoxConstraints, DirtyFlags, LayoutCx, NodeId, PaintCx, Point, Rect, Role, Semantics, Size,
-    Widget,
-};
-use opale_scene::Color;
+use opale_core::NodeId;
+use opale_core::a11y::{Role, Semantics};
+use opale_core::layout::BoxConstraints;
+use opale_core::tree::DirtyFlags;
+use opale_core::widget::{LayoutCx, PaintCx, Widget};
+use opale_scene::{Color, Point, Rect, Size};
 use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextLayout, TextStyle};
 
 use crate::mount::{MountCx, SharedTextSystem, View};

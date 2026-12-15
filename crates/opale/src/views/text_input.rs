@@ -3,14 +3,20 @@
 use std::any::Any;
 use std::ops::Range;
 
-use opale_core::{
-    BoxConstraints, CursorIcon, DirtyFlags, EdgeInsets, ElementState, EventCx, EventPhase,
-    HostCommand, ImeEvent, KeyEvent, LayoutCx, LogicalKey, NamedKey, NodeId, PaintCx, Point,
-    PointerButton, Rect, Role, Semantics, Size, UiEvent, Widget,
+use opale_core::NodeId;
+use opale_core::a11y::{Role, Semantics};
+use opale_core::event::{EventPhase, UiEvent};
+use opale_core::layout::{BoxConstraints, EdgeInsets};
+use opale_core::tree::DirtyFlags;
+use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
+use opale_platform::HostCommand;
+use opale_platform::command::CursorIcon;
+use opale_platform::event::{
+    ElementState, ImeEvent, KeyEvent, LogicalKey, NamedKey, PointerButton,
 };
 use opale_reactive::Signal;
-use opale_scene::RoundedRect;
 use opale_scene::color::{Color, hex};
+use opale_scene::{Point, Rect, RoundedRect, Size};
 use opale_text::{FontFamily, FontWeight, TextAlign, TextLayout, TextStyle};
 
 use crate::mount::{MountCx, SharedTextSystem, View};

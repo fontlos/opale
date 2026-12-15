@@ -1,6 +1,8 @@
 //! Deferred `TreePatch` and `PatchQueue` decoupling reactive effects from `&mut UiTree`.
 
-use crate::{DirtyFlags, NodeId, Semantics, UiTree, Widget};
+use crate::Widget;
+use crate::a11y::Semantics;
+use crate::tree::{DirtyFlags, NodeId, UiTree};
 
 /// A type-erased mutation closure targeting a single widget instance.
 pub type WidgetUpdater = Box<dyn FnOnce(&mut dyn Widget)>;

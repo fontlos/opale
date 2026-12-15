@@ -2,11 +2,13 @@
 
 use std::any::Any;
 
-use opale_core::{
-    Alignment, BoxConstraints, CursorIcon, EdgeInsets, EventCx, EventPhase, LayoutCx, NodeId,
-    PaintCx, Point, PointerButton, Rect, Size, UiEvent, Widget,
-};
-use opale_scene::{BoxShadow, Color, RoundedRect};
+use opale_core::NodeId;
+use opale_core::event::{EventPhase, UiEvent};
+use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
+use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
+use opale_platform::command::CursorIcon;
+use opale_platform::event::PointerButton;
+use opale_scene::{BoxShadow, Color, Point, Rect, RoundedRect, Size};
 
 use super::box_style::{BoxStyle, impl_box_style_methods};
 use crate::mount::{AnyView, MountCx, View};

@@ -4,7 +4,8 @@ use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use crate::{BoxConstraints, LayoutCx, Widget};
+use crate::layout::BoxConstraints;
+use crate::widget::{LayoutCx, Widget};
 
 /// A layout container enforcing an explicit width and/or height on its child.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

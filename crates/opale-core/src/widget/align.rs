@@ -4,7 +4,8 @@ use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
 
-use crate::{BoxConstraints, LayoutCx, Widget};
+use crate::layout::BoxConstraints;
+use crate::widget::{LayoutCx, Widget};
 
 /// Normalized 2D alignment coordinates in `0.0..=1.0` (`0.0` = start, `0.5` = center, `1.0` = end).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

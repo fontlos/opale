@@ -2,10 +2,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use kurbo::{Rect, Size};
+use opale_platform::Viewport;
+use opale_platform::window::PhysicalSize;
 use opale_scene::{Color, DrawOp, Scene};
 
 use super::*;
-use crate::{BoxConstraints, DirtyFlags, LayoutCx, PhysicalSize, UiTree, Viewport, Widget};
+use crate::layout::{AlignItems, Alignment, BoxConstraints, Justify};
+use crate::tree::{DirtyFlags, UiTree};
 
 fn viewport(w: u32, h: u32) -> Viewport {
     Viewport::new(PhysicalSize::new(w, h), 1.0)
