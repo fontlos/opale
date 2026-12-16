@@ -275,8 +275,8 @@ mod tests {
     use opale_text::FontFamily;
 
     use super::*;
+    use crate::layout::Alignment;
     use crate::mount::mount_root_view;
-    use crate::style::Alignment;
     use crate::view::{ViewExt, button, column, container, label, rect, text_input};
     use crate::views::tests::build_deterministic_text_system;
 

@@ -1,8 +1,9 @@
 //! Minimal reactive Todo list example demonstrating `TextInput`, `Label`, `ForEach`,
 //! `min_height`, and `.opacity(...)`.
 
+use opale::color::hex;
 use opale::prelude::*;
-use opale::style::{BoxShadow, hex};
+use opale::style::BoxShadow;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TodoItem {

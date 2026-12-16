@@ -1,9 +1,11 @@
 //! Opale, a fine-grained reactive GUI framework.
 //!
 //! Applications typically import [`prelude`] (`use opale::prelude::*;`) for
-//! declarative views, reactive state, and styling, while specialized types are
-//! organized into layered modules ([`view`], [`reactive`], [`style`],
-//! [`event`], [`window`], [`a11y`], and the low-level [`engine`] escape hatch).
+//! declarative views, reactive state, and core color constructors, while
+//! specialized types are organized into focused domain modules ([`view`],
+//! [`reactive`], [`task`], [`color`], [`text`], [`layout`], [`style`],
+//! [`geometry`], [`event`], [`window`], [`a11y`], and the low-level
+//! [`engine`] escape hatch).
 
 // 组合后端与 feature
 
@@ -38,13 +40,30 @@ pub mod view {
     };
 }
 
-/// Colors, shadows, typography, layout insets, alignment, cursor icons, and 2D geometry types.
-pub mod style {
-    pub use opale_core::layout::{AlignItems, Alignment, Axis, EdgeInsets, Justify};
-    pub use opale_platform::command::CursorIcon;
+/// sRGB colors and CSS-style color constructors.
+pub mod color {
     pub use opale_scene::color::{Color, hex, rgb, rgba};
-    pub use opale_scene::{BoxShadow, Point, Rect, Size, Vec2};
+}
+
+/// Typography and font styling descriptors.
+pub mod text {
     pub use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextStyle};
+}
+
+/// Alignment, axis direction, and box-model edge insets.
+pub mod layout {
+    pub use opale_core::layout::{AlignItems, Alignment, Axis, EdgeInsets, Justify};
+}
+
+/// Visual and interaction styling primitives (box shadows, cursors, and future theme tokens).
+pub mod style {
+    pub use opale_platform::command::CursorIcon;
+    pub use opale_scene::BoxShadow;
+}
+
+/// 2D logical-pixel geometry primitives.
+pub mod geometry {
+    pub use opale_scene::{Point, Rect, Size, Vec2};
 }
 
 /// Input events, pointer/keyboard descriptors, modifiers, and IME events.
@@ -75,14 +94,8 @@ pub mod engine {
         mount_root_view, mount_root_view_with_text,
     };
     pub use opale_async::AsyncRuntime;
-    pub use opale_core::Engine;
     pub use opale_core::layout::BoxConstraints;
-    pub use opale_core::patch::{PatchQueue, TreeMutator, TreePatch, WidgetUpdater};
-    pub use opale_core::tree::{DirtyFlags, NodeId, UiTree};
-    pub use opale_core::widget::{
-        Align, Clip, EventCx, Expanded, Flex, LayoutCx, Opacity, Padding, PaintCx, Rectangle,
-        SizedBox, Stack, Visibility, Widget,
-    };
+    pub use opale_core::{Engine, NodeId, PatchQueue, UiTree, Widget, patch, tree, widget};
     pub use opale_platform::{HostCommand, PlatformEvent};
     pub use opale_scene::{Scene, SceneFragment};
     pub use opale_text::{LineMetrics, ShapedRun, TextLayout, TextSystem};
@@ -91,11 +104,11 @@ pub mod engine {
 /// Curated high-level imports for declarative Opale applications.
 pub mod prelude {
     pub use crate::App;
+    pub use crate::color::{Color, rgb, rgba};
     pub use crate::reactive::{
         Memo, ReadSignal, Signal, batch, create_effect, create_memo, create_signal,
         provide_context, use_context,
     };
-    pub use crate::style::{Color, rgb, rgba};
     pub use crate::view::{
         AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, label,
         match_view, rect, row, show, spacer, stack, text_input,

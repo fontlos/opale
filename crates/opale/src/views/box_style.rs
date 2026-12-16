@@ -296,7 +296,7 @@ macro_rules! impl_box_style_methods {
             self
         }
 
-        /// Set inner padding inside this container's border (`f64`, `(h, v)`, or [`EdgeInsets`](crate::style::EdgeInsets)).
+        /// Set inner padding inside this container's border (`f64`, `(h, v)`, or [`EdgeInsets`](crate::layout::EdgeInsets)).
         pub fn padding(mut self, insets: impl Into<opale_core::layout::EdgeInsets>) -> Self {
             self.style.set_padding(insets);
             self
