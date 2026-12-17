@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use opale_platform::command::TimerId;
 use opale_platform::{HostCommand, WakeHandle};
-use opale_reactive::{Signal, use_context};
+use opale_reactive::{ScopeId, Signal, use_context};
 
+use crate::action::Action;
 use crate::executor::{LocalExecutor, TaskHandle};
 use crate::queue::WakeQueue;
+use crate::resource::Resource;
 use crate::sender::{SignalBridge, SignalSender};
 use crate::timer::{Sleep, TimerDriver};
 
@@ -107,6 +109,45 @@ impl AsyncRuntime {
             .spawn(Rc::downgrade(&self.inner), &self.inner.queue, future)
     }
 
+    pub(crate) fn spawn_in_scope(
+        &self,
+        owner_scope: ScopeId,
+        register_cleanup: bool,
+        future: impl Future<Output = ()> + 'static,
+    ) -> TaskHandle {
+        self.inner.executor.spawn_in_scope(
+            owner_scope,
+            register_cleanup,
+            Rc::downgrade(&self.inner),
+            &self.inner.queue,
+            future,
+        )
+    }
+
+    /// Create a reactive async [`Resource<T>`] bound to `current_scope()` and driven by this runtime.
+    pub fn create_resource<S, T, Fut>(
+        &self,
+        source: impl Fn() -> S + 'static,
+        fetcher: impl FnMut(S) -> Fut + 'static,
+    ) -> Resource<T>
+    where
+        S: PartialEq + Clone + 'static,
+        T: 'static,
+        Fut: Future<Output = T> + 'static,
+    {
+        Resource::new(self.clone(), source, fetcher)
+    }
+
+    /// Create an imperative async [`Action<I, O>`] bound to `current_scope()` and driven by this runtime.
+    pub fn create_action<I, O, Fut>(&self, handler: impl Fn(I) -> Fut + 'static) -> Action<I, O>
+    where
+        I: 'static,
+        O: 'static,
+        Fut: Future<Output = O> + 'static,
+    {
+        Action::new(self.clone(), handler)
+    }
+
     /// Create a host-backed [`Sleep`] future completing after `duration`.
     pub fn sleep(&self, duration: Duration) -> Sleep {
         self.inner
@@ -146,7 +187,7 @@ impl fmt::Debug for AsyncRuntime {
     }
 }
 
-fn current_async_runtime() -> AsyncRuntime {
+pub(crate) fn current_async_runtime() -> AsyncRuntime {
     use_context::<AsyncRuntime>().unwrap_or_else(|| {
         panic!("AsyncRuntime not found in reactive context; provide AsyncRuntime on root scope")
     })

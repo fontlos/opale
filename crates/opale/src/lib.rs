@@ -21,13 +21,14 @@ pub use views::ViewExt;
 /// Fine-grained reactive primitives (`Signal`, `Memo`, `ScopeId`, `batch`, and implicit constructors).
 pub use opale_reactive as reactive;
 
-/// UI-thread async tasks, host-backed timers, and cross-thread signal bridges.
+/// UI-thread async tasks, reactive resources/actions, host-backed timers, and cross-thread signal bridges.
 pub mod task {
+    pub use opale_async::{
+        Action, Resource, SignalSender, Sleep, TaskHandle, create_action, create_resource,
+        create_signal_sender, sleep, spawn_local,
+    };
     #[cfg(not(target_arch = "wasm32"))]
     pub use opale_async::{BlockingTask, spawn_blocking};
-    pub use opale_async::{
-        SignalSender, Sleep, TaskHandle, create_signal_sender, sleep, spawn_local,
-    };
 }
 
 /// Declarative `View` protocol, unified reactive properties, and built-in views.

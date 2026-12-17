@@ -14,7 +14,10 @@ use opale_reactive::{
     ReactiveRuntime, create_effect, create_signal, current_scope, provide_context,
 };
 
-use crate::{AsyncRuntime, SignalSender, create_signal_sender, sleep, spawn_blocking, spawn_local};
+use crate::{
+    AsyncRuntime, SignalSender, create_action, create_resource, create_signal_sender, sleep,
+    spawn_blocking, spawn_local,
+};
 
 struct TestWake {
     count: Arc<AtomicUsize>,
@@ -276,4 +279,261 @@ fn nested_spawn_local_inherits_parent_scope_and_disposes_together() {
     assert_eq!(async_rt.active_task_count(), 0);
     assert_eq!(async_rt.active_timer_count(), 0);
     assert_eq!(*observed_effect_runs.borrow(), 1);
+}
+
+fn collect_scheduled_timers(commands: &[HostCommand]) -> Vec<TimerId> {
+    commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            HostCommand::ScheduleTimer { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn resource_fetches_on_mount_cancels_stale_source_and_deduplicates_equal_source() {
+    let rt = ReactiveRuntime::new();
+    let async_rt = AsyncRuntime::new();
+    let fetch_calls = Rc::new(RefCell::new(Vec::<u32>::new()));
+
+    let (mut query, res) = rt.enter(|| {
+        provide_context(async_rt.clone());
+        let query = create_signal(1_u32);
+        let log = Rc::clone(&fetch_calls);
+        let res = create_resource(
+            move || query.get(),
+            move |id| {
+                log.borrow_mut().push(id);
+                async move {
+                    sleep(Duration::from_millis(100)).await;
+                    format!("item-{id}")
+                }
+            },
+        );
+        (query, res)
+    });
+
+    // 挂载立即进入加载态, 尚未有数据.
+    assert!(rt.enter(|| res.is_loading()));
+    assert_eq!(rt.enter(|| res.get()), None);
+    assert_eq!(*fetch_calls.borrow(), vec![1]);
+
+    let mut commands = Vec::new();
+    rt.batch(|| async_rt.pump(&mut commands));
+    let timers_1 = collect_scheduled_timers(&commands);
+    assert_eq!(timers_1.len(), 1);
+
+    // 写入相同值 (1 -> 1): source 去重, 不触发冗余请求.
+    commands.clear();
+    rt.batch(|| query.set(1));
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(*fetch_calls.borrow(), vec![1]);
+    assert!(commands.is_empty());
+
+    // 切换到新 source (1 -> 2): 取消旧任务并发出 CancelTimer(t1).
+    commands.clear();
+    rt.batch(|| query.set(2));
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(*fetch_calls.borrow(), vec![1, 2]);
+    assert!(commands.contains(&HostCommand::CancelTimer(timers_1[0])));
+    let timers_2 = collect_scheduled_timers(&commands);
+    assert_eq!(timers_2.len(), 1);
+
+    // 即使旧定时器迟到触发也不会覆盖新结果; 新定时器完成才写入 value 并清除 loading.
+    assert!(!async_rt.fire_timer(timers_1[0]));
+    assert!(async_rt.fire_timer(timers_2[0]));
+    commands.clear();
+    rt.batch(|| async_rt.pump(&mut commands));
+
+    assert!(!rt.enter(|| res.is_loading()));
+    assert_eq!(rt.enter(|| res.get()), Some("item-2".to_owned()));
+}
+
+#[test]
+fn resource_stale_while_revalidate_isolates_value_subscribers_and_supports_clear_and_dispose() {
+    let rt = ReactiveRuntime::new();
+    let async_rt = AsyncRuntime::new();
+    let counter = Rc::new(RefCell::new(0_u32));
+    let value_effect_runs = Rc::new(RefCell::new(0_usize));
+    let loading_effect_runs = Rc::new(RefCell::new(0_usize));
+
+    let (child, res) = rt.enter(|| {
+        provide_context(async_rt.clone());
+        let child = current_scope().child();
+        let c = Rc::clone(&counter);
+        let vr = Rc::clone(&value_effect_runs);
+        let lr = Rc::clone(&loading_effect_runs);
+
+        let res = child.run(|| {
+            let res = create_resource(
+                || (),
+                move |()| {
+                    let mut n = c.borrow_mut();
+                    *n += 1;
+                    let version = *n;
+                    async move {
+                        sleep(Duration::from_millis(50)).await;
+                        version
+                    }
+                },
+            );
+
+            let val_sig = res.value();
+            create_effect(move || {
+                let _ = val_sig.get();
+                *vr.borrow_mut() += 1;
+            });
+
+            let load_sig = res.loading();
+            create_effect(move || {
+                let _ = load_sig.get();
+                *lr.borrow_mut() += 1;
+            });
+
+            res
+        });
+
+        (child, res)
+    });
+
+    // 首次挂载: 两个 effect 各跑 1 次.
+    assert_eq!(*value_effect_runs.borrow(), 1);
+    assert_eq!(*loading_effect_runs.borrow(), 1);
+
+    let mut commands = Vec::new();
+    rt.batch(|| async_rt.pump(&mut commands));
+    let t1 = collect_scheduled_timers(&commands)[0];
+    assert!(async_rt.fire_timer(t1));
+    commands.clear();
+    rt.batch(|| async_rt.pump(&mut commands));
+
+    assert_eq!(rt.enter(|| res.get()), Some(1));
+    assert!(!rt.enter(|| res.is_loading()));
+    assert_eq!(*value_effect_runs.borrow(), 2);
+    assert_eq!(*loading_effect_runs.borrow(), 2);
+
+    // 调用 reload(): 保留旧值 Some(1), 只唤醒 loading 订阅方, 绝不唤醒 value 订阅方!
+    commands.clear();
+    rt.batch(|| res.reload());
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(rt.enter(|| res.get()), Some(1));
+    assert!(rt.enter(|| res.is_loading()));
+    assert_eq!(*value_effect_runs.borrow(), 2);
+    assert_eq!(*loading_effect_runs.borrow(), 3);
+
+    // 第 2 轮完成 -> 同时更新 value=Some(2) 和 loading=false.
+    let t2 = collect_scheduled_timers(&commands)[0];
+    assert!(async_rt.fire_timer(t2));
+    commands.clear();
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(rt.enter(|| res.get()), Some(2));
+    assert!(!rt.enter(|| res.is_loading()));
+    assert_eq!(*value_effect_runs.borrow(), 3);
+    assert_eq!(*loading_effect_runs.borrow(), 4);
+
+    // reload_clear(): 清空缓存并重新拉取; 接着 cancel() 应立刻取消并置 loading=false.
+    commands.clear();
+    rt.batch(|| res.reload_clear());
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(rt.enter(|| res.get()), None);
+    assert!(rt.enter(|| res.is_loading()));
+    assert_eq!(async_rt.active_task_count(), 1);
+
+    commands.clear();
+    rt.batch(|| res.cancel());
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert!(!rt.enter(|| res.is_loading()));
+    assert_eq!(async_rt.active_task_count(), 0);
+
+    // 再次 reload 后销毁作用域: 在途任务自动取消, 后续 reload 为安全空操作.
+    commands.clear();
+    rt.batch(|| res.reload());
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(async_rt.active_task_count(), 1);
+
+    rt.enter(|| child.dispose());
+    assert_eq!(async_rt.active_task_count(), 0);
+    assert_eq!(async_rt.active_timer_count(), 0);
+    rt.enter(|| {
+        res.reload();
+        res.clear();
+        res.cancel();
+    });
+    assert_eq!(async_rt.active_task_count(), 0);
+}
+
+#[test]
+fn action_runs_only_on_dispatch_cancels_previous_and_cleans_up_on_dispose() {
+    let rt = ReactiveRuntime::new();
+    let async_rt = AsyncRuntime::new();
+    let value_effect_runs = Rc::new(RefCell::new(0_usize));
+
+    let (child, action) = rt.enter(|| {
+        provide_context(async_rt.clone());
+        let child = current_scope().child();
+        let vr = Rc::clone(&value_effect_runs);
+
+        let action = child.run(|| {
+            let action = create_action(|input: &'static str| async move {
+                sleep(Duration::from_millis(80)).await;
+                format!("done:{input}")
+            });
+            let val_sig = action.value();
+            create_effect(move || {
+                let _ = val_sig.get();
+                *vr.borrow_mut() += 1;
+            });
+            action
+        });
+
+        (child, action)
+    });
+
+    // 挂载时不自动执行.
+    let mut commands = Vec::new();
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert!(!rt.enter(|| action.is_pending()));
+    assert_eq!(rt.enter(|| action.get()), None);
+    assert_eq!(async_rt.active_task_count(), 0);
+    assert_eq!(*value_effect_runs.borrow(), 1);
+
+    // 从根作用域 (模拟 on_click) 触发 dispatch: pending 变 true, value 订阅方不被唤醒.
+    rt.batch(|| action.dispatch("first"));
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert!(rt.enter(|| action.is_pending()));
+    assert_eq!(*value_effect_runs.borrow(), 1);
+    let t1 = collect_scheduled_timers(&commands)[0];
+
+    // 在途期间再次 dispatch: 最新优先, 取消第一次并启动第二次.
+    commands.clear();
+    rt.batch(|| action.dispatch("second"));
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert!(commands.contains(&HostCommand::CancelTimer(t1)));
+    let t2 = collect_scheduled_timers(&commands)[0];
+
+    // 第二次完成 -> 写入 Some("done:second") 且 pending 复位为 false.
+    assert!(async_rt.fire_timer(t2));
+    commands.clear();
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert!(!rt.enter(|| action.is_pending()));
+    assert_eq!(rt.enter(|| action.get()), Some("done:second".to_owned()));
+    assert_eq!(*value_effect_runs.borrow(), 2);
+
+    // clear() 清空结果.
+    rt.batch(|| action.clear());
+    assert_eq!(rt.enter(|| action.get()), None);
+
+    // 在途时销毁 child 作用域: 自动取消且后续 dispatch 为空操作.
+    commands.clear();
+    rt.batch(|| action.dispatch("third"));
+    rt.batch(|| async_rt.pump(&mut commands));
+    assert_eq!(async_rt.active_task_count(), 1);
+
+    rt.enter(|| child.dispose());
+    assert_eq!(async_rt.active_task_count(), 0);
+    assert_eq!(async_rt.active_timer_count(), 0);
+
+    rt.batch(|| action.dispatch("after-dispose"));
+    assert_eq!(async_rt.active_task_count(), 0);
 }

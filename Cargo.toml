@@ -11,6 +11,7 @@ members = [
     "crates/opale-scene",
     "crates/opale-text",
 
+    "examples/async_demo",
     "examples/counter",
     "examples/empty",
     "examples/todo",

@@ -109,10 +109,20 @@ impl LocalExecutor {
         queue: &WakeQueue,
         future: impl Future<Output = ()> + 'static,
     ) -> TaskHandle {
+        self.spawn_in_scope(current_scope(), true, runtime_weak, queue, future)
+    }
+
+    pub(crate) fn spawn_in_scope(
+        &self,
+        owner_scope: ScopeId,
+        register_cleanup: bool,
+        runtime_weak: Weak<AsyncRuntimeInner>,
+        queue: &WakeQueue,
+        future: impl Future<Output = ()> + 'static,
+    ) -> TaskHandle {
         let id = TaskId(self.next_id.get());
         self.next_id.set(id.0.wrapping_add(1).max(1));
 
-        let owner_scope = current_scope();
         let alive = Arc::new(AtomicBool::new(true));
         let finished = Arc::new(AtomicBool::new(false));
         let slot = TaskSlot {
@@ -133,10 +143,12 @@ impl LocalExecutor {
             _not_send_sync: PhantomData,
         };
 
-        let cleanup_handle = handle.clone();
-        owner_scope.on_cleanup(move || {
-            cleanup_handle.cancel();
-        });
+        if register_cleanup {
+            let cleanup_handle = handle.clone();
+            owner_scope.on_cleanup(move || {
+                cleanup_handle.cancel();
+            });
+        }
 
         handle
     }
