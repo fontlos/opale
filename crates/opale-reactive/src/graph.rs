@@ -71,6 +71,7 @@ where
 }
 
 pub(crate) struct MemoNode {
+    pub(crate) owner_scope: SlotKey,
     pub(crate) state: NodeState,
     pub(crate) version: u64,
     pub(crate) dependencies: Vec<(SourceKey, u64)>,
@@ -78,6 +79,7 @@ pub(crate) struct MemoNode {
 }
 
 pub(crate) struct EffectNode {
+    pub(crate) owner_scope: SlotKey,
     pub(crate) order: u64,
     pub(crate) state: NodeState,
     pub(crate) dependencies: Vec<(SourceKey, u64)>,
@@ -108,8 +110,13 @@ impl DepGraph {
         }
     }
 
-    pub(crate) fn insert_memo(&mut self, compute: Rc<RefCell<dyn MemoCompute>>) -> SlotKey {
+    pub(crate) fn insert_memo(
+        &mut self,
+        owner_scope: SlotKey,
+        compute: Rc<RefCell<dyn MemoCompute>>,
+    ) -> SlotKey {
         self.memos.insert(MemoNode {
+            owner_scope,
             state: NodeState::Dirty,
             version: 0,
             dependencies: Vec::new(),
@@ -117,10 +124,15 @@ impl DepGraph {
         })
     }
 
-    pub(crate) fn insert_effect(&mut self, callback: Rc<RefCell<dyn FnMut()>>) -> SlotKey {
+    pub(crate) fn insert_effect(
+        &mut self,
+        owner_scope: SlotKey,
+        callback: Rc<RefCell<dyn FnMut()>>,
+    ) -> SlotKey {
         let order = self.next_effect_order;
         self.next_effect_order = self.next_effect_order.wrapping_add(1);
         let key = self.effects.insert(EffectNode {
+            owner_scope,
             order,
             state: NodeState::Dirty,
             dependencies: Vec::new(),

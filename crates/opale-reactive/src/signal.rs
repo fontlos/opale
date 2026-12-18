@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::cell::RefCell;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::ops::{
     AddAssign, BitAndAssign, BitOrAssign, BitXorAssign, DivAssign, MulAssign, RemAssign, ShlAssign,
@@ -69,6 +70,13 @@ impl<T> PartialEq for Signal<T> {
 }
 
 impl<T> Eq for Signal<T> {}
+
+impl<T> Hash for Signal<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.runtime_id.hash(state);
+        self.key.hash(state);
+    }
+}
 
 impl<T> fmt::Debug for Signal<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -428,6 +436,11 @@ impl Signal<String> {
                 (true, ())
             }
         });
+    }
+
+    /// Return the byte length of the string while subscribing the active observer if any.
+    pub fn len(self) -> usize {
+        self.with(String::len)
     }
 
     /// Return whether the string is empty while subscribing the active observer if any.

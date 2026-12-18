@@ -1,6 +1,7 @@
 //! Type-level read-only reactive [`ReadSignal<T>`] handle unifying [`Signal`] and [`Memo`].
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 use crate::{Memo, Signal};
 
@@ -28,6 +29,16 @@ impl<T> PartialEq for ReadBacking<T> {
 }
 
 impl<T> Eq for ReadBacking<T> {}
+
+impl<T> Hash for ReadBacking<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Signal(sig) => sig.hash(state),
+            Self::Memo(memo) => memo.hash(state),
+        }
+    }
+}
 
 impl<T> fmt::Debug for ReadBacking<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -75,6 +86,12 @@ impl<T> PartialEq for ReadSignal<T> {
 }
 
 impl<T> Eq for ReadSignal<T> {}
+
+impl<T> Hash for ReadSignal<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.backing.hash(state);
+    }
+}
 
 impl<T> fmt::Debug for ReadSignal<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -164,6 +181,42 @@ impl<T: 'static> ReadSignal<T> {
             ReadBacking::Signal(sig) => sig.is_alive(),
             ReadBacking::Memo(memo) => memo.is_alive(),
         }
+    }
+}
+
+impl<T: 'static> ReadSignal<Vec<T>> {
+    /// Return the vector length while subscribing the active observer if any.
+    pub fn len(self) -> usize {
+        self.with(Vec::len)
+    }
+
+    /// Return whether the vector is empty while subscribing the active observer if any.
+    pub fn is_empty(self) -> bool {
+        self.with(Vec::is_empty)
+    }
+}
+
+impl<T: 'static> ReadSignal<Option<T>> {
+    /// Return whether the option is `Some` while subscribing the active observer if any.
+    pub fn is_some(self) -> bool {
+        self.with(Option::is_some)
+    }
+
+    /// Return whether the option is `None` while subscribing the active observer if any.
+    pub fn is_none(self) -> bool {
+        self.with(Option::is_none)
+    }
+}
+
+impl ReadSignal<String> {
+    /// Return the byte length of the string while subscribing the active observer if any.
+    pub fn len(self) -> usize {
+        self.with(String::len)
+    }
+
+    /// Return whether the string is empty while subscribing the active observer if any.
+    pub fn is_empty(self) -> bool {
+        self.with(String::is_empty)
     }
 }
 

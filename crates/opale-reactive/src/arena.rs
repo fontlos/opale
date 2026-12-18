@@ -112,7 +112,6 @@ impl<T> Arena<T> {
         self.get(key).is_some()
     }
 
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.len
     }

@@ -17,6 +17,14 @@ impl Drop for TrackGuard<'_> {
     }
 }
 
+struct OwnerScopeGuard<'a>(&'a RuntimeInner);
+
+impl Drop for OwnerScopeGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.owners.borrow_mut().pop();
+    }
+}
+
 struct FlushGuard<'a>(&'a RuntimeInner);
 
 impl Drop for FlushGuard<'_> {
@@ -95,17 +103,19 @@ impl RuntimeInner {
             return version;
         }
 
-        // 先清旧依赖边并取出计算闭包, 释放 graph 借用后再运行用户闭包.
-        let compute = {
+        // 先清旧依赖边并取出计算闭包, 释放 graph 借用后再切回所属作用域运行用户闭包.
+        let (owner_scope, compute) = {
             let mut graph = self.graph.borrow_mut();
             graph.clear_observer_dependencies(ObserverKey::Memo(key));
             let Some(node) = graph.memos.get(key) else {
                 panic!("cannot access a disposed Memo");
             };
-            Rc::clone(&node.compute)
+            (node.owner_scope, Rc::clone(&node.compute))
         };
 
         let changed = {
+            self.owners.borrow_mut().push(owner_scope);
+            let _owner_guard = OwnerScopeGuard(self);
             self.tracking
                 .borrow_mut()
                 .push(Some(ObserverKey::Memo(key)));
@@ -204,7 +214,7 @@ impl RuntimeInner {
             return;
         }
 
-        let callback = {
+        let (owner_scope, callback) = {
             let mut graph = self.graph.borrow_mut();
             graph.clear_observer_dependencies(ObserverKey::Effect(key));
             let Some(node) = graph.effects.get_mut(key) else {
@@ -212,9 +222,12 @@ impl RuntimeInner {
             };
             // 先标 Clean 再跑闭包: 若闭包内部修改自身依赖的信号, 会重新标 Dirty 并进入下一轮迭代.
             node.state = NodeState::Clean;
-            Rc::clone(&node.callback)
+            (node.owner_scope, Rc::clone(&node.callback))
         };
 
+        // 切回 Effect 原始所属作用域, 保证重跑时 use_context() 与新建资源不漂移到 root_scope.
+        self.owners.borrow_mut().push(owner_scope);
+        let _owner_guard = OwnerScopeGuard(self);
         self.tracking
             .borrow_mut()
             .push(Some(ObserverKey::Effect(key)));

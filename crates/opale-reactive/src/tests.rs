@@ -874,3 +874,131 @@ mod async_tests {
         assert_eq!(rt.active_signal_waker_count(), 0);
     }
 }
+
+#[test]
+fn effect_and_memo_preserve_owner_scope_on_re_evaluation_from_root_scope() {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct ThemeName(&'static str);
+
+    let rt = ReactiveRuntime::new();
+    let seen_by_effect = Rc::new(RefCell::new(Vec::<(&'static str, i32)>::new()));
+    let cleanup_count = Rc::new(RefCell::new(0_usize));
+
+    let (mut trigger, memo, child_scope) = rt.enter(|| {
+        provide_context(ThemeName("root-light"));
+        let trigger = create_signal(1_i32);
+
+        let child = current_scope().child();
+        let seen = Rc::clone(&seen_by_effect);
+        let cleanups = Rc::clone(&cleanup_count);
+
+        let memo = child.run(|| {
+            provide_context(ThemeName("child-dark"));
+
+            // 嵌套子 Memo 在另一作用域读取自身的 context, 验栈式恢复互不干扰.
+            let inner_scope = current_scope().child();
+            let inner_memo = inner_scope.run(|| {
+                provide_context(ThemeName("inner-accent"));
+                create_memo(move || {
+                    let t = use_context::<ThemeName>().expect("inner context");
+                    format!("{}:{}", t.0, trigger.get())
+                })
+            });
+
+            let outer_memo = create_memo(move || {
+                let inner_val = inner_memo.get();
+                let t = use_context::<ThemeName>().expect("child context");
+                format!("{}|{inner_val}", t.0)
+            });
+
+            create_effect(move || {
+                let v = trigger.get();
+                let t = use_context::<ThemeName>().expect("effect child context");
+                seen.borrow_mut().push((t.0, v));
+                // 重跑期间注册的 on_cleanup 应挂到 child 作用域而非泄漏到 root_scope.
+                let c = Rc::clone(&cleanups);
+                on_cleanup(move || {
+                    *c.borrow_mut() += 1;
+                });
+            });
+
+            outer_memo
+        });
+
+        (trigger, memo, child)
+    });
+
+    assert_eq!(
+        rt.enter(|| memo.get()),
+        "child-dark|inner-accent:1".to_owned()
+    );
+    assert_eq!(*seen_by_effect.borrow(), vec![("child-dark", 1)]);
+
+    // 从 root_scope (模拟事件回调) 修改信号触发 Memo 与 Effect 重跑: 必须仍命中 child-dark!
+    rt.batch(|| trigger.set(2));
+    assert_eq!(
+        rt.enter(|| memo.get()),
+        "child-dark|inner-accent:2".to_owned()
+    );
+    assert_eq!(
+        *seen_by_effect.borrow(),
+        vec![("child-dark", 1), ("child-dark", 2)]
+    );
+
+    // 销毁 child_scope 后, 两次 Effect 执行中注册的 on_cleanup 应全部被清理 (未泄漏到 root).
+    rt.enter(|| child_scope.dispose());
+    assert_eq!(*cleanup_count.borrow(), 2);
+}
+
+#[test]
+fn reactive_handles_implement_hash_debug_and_read_only_collection_helpers() {
+    use std::collections::HashSet;
+
+    let rt = ReactiveRuntime::new();
+    let debug_str = format!("{rt:?}");
+    assert!(debug_str.contains("ReactiveRuntime"));
+
+    rt.enter(|| {
+        let mut text = create_signal("hi".to_owned());
+        let mut items = create_signal(vec![1_i32, 2]);
+        let mut opt = create_signal(Some(10_i32));
+        let memo = create_memo(move || text.len());
+
+        // Hash 一致性验证.
+        let mut sig_set = HashSet::new();
+        sig_set.insert(text);
+        assert!(sig_set.contains(&text));
+
+        let mut memo_set = HashSet::new();
+        memo_set.insert(memo);
+        assert!(memo_set.contains(&memo));
+
+        let mut read_set = HashSet::new();
+        read_set.insert(text.read_only());
+        assert!(read_set.contains(&ReadSignal::from(text)));
+
+        // Signal<String>::len 与 ReadSignal 只读集合/Option 快捷方法.
+        let text_ro = text.read_only();
+        let items_ro = items.read_only();
+        let opt_ro = opt.read_only();
+
+        assert_eq!(text.len(), 2);
+        assert_eq!(text_ro.len(), 2);
+        assert!(!text_ro.is_empty());
+        assert_eq!(items_ro.len(), 2);
+        assert!(!items_ro.is_empty());
+        assert!(opt_ro.is_some());
+        assert!(!opt_ro.is_none());
+
+        text.clear();
+        items.clear();
+        let _ = opt.take();
+
+        assert_eq!(text_ro.len(), 0);
+        assert!(text_ro.is_empty());
+        assert_eq!(items_ro.len(), 0);
+        assert!(items_ro.is_empty());
+        assert!(!opt_ro.is_some());
+        assert!(opt_ro.is_none());
+    });
+}

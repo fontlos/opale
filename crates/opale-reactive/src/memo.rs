@@ -1,6 +1,7 @@
 //! Lazy, glitch-free, equality-short-circuiting derived [`Memo<T>`] handle.
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -48,6 +49,13 @@ impl<T> PartialEq for Memo<T> {
 }
 
 impl<T> Eq for Memo<T> {}
+
+impl<T> Hash for Memo<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.runtime_id.hash(state);
+        self.key.hash(state);
+    }
+}
 
 impl<T> fmt::Debug for Memo<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

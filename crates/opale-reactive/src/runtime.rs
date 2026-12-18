@@ -198,7 +198,7 @@ impl RuntimeInner {
             panic!("cannot create memo in a disposed ScopeId");
         };
         let compute: Rc<RefCell<dyn MemoCompute>> = Rc::new(RefCell::new(TypedMemo::new(f)));
-        let key = self.graph.borrow_mut().insert_memo(compute);
+        let key = self.graph.borrow_mut().insert_memo(scope, compute);
         scope_node.memos.push(key);
         key
     }
@@ -210,7 +210,7 @@ impl RuntimeInner {
                 panic!("cannot create effect in a disposed ScopeId");
             };
             let callback: Rc<RefCell<dyn FnMut()>> = Rc::new(RefCell::new(f));
-            let key = self.graph.borrow_mut().insert_effect(callback);
+            let key = self.graph.borrow_mut().insert_effect(scope, callback);
             scope_node.effects.push(key);
             key
         };
@@ -445,6 +445,24 @@ impl ReactiveRuntime {
 impl Default for ReactiveRuntime {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl std::fmt::Debug for ReactiveRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("ReactiveRuntime");
+        s.field("root_scope", &self.root_scope);
+        if let Ok(scopes) = self.inner.scopes.try_borrow() {
+            s.field("scopes", &scopes.len());
+        }
+        if let Ok(signals) = self.inner.signals.try_borrow() {
+            s.field("signals", &signals.len());
+        }
+        if let Ok(graph) = self.inner.graph.try_borrow() {
+            s.field("memos", &graph.memos.len());
+            s.field("effects", &graph.effects.len());
+        }
+        s.finish()
     }
 }
 
