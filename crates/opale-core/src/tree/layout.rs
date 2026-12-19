@@ -4,9 +4,9 @@ use kurbo::{Point, Rect, Size};
 use opale_platform::Viewport;
 
 use super::{DirtyFlags, UiTree};
+use crate::NodeId;
 use crate::context::LayoutCx;
 use crate::layout::BoxConstraints;
-use crate::{NodeId, Widget};
 
 impl UiTree {
     /// Lay out the tree against `viewport` using incremental constraint caching.
@@ -88,10 +88,25 @@ impl UiTree {
     }
 
     pub(crate) fn node_flex_factor(&self, id: NodeId) -> f64 {
-        self.nodes
-            .get(id)
-            .and_then(|node| node.widget.as_deref())
-            .map_or(0.0, Widget::flex_factor)
+        let mut cursor = id;
+        loop {
+            let Some(node) = self.nodes.get(cursor) else {
+                return 0.0;
+            };
+            let Some(widget) = node.widget.as_deref() else {
+                return 0.0;
+            };
+            let flex = widget.flex_factor();
+            if flex > 0.0 {
+                return flex;
+            }
+            // 对 Opacity / Visibility / Clip 等单子节点透明包装器透传内部 flex 权重.
+            if widget.forwards_flex() && node.children.len() == 1 {
+                cursor = node.children[0];
+                continue;
+            }
+            return 0.0;
+        }
     }
 
     fn sync_world_origins(&mut self, id: NodeId, parent_world: Point) {

@@ -11,7 +11,7 @@ use crate::{NodeId, Widget};
 
 impl UiTree {
     /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s
-    /// for subtrees without `PAINT` or `SUBTREE_PAINT` dirty flags.
+    /// for subtrees without `PAINT`, `SUBTREE_PAINT`, or `TRANSFORM` dirty flags.
     pub fn paint(&mut self, scene: &mut Scene) {
         let root_fragment = self.paint_subtree_fragment(self.root);
         let root_origin = self
@@ -32,10 +32,10 @@ impl UiTree {
             let Some(node) = self.nodes.get_mut(id) else {
                 return Arc::new(SceneFragment::default());
             };
-            // 子树绘制缓存命中: 节点与子树均未标绘制脏时直接复用局部 SceneFragment.
+            // 子树绘制缓存命中: 节点与子树均未标绘制/变换脏时直接复用局部 SceneFragment.
             let needs_paint = node
                 .dirty
-                .intersects(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+                .intersects(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::TRANSFORM);
             if !needs_paint && let Some(cached) = &node.cached_fragment {
                 return Arc::clone(cached);
             }
@@ -64,7 +64,7 @@ impl UiTree {
                 node.widget = widget;
                 node.cached_fragment = Some(Arc::clone(&empty));
                 node.dirty
-                    .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+                    .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::TRANSFORM);
             }
             return empty;
         }
@@ -111,7 +111,7 @@ impl UiTree {
         if let Some(node) = self.nodes.get_mut(id) {
             node.cached_fragment = Some(Arc::clone(&fragment));
             node.dirty
-                .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT);
+                .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::TRANSFORM);
         }
         fragment
     }

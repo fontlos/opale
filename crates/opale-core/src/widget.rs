@@ -65,7 +65,8 @@ pub trait Widget {
         bounds.contains(point)
     }
 
-    /// Optional clip rectangle (in logical window coordinates) constraining child hit-testing.
+    /// Optional clip rectangle (in the coordinate space of `bounds`) constraining
+    /// both child painting and pointer hit-testing.
     fn clip_rect(&self, _bounds: Rect) -> Option<Rect> {
         None
     }
@@ -91,6 +92,13 @@ pub trait Widget {
     /// Optional flex grow factor consumed by parent [`Flex`] containers.
     fn flex_factor(&self) -> f64 {
         0.0
+    }
+
+    /// Whether this widget is a layout-transparent single-child wrapper whose
+    /// [`flex_factor`](Self::flex_factor) should be forwarded from its child
+    /// (for example [`Opacity`], [`Visibility`], or [`Clip`]).
+    fn forwards_flex(&self) -> bool {
+        false
     }
 
     /// Optional mutable downcast hook for reactive property patching.

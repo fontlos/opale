@@ -30,13 +30,21 @@ impl SizedBox {
 
     /// Set a fixed logical width.
     pub fn width(mut self, width: f64) -> Self {
-        self.width = Some(width.max(0.0));
+        self.width = Some(if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        });
         self
     }
 
     /// Set a fixed logical height.
     pub fn height(mut self, height: f64) -> Self {
-        self.height = Some(height.max(0.0));
+        self.height = Some(if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        });
         self
     }
 }

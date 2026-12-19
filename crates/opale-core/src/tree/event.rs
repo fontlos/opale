@@ -24,7 +24,7 @@ impl UiTree {
         target: Option<NodeId>,
         commands: &mut Vec<HostCommand>,
     ) {
-        let next = target.filter(|&id| self.nodes.contains(id));
+        let next = target.filter(|&id| self.is_node_visible_in_tree(id));
         if self.focused == next {
             return;
         }
@@ -94,6 +94,13 @@ impl UiTree {
         event: &PlatformEvent,
         commands: &mut Vec<HostCommand>,
     ) -> bool {
+        // 若当前焦点节点或其祖先已变为不可见, 路由新事件前先合成 FocusOut 清空焦点.
+        if let Some(focused) = self.focused
+            && !self.is_node_visible_in_tree(focused)
+        {
+            self.set_focus(window_id, &viewport, None, commands);
+        }
+
         match event {
             PlatformEvent::PointerMove {
                 pointer,
@@ -106,7 +113,7 @@ impl UiTree {
                     .pointer_captures
                     .get(pointer)
                     .copied()
-                    .filter(|&id| self.nodes.contains(id))
+                    .filter(|&id| self.is_node_visible_in_tree(id))
                     .or_else(|| self.hit_test(*position));
 
                 if *pointer == PointerId::PRIMARY {
@@ -144,7 +151,7 @@ impl UiTree {
                     .pointer_captures
                     .get(pointer)
                     .copied()
-                    .filter(|&id| self.nodes.contains(id))
+                    .filter(|&id| self.is_node_visible_in_tree(id))
                     .or_else(|| self.hit_test(*position));
                 let Some(target) = target else {
                     if prev_focused.is_some() {
@@ -182,7 +189,7 @@ impl UiTree {
                     .pointer_captures
                     .get(pointer)
                     .copied()
-                    .filter(|&id| self.nodes.contains(id))
+                    .filter(|&id| self.is_node_visible_in_tree(id))
                     .or_else(|| self.hit_test(*position));
                 let handled = if let Some(target) = target {
                     let ui_event = UiEvent::PointerUp {
@@ -254,7 +261,7 @@ impl UiTree {
             } => {
                 let target = self
                     .focused
-                    .filter(|&id| self.nodes.contains(id))
+                    .filter(|&id| self.is_node_visible_in_tree(id))
                     .unwrap_or(self.root);
                 let ui_event = UiEvent::KeyInput(key_event.clone());
                 let handled =
@@ -278,7 +285,7 @@ impl UiTree {
             PlatformEvent::Ime { event: ime, .. } => {
                 let target = self
                     .focused
-                    .filter(|&id| self.nodes.contains(id))
+                    .filter(|&id| self.is_node_visible_in_tree(id))
                     .unwrap_or(self.root);
                 let ui_event = UiEvent::Ime(ime.clone());
                 self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
@@ -287,7 +294,7 @@ impl UiTree {
                 let ui_event = UiEvent::WindowFocused(*focused);
                 let target = self
                     .focused
-                    .filter(|&id| self.nodes.contains(id))
+                    .filter(|&id| self.is_node_visible_in_tree(id))
                     .unwrap_or(self.root);
                 self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
             }

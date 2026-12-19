@@ -506,3 +506,121 @@ fn opacity_wraps_child_fragment_in_layer_and_skips_zero() {
         ] if (layer.opacity - 0.5).abs() < 1e-6
     ));
 }
+
+#[test]
+fn hiding_focused_node_clears_focus_emits_focus_out_and_blocks_key_and_ime() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Stack::new());
+    let vis = tree
+        .add_child(tree.root_id(), Visibility::new(true))
+        .expect("root exists");
+    let input = tree
+        .add_child(
+            vis,
+            Recorder::new("input", Rc::clone(&log))
+                .with_size(80.0, 30.0)
+                .focusable(),
+        )
+        .expect("vis exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+
+    let mut commands = Vec::new();
+    tree.set_focus(win(), &vp, Some(input), &mut commands);
+    assert_eq!(tree.focused(), Some(input));
+
+    // 通过 Patch 隐藏祖先 Visibility -> focused() 立刻返回 None.
+    let mut queue = crate::PatchQueue::new();
+    queue.update_widget(vis, DirtyFlags::PAINT, |w| {
+        if let Some(v) = w.as_any_mut().and_then(|a| a.downcast_mut::<Visibility>()) {
+            v.set_visible(false);
+        }
+    });
+    tree.apply_patches(&mut queue);
+    assert_eq!(tree.focused(), None);
+
+    // 紧接着到达的 IME 事件应先向隐藏节点合成 FocusOut, 且不再向其投递 IME.
+    log.borrow_mut().clear();
+    let ime = PlatformEvent::Ime {
+        window: win(),
+        event: ImeEvent::Commit("secret".to_owned()),
+    };
+    let handled = tree.dispatch_event(win(), vp, &ime, &mut commands);
+    assert!(!handled);
+    assert_eq!(*log.borrow(), vec!["input:focus_out"]);
+
+    // 尝试对隐藏节点 set_focus 应被拒绝.
+    tree.set_focus(win(), &vp, Some(input), &mut commands);
+    assert_eq!(tree.focused(), None);
+}
+
+#[test]
+fn transform_dirty_flag_invalidates_cached_fragment_and_clears_after_paint() {
+    let paint_count = Rc::new(RefCell::new(0_usize));
+
+    struct CountingPaint(Rc<RefCell<usize>>);
+    impl Widget for CountingPaint {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            bc.constrain(Size::new(20.0, 20.0))
+        }
+        fn paint(&mut self, _cx: &mut crate::widget::PaintCx<'_>) {
+            *self.0.borrow_mut() += 1;
+        }
+    }
+
+    let mut tree = UiTree::new(Stack::new());
+    let leaf = tree
+        .add_child(tree.root_id(), CountingPaint(Rc::clone(&paint_count)))
+        .expect("root exists");
+
+    tree.layout(viewport(40, 40));
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    assert_eq!(*paint_count.borrow(), 1);
+
+    // 再次绘制命中缓存.
+    tree.paint(&mut Scene::new());
+    assert_eq!(*paint_count.borrow(), 1);
+
+    // 仅标 TRANSFORM 脏位 -> 必须触发重绘并在绘制后清除 TRANSFORM.
+    tree.mark_dirty(leaf, DirtyFlags::TRANSFORM);
+    assert!(
+        tree.dirty_flags(leaf)
+            .expect("leaf live")
+            .contains(DirtyFlags::TRANSFORM)
+    );
+    tree.paint(&mut Scene::new());
+    assert_eq!(*paint_count.borrow(), 2);
+    assert!(
+        !tree
+            .dirty_flags(leaf)
+            .expect("leaf live")
+            .contains(DirtyFlags::TRANSFORM)
+    );
+}
+
+#[test]
+fn opacity_visibility_and_clip_wrappers_forward_expanded_flex_factor() {
+    use crate::widget::Expanded;
+
+    let mut tree = UiTree::new(Flex::row());
+    let root = tree.root_id();
+
+    let fixed = tree
+        .add_child(root, Rectangle::new(Color::WHITE).size(40.0, 20.0))
+        .expect("root exists");
+    let clip = tree.add_child(root, Clip::new()).expect("root exists");
+    let vis = tree.add_child(clip, Visibility::new(true)).expect("clip");
+    let op = tree.add_child(vis, Opacity::new(0.5)).expect("vis");
+    let exp = tree.add_child(op, Expanded::new(1.0)).expect("op");
+    let inner = tree
+        .add_child(exp, Rectangle::new(Color::BLACK))
+        .expect("exp");
+
+    tree.layout(viewport(200, 40));
+
+    assert_eq!(tree.rect(fixed).expect("fixed").width(), 40.0);
+    // 透传 Expanded(1.0) 后应占满剩余 160px 宽度, 而不是塌缩为 0.
+    assert_eq!(tree.rect(inner).expect("inner").width(), 160.0);
+}

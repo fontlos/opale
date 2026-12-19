@@ -51,6 +51,10 @@ impl Widget for Opacity {
         false
     }
 
+    fn forwards_flex(&self) -> bool {
+        true
+    }
+
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
         Some(self)
     }
@@ -96,6 +100,10 @@ impl Widget for Visibility {
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
+    }
+
+    fn forwards_flex(&self) -> bool {
+        true
     }
 
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {

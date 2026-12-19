@@ -38,7 +38,17 @@ impl Rectangle {
 
     /// Set an explicit preferred logical size (clamped into parent constraints).
     pub fn size(mut self, width: f64, height: f64) -> Self {
-        self.preferred_size = Some(Size::new(width.max(0.0), height.max(0.0)));
+        let w = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let h = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        self.preferred_size = Some(Size::new(w, h));
         self
     }
 

@@ -120,9 +120,24 @@ impl UiTree {
         Some(&self.nodes.get(id)?.children)
     }
 
-    /// The currently focused node, if any.
-    pub const fn focused(&self) -> Option<NodeId> {
-        self.focused
+    /// The currently focused visible node, if any.
+    pub fn focused(&self) -> Option<NodeId> {
+        self.focused.filter(|&id| self.is_node_visible_in_tree(id))
+    }
+
+    /// Whether `id` and all ancestors up to the root are live and visible.
+    pub(crate) fn is_node_visible_in_tree(&self, id: NodeId) -> bool {
+        let mut cursor = Some(id);
+        while let Some(cur) = cursor {
+            let Some(node) = self.nodes.get(cur) else {
+                return false;
+            };
+            if node.widget.as_deref().is_some_and(|w| !w.is_visible()) {
+                return false;
+            }
+            cursor = node.parent;
+        }
+        true
     }
 
     /// The node currently capturing events for `pointer`, if any.
@@ -269,6 +284,19 @@ impl UiTree {
                     mutator(self);
                     touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
                 }
+            }
+        }
+        if !touched.is_empty() {
+            // 释放指向已隐藏节点的指针捕获, 防止隐藏控件卡死指针输入.
+            let stale: Vec<PointerId> = self
+                .pointer_captures
+                .iter()
+                .filter_map(|(&ptr, &target)| {
+                    (!self.is_node_visible_in_tree(target)).then_some(ptr)
+                })
+                .collect();
+            for ptr in stale {
+                self.pointer_captures.remove(&ptr);
             }
         }
         touched
