@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use opale_platform::command::TimerId;
 use opale_platform::window::PhysicalSize;
@@ -26,12 +26,60 @@ struct WindowEntry {
     input: WindowInputState,
 }
 
+#[derive(Default)]
+struct TimerQueue {
+    timers: HashMap<TimerId, Instant>,
+}
+
+impl TimerQueue {
+    fn schedule(&mut self, id: TimerId, now: Instant, after: Duration) {
+        if let Some(deadline) = now.checked_add(after) {
+            self.timers.insert(id, deadline);
+        } else {
+            // 极端溢出 (例如 Duration::MAX) 视为永不到期, 移除旧定时且不 panic.
+            self.timers.remove(&id);
+        }
+    }
+
+    fn cancel(&mut self, id: TimerId) {
+        self.timers.remove(&id);
+    }
+
+    fn due_candidates(&self, now: Instant) -> Vec<TimerId> {
+        let mut due: Vec<(Instant, TimerId)> = self
+            .timers
+            .iter()
+            .filter_map(|(&id, &deadline)| (deadline <= now).then_some((deadline, id)))
+            .collect();
+        // 按 (到期时间, TimerId) 确定性排序, 避免 HashMap 随机遍历顺序.
+        due.sort_unstable_by_key(|&(deadline, id)| (deadline, id.get()));
+        due.into_iter().map(|(_, id)| id).collect()
+    }
+
+    fn take_if_due(&mut self, id: TimerId, now: Instant) -> bool {
+        if self
+            .timers
+            .get(&id)
+            .is_some_and(|&deadline| deadline <= now)
+        {
+            self.timers.remove(&id);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.timers.values().copied().min()
+    }
+}
+
 pub(crate) struct WinitHost<H> {
     initial_window: WindowDescriptor,
     handler: H,
     windows: HashMap<WindowId, WindowEntry>,
     winit_to_opale: HashMap<winit::window::WindowId, WindowId>,
-    timers: HashMap<TimerId, Instant>,
+    timers: TimerQueue,
     commands: Vec<HostCommand>,
     error: Option<Box<dyn Error>>,
 }
@@ -43,7 +91,7 @@ impl<H: HostHandler> WinitHost<H> {
             handler,
             windows: HashMap::new(),
             winit_to_opale: HashMap::new(),
-            timers: HashMap::new(),
+            timers: TimerQueue::default(),
             commands: Vec::new(),
             error: None,
         }
@@ -172,15 +220,21 @@ impl<H: HostHandler> WinitHost<H> {
                         self.fail(event_loop, error);
                         return;
                     }
+                    if self.error.is_some() {
+                        return;
+                    }
                 }
                 HostCommand::CloseWindow(id) => {
                     self.close_window(event_loop, id);
+                    if self.error.is_some() {
+                        return;
+                    }
                 }
                 HostCommand::ScheduleTimer { id, after } => {
-                    self.timers.insert(id, Instant::now() + after);
+                    self.timers.schedule(id, Instant::now(), after);
                 }
                 HostCommand::CancelTimer(id) => {
-                    self.timers.remove(&id);
+                    self.timers.cancel(id);
                 }
                 HostCommand::ExitApp => {
                     event_loop.exit();
@@ -256,21 +310,20 @@ impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
-        let expired: Vec<TimerId> = self
-            .timers
-            .iter()
-            .filter_map(|(&id, &deadline)| (deadline <= now).then_some(id))
-            .collect();
+        let expired = self.timers.due_candidates(now);
 
         for id in expired {
-            self.timers.remove(&id);
+            // 触发前再次确认定时器仍在队列且已到期, 防止同 tick 内前序回调已取消或延后该定时器.
+            if !self.timers.take_if_due(id, now) {
+                continue;
+            }
             self.dispatch_event(event_loop, PlatformEvent::TimerFired(id));
             if self.error.is_some() {
                 return;
             }
         }
 
-        if let Some(&next_deadline) = self.timers.values().min() {
+        if let Some(next_deadline) = self.timers.next_deadline() {
             event_loop.set_control_flow(ControlFlow::WaitUntil(next_deadline));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
@@ -286,5 +339,55 @@ impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
         self.windows.clear();
         self.winit_to_opale.clear();
         self.dispatch_event(event_loop, PlatformEvent::Suspended);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timer_queue_orders_deterministically_and_skips_same_tick_cancelled_or_rescheduled() {
+        let base = Instant::now();
+        let mut queue = TimerQueue::default();
+
+        let t1 = TimerId::new(1);
+        let t2 = TimerId::new(2);
+        let t3 = TimerId::new(3);
+        let t4 = TimerId::new(4);
+
+        queue.schedule(t3, base, Duration::from_millis(20));
+        queue.schedule(t2, base, Duration::from_millis(10));
+        queue.schedule(t1, base, Duration::from_millis(10));
+        queue.schedule(t4, base, Duration::from_millis(200));
+
+        let tick = base + Duration::from_millis(50);
+        let due = queue.due_candidates(tick);
+        assert_eq!(due, vec![t1, t2, t3]);
+
+        // 模拟 t1 触发期间取消了 t2 并把 t3 延后到未来.
+        assert!(queue.take_if_due(t1, tick));
+        queue.cancel(t2);
+        queue.schedule(t3, tick, Duration::from_millis(100));
+
+        assert!(!queue.take_if_due(t2, tick));
+        assert!(!queue.take_if_due(t3, tick));
+        assert_eq!(
+            queue.next_deadline(),
+            Some(tick + Duration::from_millis(100))
+        );
+    }
+
+    #[test]
+    fn timer_queue_handles_duration_max_without_panicking() {
+        let now = Instant::now();
+        let mut queue = TimerQueue::default();
+        let id = TimerId::new(9);
+
+        queue.schedule(id, now, Duration::from_millis(5));
+        assert!(queue.next_deadline().is_some());
+
+        queue.schedule(id, now, Duration::MAX);
+        assert_eq!(queue.next_deadline(), None);
     }
 }
