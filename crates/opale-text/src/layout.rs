@@ -1,5 +1,6 @@
 //! Cached shaped text layout, `Scene` glyph painting, and caret/selection hit-testing.
 
+use std::fmt;
 use std::ops::Range;
 
 use opale_scene::resource::{FontId, GlyphRunOptions, PositionedGlyph};
@@ -62,6 +63,17 @@ pub struct TextLayout {
     lines: Vec<LineMetrics>,
     size: Size,
     fallback_line_height: f32,
+}
+
+impl fmt::Debug for TextLayout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextLayout")
+            .field("size", &self.size)
+            .field("text_len", &self.text_len)
+            .field("lines", &self.lines.len())
+            .field("runs", &self.runs.len())
+            .finish()
+    }
 }
 
 impl TextLayout {

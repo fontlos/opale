@@ -1,6 +1,7 @@
 //! Non-singleton [`TextSystem`] managing `parley` contexts and lazy font upload tracking.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use opale_scene::resource::{FontData, FontId, PositionedGlyph};
@@ -32,7 +33,10 @@ pub struct TextSystem {
     layout_cx: LayoutContext<()>,
     // 将 parley/fontique 命中的 (blob_id, face_index) 稳定映射到 Opale 的 FontId.
     font_ids: HashMap<(u64, u32), FontId>,
+    // 按 blob_id 缓存共享字节, 避免多 face TTC 系统字体整文件重复拷贝.
+    font_blobs: HashMap<u64, Arc<[u8]>>,
     next_font_id: u64,
+    registered_fonts: Vec<(FontId, FontData)>,
     pending_fonts: Vec<(FontId, FontData)>,
 }
 
@@ -63,7 +67,9 @@ impl TextSystem {
             font_cx,
             layout_cx: LayoutContext::new(),
             font_ids: HashMap::new(),
+            font_blobs: HashMap::new(),
             next_font_id: 1,
+            registered_fonts: Vec::new(),
             pending_fonts: Vec::new(),
         }
     }
@@ -76,8 +82,13 @@ impl TextSystem {
         if bytes.is_empty() {
             return 0;
         }
-        let blob = Blob::new(Arc::new(SharedFontBytes(bytes)));
+        let blob = Blob::new(Arc::new(SharedFontBytes(Arc::clone(&bytes))));
+        let blob_id = blob.id();
         let registered = self.font_cx.collection.register_fonts(blob, None);
+        if !registered.is_empty() {
+            // 缓存调用方传入的 Arc<[u8]>, intern_font 命中该 blob_id 时直接零拷贝复用.
+            self.font_blobs.insert(blob_id, bytes);
+        }
         registered.len()
     }
 
@@ -101,7 +112,7 @@ impl TextSystem {
         builder.push_default(StyleProperty::FontStyle(style.style.to_parley()));
         builder.push_default(StyleProperty::FontFamily(style.family.to_parley()));
         builder.push_default(StyleProperty::LineHeight(style.line_height.to_parley()));
-        if style.letter_spacing != 0.0 {
+        if style.letter_spacing.is_finite() && style.letter_spacing != 0.0 {
             builder.push_default(StyleProperty::LetterSpacing(style.letter_spacing));
         }
 
@@ -187,6 +198,14 @@ impl TextSystem {
         std::mem::take(&mut self.pending_fonts)
     }
 
+    /// Return all font faces assigned a [`FontId`] so far, in assignment order.
+    ///
+    /// Useful for re-uploading fonts when a renderer is recreated (for example after
+    /// `Suspended -> Resumed`) or shared with a secondary offscreen renderer.
+    pub fn registered_fonts(&self) -> &[(FontId, FontData)] {
+        &self.registered_fonts
+    }
+
     /// Whether there are newly used font faces awaiting renderer upload.
     pub fn has_pending_fonts(&self) -> bool {
         !self.pending_fonts.is_empty()
@@ -198,7 +217,8 @@ impl TextSystem {
     }
 
     fn intern_font(&mut self, font: &ParleyFontData) -> FontId {
-        let key = (font.data.id(), font.index);
+        let blob_id = font.data.id();
+        let key = (blob_id, font.index);
         if let Some(&existing) = self.font_ids.get(&key) {
             return existing;
         }
@@ -207,12 +227,27 @@ impl TextSystem {
         self.next_font_id = self.next_font_id.saturating_add(1);
         self.font_ids.insert(key, id);
 
-        let bytes: Arc<[u8]> = Arc::from(font.data.as_ref());
+        let bytes = Arc::clone(
+            self.font_blobs
+                .entry(blob_id)
+                .or_insert_with(|| Arc::from(font.data.as_ref())),
+        );
         if let Some(font_data) = FontData::new(bytes, font.index) {
+            self.registered_fonts.push((id, font_data.clone()));
             self.pending_fonts.push((id, font_data));
         }
 
         id
+    }
+}
+
+impl fmt::Debug for TextSystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextSystem")
+            .field("font_count", &self.font_ids.len())
+            .field("cached_blobs", &self.font_blobs.len())
+            .field("pending_fonts", &self.pending_fonts.len())
+            .finish()
     }
 }
 

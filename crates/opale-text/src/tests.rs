@@ -416,3 +416,39 @@ fn system_fonts_shape_latin_and_cjk_without_panicking() {
     assert!(!layout.runs().is_empty());
     assert!(!system.drain_pending_fonts().is_empty());
 }
+
+#[test]
+fn font_bytes_are_zero_copy_shared_and_registered_snapshot_survives_drain() {
+    use std::sync::Arc;
+
+    let mut system = TextSystem::empty();
+    let raw: Arc<[u8]> = Arc::from(build_ascii_test_ttf());
+    let registered = system.register_font_bytes(Arc::clone(&raw));
+    assert!(registered >= 1);
+
+    let layout = system.layout("ABC", &test_style(16.0), None);
+    assert!(format!("{system:?}").contains("TextSystem"));
+    assert!(format!("{layout:?}").contains("TextLayout"));
+
+    let pending = system.drain_pending_fonts();
+    assert_eq!(pending.len(), 1);
+    assert!(Arc::ptr_eq(pending[0].1.bytes(), &raw));
+    assert!(!system.has_pending_fonts());
+
+    // drain 之后仍可通过 registered_fonts() 重建/重传字体表.
+    let all = system.registered_fonts();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].0, pending[0].0);
+    assert!(Arc::ptr_eq(all[0].1.bytes(), &raw));
+}
+
+#[test]
+fn non_finite_public_letter_spacing_is_ignored_during_layout() {
+    let mut system = test_text_system();
+    let mut style = test_style(20.0);
+    style.letter_spacing = f32::NAN;
+
+    let layout = system.layout("ABC", &style, None);
+    assert!(layout.width().is_finite() && layout.width() > 0.0);
+    assert!(layout.height().is_finite() && layout.height() > 0.0);
+}
