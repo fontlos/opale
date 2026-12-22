@@ -172,9 +172,14 @@ impl Scene {
         stroke_width: f64,
         brush: impl Into<Brush>,
     ) {
+        let stroke_width = if stroke_width.is_finite() {
+            stroke_width.max(0.0)
+        } else {
+            0.0
+        };
         self.push(DrawOp::StrokeRoundedRect {
             rrect,
-            stroke_width: stroke_width.max(0.0),
+            stroke_width,
             brush: brush.into(),
             transform: self.transform,
         });

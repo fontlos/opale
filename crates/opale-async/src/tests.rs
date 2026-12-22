@@ -537,3 +537,27 @@ fn action_runs_only_on_dispatch_cancels_previous_and_cleans_up_on_dispose() {
     rt.batch(|| action.dispatch("after-dispose"));
     assert_eq!(async_rt.active_task_count(), 0);
 }
+
+#[test]
+fn task_handle_implements_eq_scoped_to_runtime() {
+    let rt_a = ReactiveRuntime::new();
+    let async_a = AsyncRuntime::new();
+    let rt_b = ReactiveRuntime::new();
+    let async_b = AsyncRuntime::new();
+
+    let (h1, h2) = rt_a.enter(|| {
+        provide_context(async_a.clone());
+        let h1 = spawn_local(async {});
+        let h2 = spawn_local(async {});
+        (h1, h2)
+    });
+    let h_other_rt = rt_b.enter(|| {
+        provide_context(async_b.clone());
+        spawn_local(async {})
+    });
+
+    assert_eq!(h1, h1.clone());
+    assert_ne!(h1, h2);
+    // 不同 AsyncRuntime 下即使 TaskId 都是 1 也不应相等.
+    assert_ne!(h1, h_other_rt);
+}

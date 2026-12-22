@@ -23,9 +23,14 @@ pub struct BoxShadow {
 impl BoxShadow {
     /// Create an outer drop shadow with zero spread.
     pub fn new(offset: Vec2, blur_radius: f64, color: Color) -> Self {
+        let blur_radius = if blur_radius.is_finite() {
+            blur_radius.max(0.0)
+        } else {
+            0.0
+        };
         Self {
             offset,
-            blur_radius: blur_radius.max(0.0),
+            blur_radius,
             spread_radius: 0.0,
             color,
             inset: false,
@@ -39,7 +44,11 @@ impl BoxShadow {
 
     /// Set the spread radius in logical pixels.
     pub fn with_spread(mut self, spread_radius: f64) -> Self {
-        self.spread_radius = spread_radius;
+        self.spread_radius = if spread_radius.is_finite() {
+            spread_radius
+        } else {
+            0.0
+        };
         self
     }
 

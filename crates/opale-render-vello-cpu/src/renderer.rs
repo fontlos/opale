@@ -4,6 +4,7 @@
 // 线程: Renderer 在 UI 线程使用; vello_cpu 内部可以开 worker, 但 trait 本身不要求 Send.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 use opale_render::{
@@ -69,6 +70,17 @@ impl CpuRenderer {
 impl Default for CpuRenderer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl fmt::Debug for CpuRenderer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CpuRenderer")
+            .field("surfaces", &self.surfaces.len())
+            .field("offscreens", &self.offscreens.len())
+            .field("images", &self.images.len())
+            .field("fonts", &self.fonts.len())
+            .finish()
     }
 }
 

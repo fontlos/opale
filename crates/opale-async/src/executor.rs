@@ -90,6 +90,14 @@ impl fmt::Debug for TaskHandle {
     }
 }
 
+impl PartialEq for TaskHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Weak::ptr_eq(&self.runtime, &other.runtime)
+    }
+}
+
+impl Eq for TaskHandle {}
+
 pub(crate) struct LocalExecutor {
     tasks: RefCell<HashMap<TaskId, TaskSlot>>,
     next_id: Cell<u64>,

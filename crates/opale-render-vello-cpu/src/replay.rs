@@ -67,7 +67,12 @@ pub(crate) fn replay_scene(
     scene: &Scene,
     scale_factor: f64,
 ) {
-    let scale = Affine::scale(scale_factor);
+    let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let scale = Affine::scale(safe_scale);
     replay_source(context, resources, images, fonts, scene, scale, 0);
 }
 

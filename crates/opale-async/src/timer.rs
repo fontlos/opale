@@ -84,7 +84,13 @@ impl Future for Sleep {
                 Poll::Ready(())
             }
             Some(entry) => {
-                entry.waker = Some(cx.waker().clone());
+                let needs_update = entry
+                    .waker
+                    .as_ref()
+                    .is_none_or(|existing| !existing.will_wake(cx.waker()));
+                if needs_update {
+                    entry.waker = Some(cx.waker().clone());
+                }
                 Poll::Pending
             }
         }

@@ -19,4 +19,4 @@ pub use event::PlatformEvent;
 pub use kurbo::{Point, Rect, Size};
 pub use service::PlatformServices;
 pub use wake::WakeHandle;
-pub use window::{NativeWindow, Viewport, WindowDescriptor, WindowId};
+pub use window::{NativeWindow, PhysicalSize, Viewport, WindowDescriptor, WindowId};

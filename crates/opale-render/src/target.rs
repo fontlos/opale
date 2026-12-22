@@ -1,7 +1,9 @@
 //! Window surface and offscreen render target identifiers and sizes.
 
+use opale_platform::PhysicalSize;
+
 /// Physical dimensions of a render surface or offscreen target, in pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SurfaceSize {
     /// Width in physical pixels.
     pub width: u32,
@@ -16,8 +18,14 @@ impl SurfaceSize {
     }
 
     /// Whether either dimension is zero.
-    pub const fn is_empty(&self) -> bool {
+    pub const fn is_empty(self) -> bool {
         self.width == 0 || self.height == 0
+    }
+}
+
+impl From<PhysicalSize> for SurfaceSize {
+    fn from(size: PhysicalSize) -> Self {
+        Self::new(size.width(), size.height())
     }
 }
 
@@ -32,7 +40,7 @@ impl SurfaceId {
     }
 
     /// The backend-defined value.
-    pub const fn get(&self) -> u64 {
+    pub const fn get(self) -> u64 {
         self.0
     }
 }
@@ -48,7 +56,7 @@ impl OffscreenId {
     }
 
     /// The backend-defined value.
-    pub const fn get(&self) -> u64 {
+    pub const fn get(self) -> u64 {
         self.0
     }
 }
@@ -60,4 +68,18 @@ pub enum RenderTarget {
     Window(SurfaceId),
     /// A headless offscreen target supporting pixel readback.
     Offscreen(OffscreenId),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_size_converts_from_physical_size_and_ids_return_by_value() {
+        let size = SurfaceSize::from(PhysicalSize::new(640, 480));
+        assert_eq!(size, SurfaceSize::new(640, 480));
+        assert!(SurfaceSize::default().is_empty());
+        assert_eq!(SurfaceId::new(7).get(), 7);
+        assert_eq!(OffscreenId::new(9).get(), 9);
+    }
 }
