@@ -204,6 +204,13 @@ impl Widget for ContainerWidget {
                 }
                 cx.stop_propagation();
             }
+            UiEvent::WindowFocused(false) if self.pressed => {
+                // 窗口失焦时重置按下态, 防止 Alt-Tab 切换后按钮停留在按压样式.
+                self.pressed = false;
+                if let Some(cb) = self.on_press.as_mut() {
+                    cb(false);
+                }
+            }
             _ => {}
         }
     }

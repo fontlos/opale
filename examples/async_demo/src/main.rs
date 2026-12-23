@@ -2,6 +2,7 @@
 //! reactive source cancellation), periodic `spawn_local` + `sleep` auto-refresh, and
 //! `create_action` backed by `spawn_blocking`.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use opale::color::hex;
@@ -64,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn async_dashboard() -> impl View {
     let region = create_signal(Region::UsEast);
-    let mut revision_counter = create_signal(0_u32);
+    let revision_counter = Cell::new(0_u32);
     let auto_refresh = create_signal(true);
     let mut countdown = create_signal(AUTO_REFRESH_SECS);
 
@@ -72,7 +73,7 @@ fn async_dashboard() -> impl View {
     let metrics = create_resource(
         move || region.get(),
         move |target_region| {
-            let rev = revision_counter.get_untracked().wrapping_add(1);
+            let rev = revision_counter.get().wrapping_add(1);
             revision_counter.set(rev);
             async move {
                 // 模拟异步网络延迟 (零 OS 线程宿主定时器).

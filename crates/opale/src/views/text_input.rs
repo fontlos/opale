@@ -1,7 +1,9 @@
 //! Single-line editable declarative [`TextInput`] view with keyboard and IME support.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use opale_core::NodeId;
 use opale_core::a11y::{Role, Semantics};
@@ -37,6 +39,7 @@ struct PreeditState {
 pub(super) struct TextInputWidget {
     text_system: SharedTextSystem,
     value: Signal<String>,
+    synced_text: Rc<RefCell<String>>,
     text: String,
     placeholder: String,
     caret: usize,
@@ -190,6 +193,7 @@ impl TextInputWidget {
 
     fn commit_text_change(&mut self, cx: &mut EventCx<'_>) {
         self.display_layout = None;
+        *self.synced_text.borrow_mut() = self.text.clone();
         let _ = self.value.try_set(self.text.clone());
         if let Some(cb) = self.on_change.as_mut() {
             cb(&self.text);
@@ -214,7 +218,7 @@ impl TextInputWidget {
         if key.state != ElementState::Pressed {
             return;
         }
-        // Tab 交由 UiTree 焦点遍历处理, 组合快捷键留待 M3 剪贴板/选区扩展.
+        // Tab 交由 UiTree 焦点遍历处理, 组合快捷键留待 M4/M5 选区与剪贴板扩展.
         if key.logical_key == LogicalKey::Named(NamedKey::Tab) {
             return;
         }
@@ -465,6 +469,11 @@ impl Widget for TextInputWidget {
                 ..
             } => {
                 cx.request_focus();
+                // 若点击时存在未提交的 IME preedit, 先取消 preedit 再按真实文本重算命中光标.
+                let cleared_preedit = self.preedit.take().is_some();
+                if cleared_preedit {
+                    self.display_layout = None;
+                }
                 self.ensure_layout();
                 let local = cx.to_local(*position);
                 let inner_height = (cx.bounds().height() - self.padding.vertical()).max(0.0);
@@ -479,7 +488,11 @@ impl Widget for TextInputWidget {
                     self.caret = clamp_char_boundary(&self.text, hit);
                 }
                 self.emit_ime_area(cx);
-                cx.mark_dirty(DirtyFlags::PAINT);
+                if cleared_preedit {
+                    cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                } else {
+                    cx.mark_dirty(DirtyFlags::PAINT);
+                }
                 cx.stop_propagation();
             }
             UiEvent::FocusIn => {
@@ -503,6 +516,12 @@ impl Widget for TextInputWidget {
                     cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 } else {
                     cx.mark_dirty(DirtyFlags::PAINT);
+                }
+            }
+            UiEvent::WindowFocused(false) => {
+                if self.preedit.take().is_some() {
+                    self.display_layout = None;
+                    cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
             }
             UiEvent::KeyInput(key) => self.handle_key(key, cx),
@@ -613,19 +632,19 @@ impl TextInput {
 
     /// Set the unfocused border width and color.
     pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.border = (width.max(0.0), color);
+        self.border = (sanitize_non_negative(width), color);
         self
     }
 
     /// Set the focused border width and color.
     pub fn focus_border(mut self, width: f64, color: Color) -> Self {
-        self.focus_border = (width.max(0.0), color);
+        self.focus_border = (sanitize_non_negative(width), color);
         self
     }
 
     /// Set corner radius in logical pixels.
     pub fn rounded(mut self, radius: f64) -> Self {
-        self.rounded = radius.max(0.0);
+        self.rounded = sanitize_non_negative(radius);
         self
     }
 
@@ -637,13 +656,13 @@ impl TextInput {
 
     /// Set a fixed logical width.
     pub fn width(mut self, width: f64) -> Self {
-        self.width = Some(width.max(0.0));
+        self.width = Some(sanitize_non_negative(width));
         self
     }
 
     /// Set a fixed logical height.
     pub fn height(mut self, height: f64) -> Self {
-        self.height = Some(height.max(0.0));
+        self.height = Some(sanitize_non_negative(height));
         self
     }
 
@@ -675,10 +694,12 @@ impl View for TextInput {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let initial_text = self.value.get_untracked();
         let initial_caret = initial_text.len();
+        let synced_text = Rc::new(RefCell::new(initial_text.clone()));
 
         let widget = TextInputWidget {
             text_system: cx.text_system(),
             value: self.value,
+            synced_text: Rc::clone(&synced_text),
             text: initial_text,
             placeholder: self.placeholder,
             caret: initial_caret,
@@ -704,39 +725,57 @@ impl View for TextInput {
         };
         let node = cx.create_node(widget);
 
-        // 监听外部对 Signal<String> 的变更并同步语义值与文本缓冲区.
+        // 监听外部对 Signal<String> 的变更并同步语义值与文本缓冲区;
+        // 首次挂载与自身编辑回显已与 synced_text 一致, 跳过冗余的 UpdateWidget 脏补丁.
         let value_signal = self.value;
         let aria_label = self.aria_label;
         let patches = cx.patches();
-        let mut previous: Option<String> = None;
+        let mut previous_semantics: Option<String> = None;
 
         cx.scope().create_effect(move || {
             let next = value_signal.get();
-            if previous.as_ref() == Some(&next) {
+            let needs_semantics = previous_semantics.as_ref() != Some(&next);
+            let needs_widget_sync = *synced_text.borrow() != next;
+            if !needs_semantics && !needs_widget_sync {
                 return;
             }
-            previous = Some(next.clone());
-
-            let mut semantics = Semantics::new(Role::TextInput)
-                .with_value(next.clone())
-                .with_focusable(true);
-            if let Some(label) = &aria_label {
-                semantics = semantics.with_label(label.clone());
+            if needs_semantics {
+                previous_semantics = Some(next.clone());
             }
 
             let mut queue = patches.borrow_mut();
-            queue.update_widget(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT, move |w| {
-                if let Some(input) = w
-                    .as_any_mut()
-                    .and_then(|a| a.downcast_mut::<TextInputWidget>())
-                {
-                    input.sync_external_text(next);
+            if needs_widget_sync {
+                *synced_text.borrow_mut() = next.clone();
+                let next_for_widget = next.clone();
+                queue.update_widget(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT, move |w| {
+                    if let Some(input) = w
+                        .as_any_mut()
+                        .and_then(|a| a.downcast_mut::<TextInputWidget>())
+                    {
+                        input.sync_external_text(next_for_widget);
+                    }
+                });
+            }
+            if needs_semantics {
+                let mut semantics = Semantics::new(Role::TextInput)
+                    .with_value(next)
+                    .with_focusable(true);
+                if let Some(label) = &aria_label {
+                    semantics = semantics.with_label(label.clone());
                 }
-            });
-            queue.set_semantics(node, semantics);
+                queue.set_semantics(node, semantics);
+            }
         });
 
         node
+    }
+}
+
+fn sanitize_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
     }
 }
 

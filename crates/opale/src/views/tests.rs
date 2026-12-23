@@ -988,3 +988,127 @@ fn reactive_opacity_and_visible_dirty_only_paint_and_preserve_layout() {
     }
     assert_eq!(clicks.get(), 0);
 }
+
+#[test]
+fn text_input_skips_redundant_sync_patches_and_clears_preedit_on_click() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let mut value = rt.enter(|| create_signal("hi".to_owned()));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        text_input(value).size(180.0, 36.0)
+    });
+
+    // 首次挂载期间已由 mount_root_view_with_text 落地 Semantics, 无剩余待决补丁.
+    let input_id = tree.children(tree.root_id()).expect("root")[0];
+    assert_eq!(
+        tree.semantics(input_id).and_then(|s| s.value.as_deref()),
+        Some("hi")
+    );
+    assert!(drain_patches_until_quiescent(&rt, &mut tree, &patches).is_empty());
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let mut commands = Vec::new();
+
+    // 点击聚焦并输入字符 '!' -> 自身编辑写回 Signal 触发的 Effect 回显也不应产生冗余 LAYOUT/PAINT patch.
+    let click = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(40.0, 18.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &click, &mut commands));
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+
+    let key = PlatformEvent::KeyInput {
+        window: win,
+        event: opale_platform::event::KeyEvent {
+            logical_key: LogicalKey::Character("!".to_owned()),
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: Some("!".to_owned()),
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &key, &mut commands));
+    let self_echo_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(self_echo_touched.contains(DirtyFlags::A11Y));
+    assert!(!self_echo_touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    assert_eq!(rt.enter(|| value.get()), "hi!");
+
+    // 外部直接写入 Signal -> 必须触发 LAYOUT | PAINT 同步补丁.
+    rt.batch(|| value.set("ext".to_owned()));
+    let external_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(external_touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+
+    // IME preedit 期间点击文本框 -> 清理 preedit 并标 LAYOUT | PAINT.
+    tree.layout(vp());
+    tree.paint(&mut opale_scene::Scene::new());
+    let preedit = PlatformEvent::Ime {
+        window: win,
+        event: ImeEvent::Preedit {
+            text: "ni".to_owned(),
+            cursor: Some((2, 2)),
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &preedit, &mut commands));
+    tree.layout(vp());
+    tree.paint(&mut opale_scene::Scene::new());
+
+    let input_id = tree.children(tree.root_id()).expect("root")[0];
+    assert!(
+        !tree
+            .dirty_flags(input_id)
+            .expect("input")
+            .intersects(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+    );
+    rt.batch(|| tree.dispatch_event(win, vp(), &click, &mut commands));
+    assert!(
+        tree.dirty_flags(input_id)
+            .expect("input")
+            .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
+    );
+}
+
+#[test]
+fn container_clears_pressed_state_on_window_blur() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let press_events = Rc::new(RefCell::new(Vec::<bool>::new()));
+    let log = Rc::clone(&press_events);
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        container()
+            .size(80.0, 40.0)
+            .focusable(true)
+            .on_press(move |pressed| log.borrow_mut().push(pressed))
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let mut commands = Vec::new();
+
+    let down = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(20.0, 20.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &down, &mut commands));
+    assert_eq!(*press_events.borrow(), vec![true]);
+
+    // 窗口失焦 (例如 Alt-Tab) 应自动触发 on_press(false) 清除按压残留态.
+    let blur = PlatformEvent::WindowFocused {
+        window: win,
+        focused: false,
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &blur, &mut commands));
+    assert_eq!(*press_events.borrow(), vec![true, false]);
+}

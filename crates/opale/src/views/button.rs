@@ -61,13 +61,13 @@ impl Button {
 
     /// Set the button's corner radius in logical pixels.
     pub fn rounded(mut self, radius: f64) -> Self {
-        self.rounded = radius.max(0.0);
+        self.rounded = sanitize_non_negative(radius);
         self
     }
 
     /// Set the button border width and color.
     pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.border = Some((width.max(0.0), color));
+        self.border = Some((sanitize_non_negative(width), color));
         self
     }
 
@@ -85,13 +85,13 @@ impl Button {
 
     /// Set a fixed logical width.
     pub fn width(mut self, width: f64) -> Self {
-        self.width = Some(width.max(0.0));
+        self.width = Some(sanitize_non_negative(width));
         self
     }
 
     /// Set a fixed logical height.
     pub fn height(mut self, height: f64) -> Self {
-        self.height = Some(height.max(0.0));
+        self.height = Some(sanitize_non_negative(height));
         self
     }
 
@@ -157,5 +157,13 @@ impl View for Button {
         }
 
         view.mount(cx)
+    }
+}
+
+fn sanitize_non_negative(value: f64) -> f64 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
     }
 }
