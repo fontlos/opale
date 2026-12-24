@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use kurbo::{Affine, Point, Rect};
-use opale_scene::{Layer, Scene, SceneFragment};
+use opale_scene::{ClipShape, Layer, Scene, SceneFragment};
 
 use super::{DirtyFlags, UiTree};
 use crate::context::PaintCx;
@@ -51,7 +51,8 @@ impl UiTree {
             let clip = node
                 .widget
                 .as_deref()
-                .and_then(|w| w.clip_rect(local_bounds));
+                .and_then(|w| w.clip_shape(local_bounds))
+                .filter(|c| !matches!(c, ClipShape::None));
             let widget = node.widget.take();
             let children = node.children.clone();
             (local_bounds, widget, children, clip, visible, opacity)
@@ -84,9 +85,21 @@ impl UiTree {
             node.widget = widget;
         }
 
-        if let Some(clip_rect) = clip {
-            local_scene.push_clip_rect(clip_rect);
-        }
+        let pushed_clip = match clip {
+            Some(ClipShape::Rect(rect)) => {
+                local_scene.push_clip_rect(rect);
+                true
+            }
+            Some(ClipShape::RoundedRect(rrect)) => {
+                local_scene.push_clip_rounded_rect(rrect);
+                true
+            }
+            Some(other) => {
+                local_scene.push_layer(Layer::new().with_clip(other));
+                true
+            }
+            None => false,
+        };
 
         for child in children {
             let child_origin = self.nodes.get(child).map_or(Point::ZERO, |n| n.origin);
@@ -100,7 +113,7 @@ impl UiTree {
             }
         }
 
-        if clip.is_some() {
+        if pushed_clip {
             local_scene.pop_layer();
         }
         if has_opacity_layer {

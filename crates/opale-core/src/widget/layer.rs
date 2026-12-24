@@ -1,4 +1,5 @@
-//! Visual layer wrappers ([`Opacity`] and [`Visibility`]) that preserve child layout constraints.
+//! Visual and interaction layer wrappers ([`Opacity`], [`Visibility`], and [`Disabled`])
+//! that preserve child layout constraints.
 
 use std::any::Any;
 
@@ -96,6 +97,52 @@ impl Widget for Visibility {
 
     fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
+        false
+    }
+
+    fn forwards_flex(&self) -> bool {
+        true
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+}
+
+/// A layout-transparent wrapper that disables hit-testing, focus, and input events
+/// for its entire subtree while preserving layout and painting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Disabled {
+    disabled: bool,
+}
+
+impl Disabled {
+    /// Create a disabled-state wrapper (`true` blocks interaction across the subtree).
+    pub const fn new(disabled: bool) -> Self {
+        Self { disabled }
+    }
+
+    /// Whether the wrapped subtree is currently disabled.
+    pub const fn value(&self) -> bool {
+        self.disabled
+    }
+
+    /// Update the disabled flag.
+    pub const fn set_disabled(&mut self, disabled: bool) {
+        self.disabled = disabled;
+    }
+}
+
+impl Widget for Disabled {
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        passthrough_layout(cx, bc)
+    }
+
+    fn is_disabled(&self) -> bool {
+        self.disabled
     }
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {

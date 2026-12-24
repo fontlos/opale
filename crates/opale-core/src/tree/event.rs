@@ -1,8 +1,9 @@
 //! Hit-testing, focus traversal, hover synthesis, pointer capture, and 3-phase event dispatch.
 
-use kurbo::Point;
+use kurbo::{Point, RoundedRect};
 use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerId, PointerType};
 use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
+use opale_scene::ClipShape;
 
 use super::UiTree;
 use crate::context::EventCx;
@@ -24,7 +25,7 @@ impl UiTree {
         target: Option<NodeId>,
         commands: &mut Vec<HostCommand>,
     ) {
-        let next = target.filter(|&id| self.is_node_visible_in_tree(id));
+        let next = target.filter(|&id| self.is_node_interactive(id));
         if self.focused == next {
             return;
         }
@@ -94,9 +95,9 @@ impl UiTree {
         event: &PlatformEvent,
         commands: &mut Vec<HostCommand>,
     ) -> bool {
-        // 若当前焦点节点或其祖先已变为不可见, 路由新事件前先合成 FocusOut 清空焦点.
+        // 若当前焦点节点或其祖先已变为不可见或禁用, 路由新事件前先合成 FocusOut 清空焦点.
         if let Some(focused) = self.focused
-            && !self.is_node_visible_in_tree(focused)
+            && !self.is_node_interactive(focused)
         {
             self.set_focus(window_id, &viewport, None, commands);
         }
@@ -113,7 +114,7 @@ impl UiTree {
                     .pointer_captures
                     .get(pointer)
                     .copied()
-                    .filter(|&id| self.is_node_visible_in_tree(id))
+                    .filter(|&id| self.is_node_interactive(id))
                     .or_else(|| self.hit_test(*position));
 
                 if *pointer == PointerId::PRIMARY {
@@ -151,7 +152,7 @@ impl UiTree {
                     .pointer_captures
                     .get(pointer)
                     .copied()
-                    .filter(|&id| self.is_node_visible_in_tree(id))
+                    .filter(|&id| self.is_node_interactive(id))
                     .or_else(|| self.hit_test(*position));
                 let Some(target) = target else {
                     if prev_focused.is_some() {
@@ -189,7 +190,7 @@ impl UiTree {
                     .pointer_captures
                     .get(pointer)
                     .copied()
-                    .filter(|&id| self.is_node_visible_in_tree(id))
+                    .filter(|&id| self.is_node_interactive(id))
                     .or_else(|| self.hit_test(*position));
                 let handled = if let Some(target) = target {
                     let ui_event = UiEvent::PointerUp {
@@ -261,7 +262,7 @@ impl UiTree {
             } => {
                 let target = self
                     .focused
-                    .filter(|&id| self.is_node_visible_in_tree(id))
+                    .filter(|&id| self.is_node_interactive(id))
                     .unwrap_or(self.root);
                 let ui_event = UiEvent::KeyInput(key_event.clone());
                 let handled =
@@ -285,7 +286,7 @@ impl UiTree {
             PlatformEvent::Ime { event: ime, .. } => {
                 let target = self
                     .focused
-                    .filter(|&id| self.is_node_visible_in_tree(id))
+                    .filter(|&id| self.is_node_interactive(id))
                     .unwrap_or(self.root);
                 let ui_event = UiEvent::Ime(ime.clone());
                 self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
@@ -294,7 +295,7 @@ impl UiTree {
                 let ui_event = UiEvent::WindowFocused(*focused);
                 let target = self
                     .focused
-                    .filter(|&id| self.is_node_visible_in_tree(id))
+                    .filter(|&id| self.is_node_interactive(id))
                     .unwrap_or(self.root);
                 self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
             }
@@ -307,14 +308,14 @@ impl UiTree {
         let bounds = node.world_rect();
         let widget = node.widget.as_deref()?;
 
-        // 不可见节点剪枝整棵子树, 防止隐藏控件误响应指针点击.
-        if !widget.is_visible() {
+        // 不可见或已禁用节点剪枝整棵子树, 防止隐藏/禁用控件响应指针命中.
+        if !widget.is_visible() || widget.is_disabled() {
             return None;
         }
 
-        // 若容器定义了裁切矩形且落点在裁切外, 直接剪枝整棵子树.
-        if let Some(clip) = widget.clip_rect(bounds)
-            && !clip.contains(point)
+        // 若容器定义了裁切形状且落点在裁切外, 直接剪枝整棵子树.
+        if let Some(clip) = widget.clip_shape(bounds)
+            && !clip_shape_contains(clip, point)
         {
             return None;
         }
@@ -348,7 +349,11 @@ impl UiTree {
         let Some(node) = self.nodes.get(id) else {
             return;
         };
-        if node.widget.as_deref().is_some_and(|w| !w.is_visible()) {
+        if node
+            .widget
+            .as_deref()
+            .is_some_and(|w| !w.is_visible() || w.is_disabled())
+        {
             return;
         }
         if node.widget.as_deref().is_some_and(Widget::focusable) {
@@ -542,4 +547,56 @@ impl UiTree {
 
         (outcome.handled, outcome.stop_propagation)
     }
+}
+
+fn clip_shape_contains(clip: ClipShape, point: Point) -> bool {
+    match clip {
+        ClipShape::None => true,
+        ClipShape::Rect(rect) => rect.contains(point),
+        ClipShape::RoundedRect(rrect) => point_in_rounded_rect(rrect, point),
+        _ => true,
+    }
+}
+
+// 精确 O(1) 圆角矩形点包含判断, 兼容四角独立半径 (RoundedRect::from_rect 已完成半径夹紧).
+fn point_in_rounded_rect(rrect: RoundedRect, point: Point) -> bool {
+    let rect = rrect.rect();
+    if !rect.contains(point) {
+        return false;
+    }
+    let radii = rrect.radii();
+
+    if radii.top_left > 0.0
+        && point.x < rect.x0 + radii.top_left
+        && point.y < rect.y0 + radii.top_left
+    {
+        let dx = rect.x0 + radii.top_left - point.x;
+        let dy = rect.y0 + radii.top_left - point.y;
+        return dx * dx + dy * dy <= radii.top_left * radii.top_left;
+    }
+    if radii.top_right > 0.0
+        && point.x > rect.x1 - radii.top_right
+        && point.y < rect.y0 + radii.top_right
+    {
+        let dx = point.x - (rect.x1 - radii.top_right);
+        let dy = rect.y0 + radii.top_right - point.y;
+        return dx * dx + dy * dy <= radii.top_right * radii.top_right;
+    }
+    if radii.bottom_right > 0.0
+        && point.x > rect.x1 - radii.bottom_right
+        && point.y > rect.y1 - radii.bottom_right
+    {
+        let dx = point.x - (rect.x1 - radii.bottom_right);
+        let dy = point.y - (rect.y1 - radii.bottom_right);
+        return dx * dx + dy * dy <= radii.bottom_right * radii.bottom_right;
+    }
+    if radii.bottom_left > 0.0
+        && point.x < rect.x0 + radii.bottom_left
+        && point.y > rect.y1 - radii.bottom_left
+    {
+        let dx = rect.x0 + radii.bottom_left - point.x;
+        let dy = point.y - (rect.y1 - radii.bottom_left);
+        return dx * dx + dy * dy <= radii.bottom_left * radii.bottom_left;
+    }
+    true
 }

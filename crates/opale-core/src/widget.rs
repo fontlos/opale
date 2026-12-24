@@ -15,12 +15,13 @@ mod tests;
 use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
+use opale_scene::ClipShape;
 
 pub use crate::context::{EventCx, LayoutCx, PaintCx};
 pub use align::Align;
 pub use clip::Clip;
 pub use flex::{Expanded, Flex};
-pub use layer::{Opacity, Visibility};
+pub use layer::{Disabled, Opacity, Visibility};
 pub use padding::Padding;
 pub use rectangle::Rectangle;
 pub use sized_box::SizedBox;
@@ -71,12 +72,27 @@ pub trait Widget {
         None
     }
 
+    /// Optional clipping shape (in the coordinate space of `bounds`) constraining
+    /// both child painting and pointer hit-testing.
+    ///
+    /// Defaults to [`clip_rect`](Self::clip_rect) wrapped in [`ClipShape::Rect`].
+    /// Override this method for rounded-rectangle or custom clipping shapes.
+    fn clip_shape(&self, bounds: Rect) -> Option<ClipShape> {
+        self.clip_rect(bounds).map(ClipShape::Rect)
+    }
+
     /// Whether this widget and its subtree should be painted and participate in hit-testing/focus.
     ///
     /// Returning `false` preserves the widget's layout size and position (similar to CSS
     /// `visibility: hidden`) while skipping painting, pointer hit-testing, and Tab focus.
     fn is_visible(&self) -> bool {
         true
+    }
+
+    /// Whether this widget and its subtree are disabled for pointer hit-testing,
+    /// keyboard focus, and input routing while remaining painted in place.
+    fn is_disabled(&self) -> bool {
+        false
     }
 
     /// Group opacity multiplier in `0.0..=1.0` applied to this widget and its subtree.

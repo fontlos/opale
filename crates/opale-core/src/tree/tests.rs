@@ -624,3 +624,123 @@ fn opacity_visibility_and_clip_wrappers_forward_expanded_flex_factor() {
     // 透传 Expanded(1.0) 后应占满剩余 160px 宽度, 而不是塌缩为 0.
     assert_eq!(tree.rect(inner).expect("inner").width(), 160.0);
 }
+
+#[test]
+fn disabled_wrapper_blocks_hit_focus_ime_merges_semantics_keeps_paint_and_forwards_flex() {
+    use crate::a11y::{Role, Semantics};
+    use crate::widget::{Disabled, Expanded};
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Flex::row());
+    let root = tree.root_id();
+
+    let dis_wrap = tree.add_child(root, Disabled::new(false)).expect("root");
+    let exp = tree.add_child(dis_wrap, Expanded::new(1.0)).expect("dis");
+    let btn = tree
+        .add_child(
+            exp,
+            Recorder::new("btn", Rc::clone(&log))
+                .with_size(80.0, 30.0)
+                .focusable(),
+        )
+        .expect("exp");
+    let _bg = tree
+        .add_child(btn, Rectangle::new(Color::WHITE).size(80.0, 30.0))
+        .expect("btn");
+    tree.set_semantics(btn, Semantics::new(Role::Button).with_focusable(true));
+
+    let vp = viewport(120, 40);
+    tree.layout(vp);
+    // Disabled 透传 Expanded(1.0) -> 占满 120px 宽.
+    assert_eq!(tree.rect(exp).expect("exp").width(), 120.0);
+
+    let mut commands = Vec::new();
+    tree.set_focus(win(), &vp, Some(btn), &mut commands);
+    assert_eq!(tree.focused(), Some(btn));
+    assert!(!tree.is_node_disabled(btn));
+
+    // 动态禁用祖先 Disabled -> focused() 立即失效, effective_semantics 合并 disabled=true,
+    // 命中测试与 Tab 聚焦跳过, 且新事件触发 FocusOut 而不投递 IME, 但依然保留绘制输出.
+    let mut queue = crate::PatchQueue::new();
+    queue.update_widget(dis_wrap, DirtyFlags::PAINT | DirtyFlags::A11Y, |w| {
+        if let Some(d) = w.as_any_mut().and_then(|a| a.downcast_mut::<Disabled>()) {
+            d.set_disabled(true);
+        }
+    });
+    tree.apply_patches(&mut queue);
+
+    assert!(tree.is_node_disabled(btn));
+    assert_eq!(tree.focused(), None);
+    assert_eq!(tree.hit_test(Point::new(20.0, 15.0)), None);
+    assert_eq!(tree.move_focus(win(), &vp, true, &mut commands), None);
+
+    let eff = tree.effective_semantics(btn).expect("semantics");
+    assert!(eff.disabled);
+    assert!(!eff.focusable);
+
+    log.borrow_mut().clear();
+    let ime = PlatformEvent::Ime {
+        window: win(),
+        event: ImeEvent::Commit("blocked".to_owned()),
+    };
+    let handled = tree.dispatch_event(win(), vp, &ime, &mut commands);
+    assert!(!handled);
+    assert_eq!(*log.borrow(), vec!["btn:focus_out"]);
+
+    // 与 Visibility(false) 不同, Disabled(true) 仍保留子树绘制.
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    assert!(!scene.is_empty());
+}
+
+#[test]
+fn clip_rounded_emits_rounded_rect_clip_and_rejects_outer_corner_hits() {
+    use opale_scene::ClipShape;
+
+    let mut tree = UiTree::new(Stack::new());
+    let root = tree.root_id();
+
+    let clip = tree
+        .add_child(root, Clip::rounded(20.0))
+        .expect("root exists");
+    let fill = tree
+        .add_child(clip, Rectangle::new(Color::WHITE).size(100.0, 100.0))
+        .expect("clip exists");
+
+    tree.layout(viewport(100, 100));
+
+    // (2, 2) 落在左上角半径 20px 圆弧外 (距离圆心 (20, 20) 为 sqrt(324+324) > 20) -> 不可命中.
+    assert_eq!(tree.hit_test(Point::new(2.0, 2.0)), None);
+    // (98, 98) 落在右下角圆弧外 -> 不可命中.
+    assert_eq!(tree.hit_test(Point::new(98.0, 98.0)), None);
+    // (10, 10) 距离圆心 (20, 20) 为 sqrt(200) ~= 14.14 <= 20 -> 命中圆角内!
+    assert_eq!(tree.hit_test(Point::new(10.0, 10.0)), Some(fill));
+    // (50, 50) 中心区域 -> 命中.
+    assert_eq!(tree.hit_test(Point::new(50.0, 50.0)), Some(fill));
+
+    // 验证 SceneFragment 录制了 ClipShape::RoundedRect.
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    let DrawOp::IncludeFragment {
+        fragment: root_frag,
+        ..
+    } = &scene.ops()[0]
+    else {
+        panic!("expected root fragment");
+    };
+    let DrawOp::IncludeFragment {
+        fragment: clip_frag,
+        ..
+    } = &root_frag.ops()[0]
+    else {
+        panic!("expected clip fragment");
+    };
+    assert!(matches!(
+        clip_frag.ops(),
+        [
+            DrawOp::PushLayer { layer, .. },
+            DrawOp::IncludeFragment { .. },
+            DrawOp::PopLayer
+        ] if matches!(layer.clip, ClipShape::RoundedRect(r) if (r.radii().top_left - 20.0).abs() < 1e-6)
+    ));
+}

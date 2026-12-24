@@ -120,19 +120,38 @@ impl UiTree {
         Some(&self.nodes.get(id)?.children)
     }
 
-    /// The currently focused visible node, if any.
+    /// The currently focused interactive (visible and enabled) node, if any.
     pub fn focused(&self) -> Option<NodeId> {
-        self.focused.filter(|&id| self.is_node_visible_in_tree(id))
+        self.focused.filter(|&id| self.is_node_interactive(id))
     }
 
-    /// Whether `id` and all ancestors up to the root are live and visible.
-    pub(crate) fn is_node_visible_in_tree(&self, id: NodeId) -> bool {
+    /// Whether `id` or any ancestor up to the root is currently disabled.
+    pub fn is_node_disabled(&self, id: NodeId) -> bool {
         let mut cursor = Some(id);
         while let Some(cur) = cursor {
             let Some(node) = self.nodes.get(cur) else {
                 return false;
             };
-            if node.widget.as_deref().is_some_and(|w| !w.is_visible()) {
+            if node.widget.as_deref().is_some_and(Widget::is_disabled) {
+                return true;
+            }
+            cursor = node.parent;
+        }
+        false
+    }
+
+    /// Whether `id` and all ancestors up to the root are live, visible, and enabled.
+    pub(crate) fn is_node_interactive(&self, id: NodeId) -> bool {
+        let mut cursor = Some(id);
+        while let Some(cur) = cursor {
+            let Some(node) = self.nodes.get(cur) else {
+                return false;
+            };
+            if node
+                .widget
+                .as_deref()
+                .is_some_and(|w| !w.is_visible() || w.is_disabled())
+            {
                 return false;
             }
             cursor = node.parent;
@@ -232,6 +251,17 @@ impl UiTree {
         Some(&self.nodes.get(id)?.semantics)
     }
 
+    /// Inspect effective accessibility [`Semantics`] for `id`, merging inherited
+    /// ancestor [`Disabled`](crate::widget::Disabled) state into `semantics.disabled`.
+    pub fn effective_semantics(&self, id: NodeId) -> Option<Semantics> {
+        let mut sem = self.nodes.get(id)?.semantics.clone();
+        if self.is_node_disabled(id) {
+            sem.disabled = true;
+            sem.focusable = false;
+        }
+        Some(sem)
+    }
+
     /// Replace accessibility [`Semantics`] on `id` and mark `DirtyFlags::A11Y`.
     pub fn set_semantics(&mut self, id: NodeId, semantics: Semantics) -> bool {
         let Some(node) = self.nodes.get_mut(id) else {
@@ -287,13 +317,11 @@ impl UiTree {
             }
         }
         if !touched.is_empty() {
-            // 释放指向已隐藏节点的指针捕获, 防止隐藏控件卡死指针输入.
+            // 释放指向已隐藏或已禁用节点的指针捕获, 防止控件卡死指针输入.
             let stale: Vec<PointerId> = self
                 .pointer_captures
                 .iter()
-                .filter_map(|(&ptr, &target)| {
-                    (!self.is_node_visible_in_tree(target)).then_some(ptr)
-                })
+                .filter_map(|(&ptr, &target)| (!self.is_node_interactive(target)).then_some(ptr))
                 .collect();
             for ptr in stale {
                 self.pointer_captures.remove(&ptr);
