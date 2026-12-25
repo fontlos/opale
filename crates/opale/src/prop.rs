@@ -4,6 +4,8 @@ use opale_core::layout::EdgeInsets;
 use opale_reactive::{Memo, ReadSignal, Signal};
 use opale_scene::Color;
 
+use crate::theme::Theme;
+
 /// A property value that is either fixed at mount time or driven by a reactive getter.
 ///
 /// Static values avoid allocating a reactive effect entirely, while reactive
@@ -66,7 +68,7 @@ macro_rules! impl_static_prop {
     };
 }
 
-impl_static_prop!(Color, f64, f32, bool, EdgeInsets, String);
+impl_static_prop!(Color, f64, f32, bool, EdgeInsets, String, Theme);
 
 impl IntoProp<String> for &'static str {
     fn into_prop(self) -> Prop<String> {

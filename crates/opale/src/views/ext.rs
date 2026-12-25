@@ -1,11 +1,13 @@
-//! Outer layout, placement, opacity, and visibility modifiers available on every [`View`].
+//! Outer layout, placement, clipping, disabled, opacity, and visibility modifiers on every [`View`].
 
 use opale_core::NodeId;
 use opale_core::layout::{Alignment, EdgeInsets};
-use opale_core::widget::{Align, Clip, Expanded, Opacity, Padding, Visibility, Widget};
+use opale_core::widget::{Align, Clip, Disabled, Expanded, Opacity, Padding, Visibility, Widget};
+use opale_reactive::{ReadSignal, untracked};
 
 use crate::mount::{MountCx, View};
 use crate::prop::{IntoProp, Prop};
+use crate::theme::{DisabledContext, use_disabled};
 
 /// Extension trait providing outer layout, placement, and compositing modifiers on any [`View`].
 ///
@@ -51,6 +53,30 @@ pub trait ViewExt: View + Sized {
     fn clip(self) -> impl View {
         WrapperView {
             widget: Clip::new(),
+            child: self,
+        }
+    }
+
+    /// Clip painting and pointer hit-testing of this view to a rounded rectangle
+    /// with static or reactive corner `radius`.
+    ///
+    /// Reactive updates invalidate only `PAINT`.
+    fn clip_rounded(self, radius: impl IntoProp<f64>) -> impl View {
+        ClipRoundedView {
+            radius: radius.into_prop(),
+            child: self,
+        }
+    }
+
+    /// Disable pointer hit-testing, keyboard focus, and input events for this view
+    /// and its entire subtree while preserving layout and painting.
+    ///
+    /// Also propagates the effective disabled state through [`use_disabled`](crate::style::use_disabled)
+    /// so descendant themed controls switch to [`ControlState::Disabled`](crate::style::ControlState::Disabled).
+    /// Reactive updates invalidate only `PAINT | A11Y`.
+    fn disabled(self, disabled: impl IntoProp<bool>) -> impl View {
+        DisabledView {
+            disabled: disabled.into_prop(),
             child: self,
         }
     }
@@ -139,5 +165,89 @@ impl<V: View> View for VisibilityView<V> {
             });
         }
         node
+    }
+}
+
+struct ClipRoundedView<V> {
+    radius: Prop<f64>,
+    child: V,
+}
+
+impl<V: View> View for ClipRoundedView<V> {
+    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        let initial = match &self.radius {
+            Prop::Static(r) => *r,
+            Prop::Reactive(getter) => untracked(getter),
+        };
+        let node = cx.create_node(Clip::rounded(initial));
+        let child_id = self.child.mount(cx);
+        cx.tree_mut().set_children(node, vec![child_id]);
+
+        if let Prop::Reactive(getter) = self.radius {
+            cx.bind_paint(node, getter, |w: &mut Clip, next| {
+                w.set_radius(next);
+            });
+        }
+        node
+    }
+}
+
+struct DisabledView<V> {
+    disabled: Prop<bool>,
+    child: V,
+}
+
+impl<V: View> View for DisabledView<V> {
+    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        let parent_disabled = use_disabled();
+
+        match self.disabled {
+            Prop::Static(false) => {
+                // 静态启用且无新上下文覆盖时, 沿用父级禁用上下文, 零额外 Effect 开销.
+                let node = cx.create_node(Disabled::new(false));
+                let child_id = self.child.mount(cx);
+                cx.tree_mut().set_children(node, vec![child_id]);
+                node
+            }
+            Prop::Static(true) => {
+                let child_scope = cx.scope().child();
+                let eff = child_scope.create_signal(true).read_only();
+                child_scope.provide_context(DisabledContext(eff));
+                let node = cx.create_node(Disabled::new(true));
+                let child_id = cx.mount_in_scope(child_scope, self.child);
+                cx.tree_mut().set_children(node, vec![child_id]);
+                node
+            }
+            Prop::Reactive(getter) => {
+                let child_scope = cx.scope().child();
+                let initial_local = untracked(&getter);
+                let mut local_sig = child_scope.create_signal(initial_local);
+                // 合并祖先与本节点禁用态, 下游控件只需读取 use_disabled() 即可获知有效状态.
+                let eff: ReadSignal<bool> = match parent_disabled {
+                    Some(parent) => child_scope
+                        .create_memo(move || parent.get() || local_sig.get())
+                        .read_only(),
+                    None => local_sig.read_only(),
+                };
+                child_scope.create_effect(move || {
+                    local_sig.set_if_changed(getter());
+                });
+
+                let initial_eff = eff.get_untracked();
+                let node = cx.create_node(Disabled::new(initial_eff));
+                child_scope.provide_context(DisabledContext(eff));
+                let child_id = cx.mount_in_scope(child_scope, self.child);
+                cx.tree_mut().set_children(node, vec![child_id]);
+
+                cx.bind_paint_and_a11y(
+                    node,
+                    move || eff.get(),
+                    |w: &mut Disabled, next| {
+                        w.set_disabled(next);
+                    },
+                );
+                node
+            }
+        }
     }
 }

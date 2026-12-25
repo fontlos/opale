@@ -11,6 +11,8 @@ use opale_reactive::{ReactiveRuntime, ScopeId};
 use opale_scene::{Point, Rect, Size};
 use opale_text::TextSystem;
 
+use crate::theme::ensure_default_theme_on_scope;
+
 /// Shared deferred patch queue populated by reactive effects and drained by the engine.
 pub type SharedPatchQueue = Rc<RefCell<PatchQueue>>;
 
@@ -107,6 +109,19 @@ impl<'a> MountCx<'a> {
         V: Clone + PartialEq + 'static,
     {
         self.bind_facet(node, DirtyFlags::PAINT, read, apply);
+    }
+
+    /// Bind a reactive expression to both `PAINT` and `A11Y` facets of `node` without dirtying layout.
+    pub fn bind_paint_and_a11y<W, V>(
+        &self,
+        node: NodeId,
+        read: impl Fn() -> V + 'static,
+        apply: impl Fn(&mut W, V) + 'static,
+    ) where
+        W: Widget + 'static,
+        V: Clone + PartialEq + 'static,
+    {
+        self.bind_facet(node, DirtyFlags::PAINT | DirtyFlags::A11Y, read, apply);
     }
 
     /// Bind a reactive expression to both `LAYOUT` and `PAINT` facets of `node`.
@@ -269,6 +284,7 @@ pub fn mount_root_view_with_text<V: View>(
 
     runtime.batch(|| {
         root_scope.run(|| {
+            ensure_default_theme_on_scope(root_scope);
             let view = builder();
             let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(patches), Rc::clone(text));
             let child_id = view.mount(&mut cx);

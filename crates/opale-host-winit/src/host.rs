@@ -16,7 +16,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::Window;
 
-use crate::event::{WindowInputState, map_window_event};
+use crate::event::{WindowInputState, map_theme, map_window_event};
 use crate::keymap::map_cursor;
 use crate::wake::UserEvent;
 use crate::{HostHandler, INITIAL_WINDOW_ID};
@@ -140,6 +140,7 @@ impl<H: HostHandler> WinitHost<H> {
         self.handler
             .on_window_surface_created(id, native, viewport)?;
 
+        let initial_theme = window.theme().map(map_theme);
         let winit_id = window.id();
         window.request_redraw();
 
@@ -159,6 +160,11 @@ impl<H: HostHandler> WinitHost<H> {
                 viewport,
             },
         );
+        if self.error.is_none()
+            && let Some(theme) = initial_theme
+        {
+            self.dispatch_event(event_loop, PlatformEvent::ThemeChanged(theme));
+        }
 
         Ok(())
     }

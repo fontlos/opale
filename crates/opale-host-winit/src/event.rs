@@ -176,15 +176,19 @@ pub(crate) fn map_window_event(
             window,
             event: map_ime(ime),
         }),
-        WindowEvent::ThemeChanged(theme) => Some(PlatformEvent::ThemeChanged(SystemTheme {
-            appearance: match theme {
-                WinitTheme::Light => Appearance::Light,
-                WinitTheme::Dark => Appearance::Dark,
-            },
-            accent_color: None,
-            reduced_motion: false,
-        })),
+        WindowEvent::ThemeChanged(theme) => Some(PlatformEvent::ThemeChanged(map_theme(*theme))),
         _ => None,
+    }
+}
+
+pub(crate) fn map_theme(theme: WinitTheme) -> SystemTheme {
+    SystemTheme {
+        appearance: match theme {
+            WinitTheme::Light => Appearance::Light,
+            WinitTheme::Dark => Appearance::Dark,
+        },
+        accent_color: None,
+        reduced_motion: false,
     }
 }
 

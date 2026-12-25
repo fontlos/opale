@@ -1112,3 +1112,186 @@ fn container_clears_pressed_state_on_window_blur() {
     rt.batch(|| tree.dispatch_event(win, vp(), &blur, &mut commands));
     assert_eq!(*press_events.borrow(), vec![true, false]);
 }
+
+#[test]
+fn theme_provider_hot_swaps_paint_only_and_supports_nested_overrides() {
+    use opale_reactive::create_effect;
+
+    use crate::style::{ControlState, Theme, theme_provider, use_theme};
+
+    // 验证 ControlState 优先级: Disabled > Active > Hover > Focus > Normal.
+    assert_eq!(
+        ControlState::resolve(true, true, true, true),
+        ControlState::Disabled
+    );
+    assert_eq!(
+        ControlState::resolve(false, true, true, true),
+        ControlState::Active
+    );
+    assert_eq!(
+        ControlState::resolve(false, false, true, true),
+        ControlState::Hover
+    );
+    assert_eq!(
+        ControlState::resolve(false, false, false, true),
+        ControlState::Focus
+    );
+    assert_eq!(
+        ControlState::resolve(false, false, false, false),
+        ControlState::Normal
+    );
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut root_dark = rt.enter(|| create_signal(true));
+    let outer_is_dark = Rc::new(Cell::new(false));
+    let inner_is_dark = Rc::new(Cell::new(true));
+    let outer_flag = Rc::clone(&outer_is_dark);
+    let inner_flag = Rc::clone(&inner_is_dark);
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        theme_provider(
+            move || Theme::for_dark(root_dark.get()),
+            move || {
+                let outer_t = use_theme();
+                let flag = Rc::clone(&outer_flag);
+                create_effect(move || flag.set(outer_t.with(|th| th.is_dark)));
+
+                column()
+                    .child(
+                        rect()
+                            .size(40.0, 20.0)
+                            .background(move || outer_t.with(|th| th.colors.surface)),
+                    )
+                    .child(theme_provider(Theme::light(), move || {
+                        let inner_t = use_theme();
+                        let flag = Rc::clone(&inner_flag);
+                        create_effect(move || flag.set(inner_t.with(|th| th.is_dark)));
+                        rect()
+                            .size(40.0, 20.0)
+                            .background(move || inner_t.with(|th| th.colors.surface))
+                    }))
+            },
+        )
+    });
+
+    tree.layout(vp());
+    assert!(outer_is_dark.get());
+    assert!(!inner_is_dark.get());
+
+    // 切换根主题 Dark -> Light: 仅标 PAINT, 绝不标 LAYOUT; 外层切换为浅色, 内层固定浅色不变.
+    rt.batch(|| root_dark.set(false));
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    assert!(!outer_is_dark.get());
+    assert!(!inner_is_dark.get());
+}
+
+#[test]
+fn reactive_disabled_and_clip_rounded_modifiers_preserve_layout_and_block_interaction() {
+    use opale_core::UiTree;
+    use opale_reactive::create_effect;
+
+    use crate::style::use_disabled;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut parent_disabled = rt.enter(|| create_signal(false));
+    let mut child_disabled = rt.enter(|| create_signal(false));
+    let mut clip_radius = rt.enter(|| create_signal(20.0_f64));
+    let clicks = Rc::new(Cell::new(0_usize));
+    let observed_disabled = Rc::new(Cell::new(false));
+    let clicks_cb = Rc::clone(&clicks);
+    let obs_cb = Rc::clone(&observed_disabled);
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        row()
+            .child(
+                // 内层视图通过 show 延迟在 DisabledView 子作用域内挂载, 读取合并后的 use_disabled().
+                show(
+                    || true,
+                    move || {
+                        let eff = use_disabled().expect("disabled context provided");
+                        let obs = Rc::clone(&obs_cb);
+                        create_effect(move || obs.set(eff.get()));
+                        let c = Rc::clone(&clicks_cb);
+                        button(rect().size(20.0, 20.0))
+                            .size(100.0, 100.0)
+                            .on_click(move || c.set(c.get() + 1))
+                    },
+                )
+                .clip_rounded(clip_radius)
+                .disabled(child_disabled),
+            )
+            .disabled(parent_disabled)
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    assert!(!observed_disabled.get());
+
+    let click_at = |tree: &mut UiTree, x: f64, y: f64| {
+        let mut commands = Vec::new();
+        for ev in [
+            PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(x, y),
+                modifiers: Modifiers::default(),
+            },
+            PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(x, y),
+                modifiers: Modifiers::default(),
+            },
+        ] {
+            rt.batch(|| {
+                tree.dispatch_event(win, vp(), &ev, &mut commands);
+            });
+        }
+    };
+
+    // (2, 2) 落在 20px 圆角裁切外 -> 不触发点击; (50, 50) 在内部 -> 触发点击.
+    click_at(&mut tree, 2.0, 2.0);
+    assert_eq!(clicks.get(), 0);
+    click_at(&mut tree, 50.0, 50.0);
+    assert_eq!(clicks.get(), 1);
+
+    // 响应式修改圆角半径为 0 -> 仅标 PAINT, (2, 2) 变为可命中.
+    rt.batch(|| clip_radius.set(0.0));
+    let clip_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(clip_touched.contains(DirtyFlags::PAINT));
+    assert!(!clip_touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    click_at(&mut tree, 2.0, 2.0);
+    assert_eq!(clicks.get(), 2);
+
+    // 父容器动态禁用 -> 仅标 PAINT | A11Y, use_disabled() 立刻变为 true, 按钮不可点击.
+    rt.batch(|| parent_disabled.set(true));
+    let dis_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(dis_touched.contains(DirtyFlags::PAINT | DirtyFlags::A11Y));
+    assert!(!dis_touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    assert!(observed_disabled.get());
+    click_at(&mut tree, 50.0, 50.0);
+    assert_eq!(clicks.get(), 2);
+
+    // 子节点同时禁用后再恢复父容器 -> 合并结果仍为禁用; 两者都恢复后重新可点.
+    rt.batch(|| child_disabled.set(true));
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    rt.batch(|| parent_disabled.set(false));
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(observed_disabled.get());
+    click_at(&mut tree, 50.0, 50.0);
+    assert_eq!(clicks.get(), 2);
+
+    rt.batch(|| child_disabled.set(false));
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(!observed_disabled.get());
+    click_at(&mut tree, 50.0, 50.0);
+    assert_eq!(clicks.get(), 3);
+}

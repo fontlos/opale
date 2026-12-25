@@ -10,6 +10,7 @@
 mod app;
 mod mount;
 mod prop;
+mod theme;
 mod views;
 
 pub use app::App;
@@ -54,8 +55,12 @@ pub mod layout {
     pub use opale_core::layout::{AlignItems, Alignment, Axis, EdgeInsets, Justify};
 }
 
-/// Visual and interaction styling primitives (box shadows, cursors, and future theme tokens).
+/// Visual and interaction styling primitives (box shadows, cursors, interaction states, and reactive themes).
 pub mod style {
+    pub use crate::theme::{
+        ControlState, Theme, ThemeColors, ThemeMode, ThemeRadii, ThemeTypography, theme_provider,
+        use_disabled, use_theme,
+    };
     pub use opale_platform::command::CursorIcon;
     pub use opale_scene::BoxShadow;
 }
