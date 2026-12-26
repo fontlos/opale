@@ -248,6 +248,13 @@ struct ThemeContext(ReadSignal<Theme>);
 #[derive(Clone, Copy)]
 pub(crate) struct DisabledContext(pub(crate) ReadSignal<bool>);
 
+#[derive(Clone, Copy)]
+pub(crate) struct ForegroundContext(pub(crate) ReadSignal<Color>);
+
+pub(crate) fn use_foreground() -> Option<ReadSignal<Color>> {
+    use_context::<ForegroundContext>().map(|ctx| ctx.0)
+}
+
 pub(crate) fn provide_theme_on_scope(scope: ScopeId, theme: ReadSignal<Theme>) {
     scope.provide_context(ThemeContext(theme));
 }

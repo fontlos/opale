@@ -727,4 +727,75 @@ mod tests {
             Some([255, 0, 0, 255])
         );
     }
+
+    #[test]
+    fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
+        use crate::style::{Theme, theme_provider, use_theme};
+
+        let rt = ReactiveRuntime::new();
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let mut is_dark = rt.enter(|| rt.root_scope().create_signal(true));
+
+        let tree = mount_root_view(&rt, &patches, move || {
+            theme_provider(
+                move || Theme::for_dark(is_dark.get()),
+                move || {
+                    let theme = use_theme();
+                    container()
+                        .background(move || theme.with(|t| t.colors.backdrop))
+                        .child(
+                            rect()
+                                .size(60.0, 60.0)
+                                .background(Color::from_rgb8(255, 0, 0))
+                                .clip_rounded(20.0),
+                        )
+                },
+            )
+        });
+
+        let win = WindowId::new(1);
+        let vp = Viewport::new(PhysicalSize::new(60, 60), 1.0);
+        let mut engine = Engine::new();
+        engine.add_window(win, tree, vp);
+
+        let mut renderer = CpuRenderer::new();
+        let target = renderer.create_offscreen(SurfaceSize::new(60, 60)).unwrap();
+
+        // 1. 深色主题: 圆角外像素 (1, 1) 被 clip_rounded(20) 裁切而露出深色背景, 中心 (30, 30) 为纯红.
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let img_dark = renderer.readback_rgba(target).unwrap();
+        let dark_corner = img_dark.pixel(1, 1).unwrap();
+        let dark_center = img_dark.pixel(30, 30).unwrap();
+        assert_eq!(dark_center, [255, 0, 0, 255]);
+        assert!(
+            dark_corner[0] < 60 && dark_corner[1] < 60 && dark_corner[2] < 60,
+            "expected clipped corner to show dark backdrop, got {dark_corner:?}"
+        );
+
+        // 2. 热切换至浅色主题: 仅标 PAINT, 圆角外像素切换为明亮浅色背景.
+        rt.batch(|| is_dark.set(false));
+        let touched = drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+        assert!(touched.contains(DirtyFlags::PAINT));
+        assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+        {
+            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
+            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
+            renderer
+                .render(RenderTarget::Offscreen(target), &frame)
+                .unwrap();
+        }
+        let img_light = renderer.readback_rgba(target).unwrap();
+        let light_corner = img_light.pixel(1, 1).unwrap();
+        assert!(
+            light_corner[0] > 200 && light_corner[1] > 200 && light_corner[2] > 200,
+            "expected clipped corner to show light backdrop, got {light_corner:?}"
+        );
+    }
 }

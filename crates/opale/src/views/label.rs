@@ -7,11 +7,13 @@ use opale_core::a11y::{Role, Semantics};
 use opale_core::layout::BoxConstraints;
 use opale_core::tree::DirtyFlags;
 use opale_core::widget::{LayoutCx, PaintCx, Widget};
+use opale_reactive::untracked;
 use opale_scene::{Color, Point, Rect, Size};
 use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextLayout, TextStyle};
 
 use crate::mount::{MountCx, SharedTextSystem, View};
 use crate::prop::{IntoProp, Prop};
+use crate::theme::{use_disabled, use_foreground, use_theme};
 
 /// Internal retained widget backing declarative [`Label`].
 pub(super) struct LabelWidget {
@@ -138,18 +140,21 @@ impl Widget for LabelWidget {
 pub struct Label {
     text: Prop<String>,
     font_size: Prop<f32>,
-    color: Prop<Color>,
+    color: Option<Prop<Color>>,
     style: TextStyle,
     wrap: bool,
 }
 
 /// Create a declarative [`Label`] displaying static or reactive text.
+///
+/// Unless overridden via [`.color(...)`](Label::color), text color automatically
+/// follows the active [`Theme`](crate::style::Theme) and [`use_disabled`](crate::style::use_disabled).
 pub fn label(text: impl IntoProp<String>) -> Label {
     let style = TextStyle::default();
     Label {
         text: text.into_prop(),
         font_size: Prop::Static(style.font_size),
-        color: Prop::Static(Color::BLACK),
+        color: None,
         style,
         wrap: true,
     }
@@ -158,7 +163,7 @@ pub fn label(text: impl IntoProp<String>) -> Label {
 impl Label {
     /// Set the text foreground color (static or reactive; updates only `PAINT`).
     pub fn color(mut self, color: impl IntoProp<Color>) -> Self {
-        self.color = color.into_prop();
+        self.color = Some(color.into_prop());
         self
     }
 
@@ -251,9 +256,23 @@ impl View for Label {
         if let Prop::Static(size) = self.font_size {
             style = style.with_font_size(size);
         }
+        let theme = use_theme();
+        let disabled = use_disabled();
+        let fg_override = use_foreground();
+        let resolve_themed_color = move || {
+            if disabled.is_some_and(|d| d.get()) {
+                theme.with(|t| t.colors.text_disabled)
+            } else if let Some(fg) = fg_override {
+                fg.get()
+            } else {
+                theme.with(|t| t.colors.text)
+            }
+        };
+
         let initial_color = match &self.color {
-            Prop::Static(color) => *color,
-            Prop::Reactive(_) => Color::BLACK,
+            Some(Prop::Static(color)) => *color,
+            Some(Prop::Reactive(getter)) => untracked(getter),
+            None => untracked(resolve_themed_color),
         };
 
         let widget = LabelWidget::new(
@@ -299,10 +318,19 @@ impl View for Label {
             });
         }
 
-        if let Prop::Reactive(getter) = self.color {
-            cx.bind_paint(node, getter, |w: &mut LabelWidget, color| {
-                w.set_color(color);
-            });
+        match self.color {
+            Some(Prop::Static(_)) => {}
+            Some(Prop::Reactive(getter)) => {
+                cx.bind_paint(node, getter, |w: &mut LabelWidget, color| {
+                    w.set_color(color);
+                });
+            }
+            None => {
+                // 未显式指定颜色时自动跟随 Theme / Disabled / 按钮前景色变化, 仅标 PAINT.
+                cx.bind_paint(node, resolve_themed_color, |w: &mut LabelWidget, color| {
+                    w.set_color(color);
+                });
+            }
         }
 
         node

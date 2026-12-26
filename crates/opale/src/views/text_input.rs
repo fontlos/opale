@@ -16,18 +16,30 @@ use opale_platform::command::CursorIcon;
 use opale_platform::event::{
     ElementState, ImeEvent, KeyEvent, LogicalKey, NamedKey, PointerButton,
 };
-use opale_reactive::Signal;
-use opale_scene::color::{Color, hex};
+use opale_reactive::{Signal, untracked};
+use opale_scene::color::Color;
 use opale_scene::{Point, Rect, RoundedRect, Size};
 use opale_text::{FontFamily, FontWeight, TextAlign, TextLayout, TextStyle};
 
 use crate::mount::{MountCx, SharedTextSystem, View};
+use crate::theme::{Theme, use_disabled, use_theme};
 
 const CARET_WIDTH: f64 = 1.5;
 const DEFAULT_INPUT_WIDTH: f64 = 240.0;
 const SCROLL_MARGIN: f64 = 2.0;
 
 type TextCallback = Box<dyn FnMut(&str)>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextInputPalette {
+    color: Color,
+    placeholder_color: Color,
+    caret_color: Color,
+    background: Color,
+    border: (f64, Color),
+    focus_border: (f64, Color),
+    rounded: f64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PreeditState {
@@ -65,6 +77,16 @@ pub(super) struct TextInputWidget {
 }
 
 impl TextInputWidget {
+    fn apply_palette(&mut self, palette: TextInputPalette) {
+        self.color = palette.color;
+        self.placeholder_color = palette.placeholder_color;
+        self.caret_color = palette.caret_color;
+        self.background = palette.background;
+        self.border = palette.border;
+        self.focus_border = palette.focus_border;
+        self.rounded = palette.rounded;
+    }
+
     fn sync_external_text(&mut self, next: String) {
         // 自身编辑写回 Signal 触发 Effect 回流时, 内容完全一致则跳过以保留光标与滚动偏移.
         if self.text == next {
@@ -544,13 +566,13 @@ pub struct TextInput {
     value: Signal<String>,
     placeholder: String,
     style: TextStyle,
-    color: Color,
-    placeholder_color: Color,
-    caret_color: Color,
-    background: Color,
-    border: (f64, Color),
-    focus_border: (f64, Color),
-    rounded: f64,
+    color: Option<Color>,
+    placeholder_color: Option<Color>,
+    caret_color: Option<Color>,
+    background: Option<Color>,
+    border: Option<(f64, Color)>,
+    focus_border: Option<(f64, Color)>,
+    rounded: Option<f64>,
     padding: EdgeInsets,
     width: Option<f64>,
     height: Option<f64>,
@@ -560,18 +582,21 @@ pub struct TextInput {
 }
 
 /// Create a single-line [`TextInput`] bound two-way to `value`.
+///
+/// Colors and corner radius follow the active [`Theme`] and [`use_disabled`](crate::style::use_disabled)
+/// automatically unless explicitly overridden.
 pub fn text_input(value: Signal<String>) -> TextInput {
     TextInput {
         value,
         placeholder: String::new(),
         style: TextStyle::default().with_align(TextAlign::Start),
-        color: hex(0xcdd6f4),
-        placeholder_color: hex(0x6c7086),
-        caret_color: hex(0x89b4fa),
-        background: hex(0x181825),
-        border: (1.0, hex(0x45475a)),
-        focus_border: (1.5, hex(0x89b4fa)),
-        rounded: 10.0,
+        color: None,
+        placeholder_color: None,
+        caret_color: None,
+        background: None,
+        border: None,
+        focus_border: None,
+        rounded: None,
         padding: EdgeInsets::symmetric(12.0, 9.0),
         width: Some(DEFAULT_INPUT_WIDTH),
         height: None,
@@ -608,43 +633,43 @@ impl TextInput {
 
     /// Set the text foreground color.
     pub const fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
     /// Set the placeholder text color.
     pub const fn placeholder_color(mut self, color: Color) -> Self {
-        self.placeholder_color = color;
+        self.placeholder_color = Some(color);
         self
     }
 
     /// Set the caret and IME preedit underline color.
     pub const fn caret_color(mut self, color: Color) -> Self {
-        self.caret_color = color;
+        self.caret_color = Some(color);
         self
     }
 
     /// Set the input box background fill color.
     pub const fn background(mut self, color: Color) -> Self {
-        self.background = color;
+        self.background = Some(color);
         self
     }
 
     /// Set the unfocused border width and color.
     pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.border = (sanitize_non_negative(width), color);
+        self.border = Some((sanitize_non_negative(width), color));
         self
     }
 
     /// Set the focused border width and color.
     pub fn focus_border(mut self, width: f64, color: Color) -> Self {
-        self.focus_border = (sanitize_non_negative(width), color);
+        self.focus_border = Some((sanitize_non_negative(width), color));
         self
     }
 
-    /// Set corner radius in logical pixels.
+    /// Set corner radius in logical pixels (defaults to `theme.radii.md`).
     pub fn rounded(mut self, radius: f64) -> Self {
-        self.rounded = sanitize_non_negative(radius);
+        self.rounded = Some(sanitize_non_negative(radius));
         self
     }
 
@@ -692,9 +717,37 @@ impl TextInput {
 
 impl View for TextInput {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        let theme = use_theme();
+        let disabled = use_disabled();
         let initial_text = self.value.get_untracked();
         let initial_caret = initial_text.len();
         let synced_text = Rc::new(RefCell::new(initial_text.clone()));
+
+        let color_override = self.color;
+        let placeholder_override = self.placeholder_color;
+        let caret_override = self.caret_color;
+        let bg_override = self.background;
+        let border_override = self.border;
+        let focus_border_override = self.focus_border;
+        let rounded_override = self.rounded;
+
+        let resolve_palette = move || {
+            let is_disabled = disabled.is_some_and(|d| d.get());
+            theme.with(|t| {
+                resolve_input_palette(
+                    t,
+                    is_disabled,
+                    color_override,
+                    placeholder_override,
+                    caret_override,
+                    bg_override,
+                    border_override,
+                    focus_border_override,
+                    rounded_override,
+                )
+            })
+        };
+        let initial_palette = untracked(resolve_palette);
 
         let widget = TextInputWidget {
             text_system: cx.text_system(),
@@ -707,13 +760,13 @@ impl View for TextInput {
             focused: false,
             scroll_x: 0.0,
             style: self.style,
-            color: self.color,
-            placeholder_color: self.placeholder_color,
-            caret_color: self.caret_color,
-            background: self.background,
-            border: self.border,
-            focus_border: self.focus_border,
-            rounded: self.rounded,
+            color: initial_palette.color,
+            placeholder_color: initial_palette.placeholder_color,
+            caret_color: initial_palette.caret_color,
+            background: initial_palette.background,
+            border: initial_palette.border,
+            focus_border: initial_palette.focus_border,
+            rounded: initial_palette.rounded,
             padding: self.padding,
             width: self.width,
             height: self.height,
@@ -724,6 +777,11 @@ impl View for TextInput {
             last_inner_width: 0.0,
         };
         let node = cx.create_node(widget);
+
+        // 主题与禁用态变化仅更新绘制色板 (PAINT), 零重排且保留当前输入缓冲与光标.
+        cx.bind_paint(node, resolve_palette, |w: &mut TextInputWidget, palette| {
+            w.apply_palette(palette);
+        });
 
         // 监听外部对 Signal<String> 的变更并同步语义值与文本缓冲区;
         // 首次挂载与自身编辑回显已与 synced_text 一致, 跳过冗余的 UpdateWidget 脏补丁.
@@ -768,6 +826,46 @@ impl View for TextInput {
         });
 
         node
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_input_palette(
+    theme: &Theme,
+    is_disabled: bool,
+    color: Option<Color>,
+    placeholder_color: Option<Color>,
+    caret_color: Option<Color>,
+    background: Option<Color>,
+    border: Option<(f64, Color)>,
+    focus_border: Option<(f64, Color)>,
+    rounded: Option<f64>,
+) -> TextInputPalette {
+    let c = &theme.colors;
+    TextInputPalette {
+        color: if is_disabled {
+            c.text_disabled
+        } else {
+            color.unwrap_or(c.text)
+        },
+        placeholder_color: if is_disabled {
+            c.text_disabled
+        } else {
+            placeholder_color.unwrap_or(c.text_muted)
+        },
+        caret_color: caret_color.unwrap_or(c.caret),
+        background: if is_disabled {
+            c.surface_elevated.with_alpha(0.55)
+        } else {
+            background.unwrap_or(c.backdrop)
+        },
+        border: if is_disabled {
+            (1.0, c.border)
+        } else {
+            border.unwrap_or((1.0, c.border_strong))
+        },
+        focus_border: focus_border.unwrap_or((1.5, c.focus_ring)),
+        rounded: rounded.unwrap_or(theme.radii.md),
     }
 }
 

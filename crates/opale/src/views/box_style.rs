@@ -33,6 +33,8 @@ pub(super) struct BoxStyle {
     on_click: Option<Box<dyn FnMut()>>,
     on_hover: Option<Box<dyn FnMut(bool)>>,
     on_press: Option<Box<dyn FnMut(bool)>>,
+    on_focus: Option<Box<dyn FnMut(bool)>>,
+    activate_on_key: bool,
     binders: Vec<PropBinder>,
 }
 
@@ -56,6 +58,8 @@ impl BoxStyle {
             && self.on_click.is_none()
             && self.on_hover.is_none()
             && self.on_press.is_none()
+            && self.on_focus.is_none()
+            && !self.activate_on_key
             && self.binders.is_empty()
     }
 
@@ -88,7 +92,7 @@ impl BoxStyle {
     }
 
     pub(super) fn set_border(&mut self, width: f64, color: impl IntoProp<Color>) {
-        let width = width.max(0.0);
+        let width = sanitize_dim(width);
         match color.into_prop() {
             Prop::Static(c) => self.border = Some((width, c)),
             Prop::Reactive(getter) => {
@@ -99,6 +103,14 @@ impl BoxStyle {
                 }));
             }
         }
+    }
+
+    pub(super) fn set_dynamic_border(&mut self, read: impl Fn() -> Option<(f64, Color)> + 'static) {
+        self.binders.push(Box::new(move |node, cx| {
+            cx.bind_paint::<ContainerWidget, Option<(f64, Color)>>(node, read, |w, next| {
+                w.border = next.map(|(width, color)| (sanitize_dim(width), color));
+            });
+        }));
     }
 
     pub(super) fn set_shadow(&mut self, shadow: BoxShadow) {
@@ -215,6 +227,14 @@ impl BoxStyle {
         self.on_press = Some(Box::new(cb));
     }
 
+    pub(super) fn set_on_focus(&mut self, cb: impl FnMut(bool) + 'static) {
+        self.on_focus = Some(Box::new(cb));
+    }
+
+    pub(super) fn set_activate_on_key(&mut self, enabled: bool) {
+        self.activate_on_key = enabled;
+    }
+
     /// Mount a [`ContainerWidget`] with an optional single child node.
     pub(super) fn mount_with_child(self, cx: &mut MountCx<'_>, child: Option<NodeId>) -> NodeId {
         let widget = ContainerWidget {
@@ -235,6 +255,8 @@ impl BoxStyle {
             on_click: self.on_click,
             on_hover: self.on_hover,
             on_press: self.on_press,
+            on_focus: self.on_focus,
+            activate_on_key: self.activate_on_key,
             pressed: false,
         };
         let node = cx.create_node(widget);

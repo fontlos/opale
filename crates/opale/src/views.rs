@@ -14,7 +14,7 @@ mod text_input;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use button::{Button, button};
+pub use button::{Button, ButtonVariant, button};
 pub use container::{Container, container, rect};
 pub use control_flow::{Match, Show, match_view, show};
 pub use ext::ViewExt;

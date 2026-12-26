@@ -1,9 +1,8 @@
-//! Minimal reactive Todo list example demonstrating `TextInput`, `Label`, `ForEach`,
-//! `min_height`, and `.opacity(...)`.
+//! Reactive Todo list example demonstrating themed `TextInput`, `Button`, `Label`,
+//! live Dark/Light `theme_provider` hot-swapping, and real `.disabled(...)` interaction blocking.
 
-use opale::color::hex;
 use opale::prelude::*;
-use opale::style::BoxShadow;
+use opale::style::{BoxShadow, Theme, theme_provider, use_theme};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TodoItem {
@@ -22,6 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn todo_app() -> impl View {
+    let dark_mode = create_signal(true);
     let draft = create_signal(String::new());
     let items = create_signal(vec![
         TodoItem {
@@ -30,29 +30,36 @@ fn todo_app() -> impl View {
         },
         TodoItem {
             id: 2,
-            title: "Press Enter or click Add to append a task".to_owned(),
+            title: "Click Dark/Light to hot-swap Theme without losing state".to_owned(),
         },
     ]);
     let next_id = create_signal(3_u64);
 
-    let backdrop = hex(0x181825);
-    let card_bg = hex(0x1e1e2e);
-    let card_border = hex(0x313244);
+    // 通过 theme_provider 演示零重建暗/亮色热切换 (仅触发 PAINT 补丁, 输入文本与列表状态完整保留).
+    theme_provider(
+        move || Theme::for_dark(dark_mode.get()),
+        move || {
+            let theme = use_theme();
 
-    let card = column()
-        .gap(18.0)
-        .stretch()
-        .width(480.0)
-        .padding(28.0)
-        .background(card_bg)
-        .rounded(24.0)
-        .border(1.0, card_border)
-        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.57)))
-        .child(header(items.read_only()))
-        .child(input_bar(draft, items, next_id))
-        .child(todo_list(items));
+            let card = column()
+                .gap(18.0)
+                .stretch()
+                .width(500.0)
+                .padding(28.0)
+                .background(move || theme.with(|t| t.colors.surface))
+                .rounded(24.0)
+                .border(1.0, move || theme.with(|t| t.colors.border))
+                .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.35)))
+                .child(header(theme, items.read_only(), dark_mode))
+                .child(input_bar(draft, items, next_id))
+                .child(todo_list(theme, items));
 
-    container().background(backdrop).align_center().child(card)
+            container()
+                .background(move || theme.with(|t| t.colors.backdrop))
+                .align_center()
+                .child(card)
+        },
+    )
 }
 
 fn submit_draft(
@@ -70,28 +77,34 @@ fn submit_draft(
     draft.set(String::new());
 }
 
-fn header(items: ReadSignal<Vec<TodoItem>>) -> impl View {
+fn header(
+    theme: ReadSignal<Theme>,
+    items: ReadSignal<Vec<TodoItem>>,
+    mut dark_mode: Signal<bool>,
+) -> impl View {
+    let dark_read = dark_mode.read_only();
+
     row()
-        .min_height(24.0)
+        .min_height(30.0)
         .gap(10.0)
         .align_center()
         .child(
             rect()
                 .size(10.0, 10.0)
                 .rounded(5.0)
-                .background(hex(0x89b4fa)),
+                .background(move || theme.with(|t| t.colors.primary)),
         )
         .child(
             label("OPALE TODO")
                 .font_size(12.0)
                 .semibold()
                 .letter_spacing(1.1)
-                .color(hex(0xa6adc8)),
+                .color(move || theme.with(|t| t.colors.text_muted)),
         )
         .child(spacer())
         .child(
             label(move || {
-                let n = items.with(Vec::len);
+                let n = items.len();
                 if n == 1 {
                     "1 item".to_owned()
                 } else {
@@ -100,7 +113,25 @@ fn header(items: ReadSignal<Vec<TodoItem>>) -> impl View {
             })
             .font_size(12.0)
             .medium()
-            .color(hex(0x7f849c)),
+            .color(move || theme.with(|t| t.colors.text_muted)),
+        )
+        .child(
+            button(
+                label(move || {
+                    if dark_read.get() {
+                        "Light".to_owned()
+                    } else {
+                        "Dark".to_owned()
+                    }
+                })
+                .font_size(12.0)
+                .medium(),
+            )
+            .height(28.0)
+            .padding((10.0, 0.0))
+            .rounded(8.0)
+            .aria_label("Toggle dark or light theme")
+            .on_click(move || dark_mode.update(|d| *d = !*d)),
         )
 }
 
@@ -109,8 +140,6 @@ fn input_bar(
     items: Signal<Vec<TodoItem>>,
     next_id: Signal<u64>,
 ) -> impl View {
-    let primary = hex(0x89b4fa);
-    let dark_fg = hex(0x11111b);
     let draft_read = draft.read_only();
 
     row()
@@ -127,39 +156,33 @@ fn input_bar(
                 .expanded(1.0),
         )
         .child(
-            button(label("Add").font_size(14.0).bold().color(dark_fg))
+            button(label("Add").font_size(14.0).bold())
+                .primary()
                 .size(76.0, 42.0)
                 .rounded(12.0)
-                .colors(primary, hex(0xa6c8ff), hex(0x74a0ec))
                 .aria_label("Add task")
                 .on_click(move || submit_draft(draft, items, next_id))
-                .opacity(move || {
-                    if draft_read.with(|s| s.trim().is_empty()) {
-                        0.45
-                    } else {
-                        1.0
-                    }
-                }),
+                .disabled(move || draft_read.with(|s| s.trim().is_empty())),
         )
 }
 
-fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
+fn todo_list(theme: ReadSignal<Theme>, mut items: Signal<Vec<TodoItem>>) -> impl View {
     let items_read = items.read_only();
 
     show(
-        move || items_read.with(Vec::is_empty),
+        move || items_read.is_empty(),
         move || {
             container()
                 .fill_width()
                 .min_height(96.0)
                 .rounded(16.0)
-                .background(hex(0x181825))
-                .border(1.0, hex(0x313244))
+                .background(move || theme.with(|t| t.colors.backdrop))
+                .border(1.0, move || theme.with(|t| t.colors.border))
                 .align_center()
                 .child(
                     label("No tasks yet. Type above and press Enter.")
                         .font_size(13.0)
-                        .color(hex(0x6c7086)),
+                        .color(move || theme.with(|t| t.colors.text_muted)),
                 )
         },
     )
@@ -175,26 +198,19 @@ fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
                     .min_height(44.0)
                     .padding((14.0, 8.0))
                     .rounded(12.0)
-                    .background(hex(0x181825))
-                    .border(1.0, hex(0x313244))
-                    .child(
-                        label(item.title)
-                            .font_size(14.0)
-                            .color(hex(0xcdd6f4))
-                            .expanded(1.0),
-                    )
+                    .background(move || theme.with(|t| t.colors.backdrop))
+                    .border(1.0, move || theme.with(|t| t.colors.border))
+                    .child(label(item.title).font_size(14.0).expanded(1.0))
                     .child(
                         button(
                             label("Delete")
                                 .font_size(12.0)
                                 .medium()
-                                .color(hex(0xf38ba8)),
+                                .color(move || theme.with(|t| t.colors.danger)),
                         )
                         .height(28.0)
                         .padding((10.0, 4.0))
                         .rounded(8.0)
-                        .border(1.0, hex(0x45475a))
-                        .colors(hex(0x2a2b3c), hex(0x3c3244), hex(0x50384e))
                         .aria_label("Delete task")
                         .on_click(move || {
                             items.retain(|t| t.id != id);

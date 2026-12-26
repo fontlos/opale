@@ -1295,3 +1295,85 @@ fn reactive_disabled_and_clip_rounded_modifiers_preserve_layout_and_block_intera
     click_at(&mut tree, 50.0, 50.0);
     assert_eq!(clicks.get(), 3);
 }
+
+#[test]
+fn button_supports_keyboard_enter_space_and_focus_ring() {
+    use opale_platform::event::KeyEvent;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let clicks = Rc::new(Cell::new(0_usize));
+    let clicks_cb = Rc::clone(&clicks);
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        button(rect().size(20.0, 12.0))
+            .primary()
+            .size(100.0, 40.0)
+            .on_click(move || clicks_cb.set(clicks_cb.get() + 1))
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let mut commands = Vec::new();
+
+    // Tab 聚焦按钮 -> 触发焦点环 (仅 PAINT 脏).
+    let tab = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Tab),
+            physical_key: PhysicalKey::Tab,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &tab, &mut commands));
+    let focus_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(tree.focused().is_some());
+    assert!(focus_touched.contains(DirtyFlags::PAINT));
+    assert!(!focus_touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    // 按 Enter 立即触发 on_click.
+    let enter = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Enter),
+            physical_key: PhysicalKey::Enter,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &enter, &mut commands));
+    assert_eq!(clicks.get(), 1);
+
+    // 按下 Space 不立即触发, 松开 Space 才触发 on_click.
+    let space_down = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Space),
+            physical_key: PhysicalKey::Space,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    let space_up = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Space),
+            physical_key: PhysicalKey::Space,
+            state: ElementState::Released,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &space_down, &mut commands));
+    assert_eq!(clicks.get(), 1);
+    rt.batch(|| tree.dispatch_event(win, vp(), &space_up, &mut commands));
+    assert_eq!(clicks.get(), 2);
+}

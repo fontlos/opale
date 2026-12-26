@@ -1,13 +1,12 @@
 //! Async dashboard example demonstrating `create_resource` (Stale-While-Revalidate +
-//! reactive source cancellation), periodic `spawn_local` + `sleep` auto-refresh, and
-//! `create_action` backed by `spawn_blocking`.
+//! reactive source cancellation), periodic `spawn_local` + `sleep` auto-refresh,
+//! `create_action` backed by `spawn_blocking`, `Theme`, and real `.disabled(...)`.
 
 use std::cell::Cell;
 use std::time::Duration;
 
-use opale::color::hex;
 use opale::prelude::*;
-use opale::style::{BoxShadow, CursorIcon};
+use opale::style::{BoxShadow, CursorIcon, Theme, ThemeMode, use_theme};
 use opale::task::{
     Action, Resource, create_action, create_resource, sleep, spawn_blocking, spawn_local,
 };
@@ -55,6 +54,7 @@ struct RegionSnapshot {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     App::new()
+        .with_theme_mode(ThemeMode::System)
         .with_window(
             WindowDescriptor::new()
                 .with_title("Opale / async_demo")
@@ -64,6 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn async_dashboard() -> impl View {
+    let theme = use_theme();
     let region = create_signal(Region::UsEast);
     let revision_counter = Cell::new(0_u32);
     let auto_refresh = create_signal(true);
@@ -140,28 +141,34 @@ fn async_dashboard() -> impl View {
         )
     });
 
-    let backdrop = hex(0x181825);
-    let card_bg = hex(0x1e1e2e);
-    let card_border = hex(0x313244);
-
     let card = column()
         .gap(18.0)
         .stretch()
         .width(580.0)
         .padding(28.0)
-        .background(card_bg)
+        .background(move || theme.with(|t| t.colors.surface))
         .rounded(24.0)
-        .border(1.0, card_border)
-        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.57)))
-        .child(header(metrics.loading(), auto_refresh, countdown))
-        .child(region_toolbar(region, metrics.clone(), countdown))
-        .child(metrics_table(metrics.value()))
-        .child(action_footer(region, ping_action, auto_refresh, countdown));
+        .border(1.0, move || theme.with(|t| t.colors.border))
+        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.35)))
+        .child(header(theme, metrics.loading(), auto_refresh, countdown))
+        .child(region_toolbar(theme, region, metrics.clone(), countdown))
+        .child(metrics_table(theme, metrics.value()))
+        .child(action_footer(
+            theme,
+            region,
+            ping_action,
+            auto_refresh,
+            countdown,
+        ));
 
-    container().background(backdrop).align_center().child(card)
+    container()
+        .background(move || theme.with(|t| t.colors.backdrop))
+        .align_center()
+        .child(card)
 }
 
 fn header(
+    theme: ReadSignal<Theme>,
     loading: ReadSignal<bool>,
     auto_refresh: Signal<bool>,
     countdown: Signal<u64>,
@@ -174,18 +181,20 @@ fn header(
         .gap(10.0)
         .align_center()
         .child(rect().size(10.0, 10.0).rounded(5.0).background(move || {
-            if loading.get() {
-                hex(0xf9e2af)
-            } else {
-                hex(0xa6e3a1)
-            }
+            theme.with(|t| {
+                if loading.get() {
+                    t.colors.warning
+                } else {
+                    t.colors.success
+                }
+            })
         }))
         .child(
             label("OPALE ASYNC DASHBOARD")
                 .font_size(12.0)
                 .semibold()
                 .letter_spacing(1.1)
-                .color(hex(0xa6adc8)),
+                .color(move || theme.with(|t| t.colors.text_muted)),
         )
         .child(spacer())
         .child(
@@ -201,16 +210,19 @@ fn header(
             .font_size(12.0)
             .medium()
             .color(move || {
-                if loading.get() {
-                    hex(0xf9e2af)
-                } else {
-                    hex(0x7f849c)
-                }
+                theme.with(|t| {
+                    if loading.get() {
+                        t.colors.warning
+                    } else {
+                        t.colors.text_muted
+                    }
+                })
             }),
         )
 }
 
 fn region_toolbar(
+    theme: ReadSignal<Theme>,
     mut region: Signal<Region>,
     metrics: Resource<RegionSnapshot>,
     mut countdown: Signal<u64>,
@@ -224,17 +236,19 @@ fn region_toolbar(
             .height(34.0)
             .padding((12.0, 0.0))
             .rounded(10.0)
-            .border(1.0, hex(0x45475a))
+            .border(1.0, move || theme.with(|t| t.colors.border_strong))
             .align_center()
             .cursor(CursorIcon::Pointer)
             .background(move || {
-                if region_read.get() == target {
-                    hex(0x89b4fa)
-                } else if hovered.get() {
-                    hex(0x36384d)
-                } else {
-                    hex(0x2a2b3c)
-                }
+                theme.with(|t| {
+                    if region_read.get() == target {
+                        t.colors.primary
+                    } else if hovered.get() {
+                        t.colors.surface_hover
+                    } else {
+                        t.colors.surface_elevated
+                    }
+                })
             })
             .on_hover(move |h| hovered.set(h))
             .on_click(move || {
@@ -246,11 +260,13 @@ fn region_toolbar(
                     .font_size(13.0)
                     .semibold()
                     .color(move || {
-                        if region_read.get() == target {
-                            hex(0x11111b)
-                        } else {
-                            hex(0xcdd6f4)
-                        }
+                        theme.with(|t| {
+                            if region_read.get() == target {
+                                t.colors.on_primary
+                            } else {
+                                t.colors.text
+                            }
+                        })
                     }),
             )
     };
@@ -266,30 +282,23 @@ fn region_toolbar(
         .child(region_btn(Region::ApTokyo))
         .child(spacer())
         .child(
-            button(
-                label("Refresh")
-                    .font_size(13.0)
-                    .semibold()
-                    .color(hex(0x11111b)),
-            )
-            .height(34.0)
-            .padding((12.0, 0.0))
-            .rounded(10.0)
-            .colors(hex(0x89b4fa), hex(0xa6c8ff), hex(0x74a0ec))
-            .aria_label("Manual refresh")
-            .on_click(move || {
-                countdown.set(AUTO_REFRESH_SECS);
-                reload_handle.reload();
-            })
-            .opacity(move || if loading.get() { 0.6 } else { 1.0 }),
+            button(label("Refresh").font_size(13.0).semibold())
+                .primary()
+                .height(34.0)
+                .padding((12.0, 0.0))
+                .rounded(10.0)
+                .aria_label("Manual refresh")
+                .on_click(move || {
+                    countdown.set(AUTO_REFRESH_SECS);
+                    reload_handle.reload();
+                })
+                .disabled(loading),
         )
         .child(
-            button(label("Clear").font_size(13.0).medium().color(hex(0xcdd6f4)))
+            button(label("Clear").font_size(13.0).medium())
                 .height(34.0)
                 .padding((10.0, 0.0))
                 .rounded(10.0)
-                .border(1.0, hex(0x45475a))
-                .colors(hex(0x2a2b3c), hex(0x36384d), hex(0x45475a))
                 .aria_label("Clear cache and reload")
                 .on_click(move || {
                     countdown.set(AUTO_REFRESH_SECS);
@@ -298,22 +307,25 @@ fn region_toolbar(
         )
 }
 
-fn metrics_table(snapshot: ReadSignal<Option<RegionSnapshot>>) -> impl View {
+fn metrics_table(
+    theme: ReadSignal<Theme>,
+    snapshot: ReadSignal<Option<RegionSnapshot>>,
+) -> impl View {
     // 细粒度订阅 snapshot: reload() 期间不清空旧值, 表格零白屏闪烁.
     show(
-        move || snapshot.with(Option::is_none),
+        move || snapshot.is_none(),
         move || {
             container()
                 .fill_width()
                 .min_height(192.0)
                 .rounded(16.0)
-                .background(hex(0x181825))
-                .border(1.0, hex(0x313244))
+                .background(move || theme.with(|t| t.colors.backdrop))
+                .border(1.0, move || theme.with(|t| t.colors.border))
                 .align_center()
                 .child(
                     label("Fetching region metrics...")
                         .font_size(14.0)
-                        .color(hex(0x7f849c)),
+                        .color(move || theme.with(|t| t.colors.text_muted)),
                 )
         },
     )
@@ -337,30 +349,34 @@ fn metrics_table(snapshot: ReadSignal<Option<RegionSnapshot>>) -> impl View {
                         })
                         .font_size(12.0)
                         .semibold()
-                        .color(hex(0x89b4fa)),
+                        .color(move || theme.with(|t| t.colors.primary)),
                     )
                     .child(spacer())
                     .child(
                         label("Stale-While-Revalidate")
                             .font_size(11.0)
-                            .color(hex(0x6c7086)),
+                            .color(move || theme.with(|t| t.colors.text_muted)),
                     ),
             )
-            .child(metric_row(snapshot, 0))
-            .child(metric_row(snapshot, 1))
-            .child(metric_row(snapshot, 2))
+            .child(metric_row(theme, snapshot, 0))
+            .child(metric_row(theme, snapshot, 1))
+            .child(metric_row(theme, snapshot, 2))
     })
 }
 
-fn metric_row(snapshot: ReadSignal<Option<RegionSnapshot>>, index: usize) -> impl View {
+fn metric_row(
+    theme: ReadSignal<Theme>,
+    snapshot: ReadSignal<Option<RegionSnapshot>>,
+    index: usize,
+) -> impl View {
     row()
         .gap(12.0)
         .align_center()
         .min_height(46.0)
         .padding((16.0, 8.0))
         .rounded(12.0)
-        .background(hex(0x181825))
-        .border(1.0, hex(0x313244))
+        .background(move || theme.with(|t| t.colors.backdrop))
+        .border(1.0, move || theme.with(|t| t.colors.border))
         .child(
             label(move || {
                 snapshot.with(|opt| {
@@ -370,7 +386,6 @@ fn metric_row(snapshot: ReadSignal<Option<RegionSnapshot>>, index: usize) -> imp
             })
             .font_size(14.0)
             .semibold()
-            .color(hex(0xcdd6f4))
             .expanded(1.0),
         )
         .child(
@@ -383,7 +398,7 @@ fn metric_row(snapshot: ReadSignal<Option<RegionSnapshot>>, index: usize) -> imp
             })
             .font_size(13.0)
             .medium()
-            .color(hex(0xa6e3a1)),
+            .color(move || theme.with(|t| t.colors.success)),
         )
         .child(
             label(move || {
@@ -394,11 +409,12 @@ fn metric_row(snapshot: ReadSignal<Option<RegionSnapshot>>, index: usize) -> imp
                 })
             })
             .font_size(13.0)
-            .color(hex(0xa6adc8)),
+            .color(move || theme.with(|t| t.colors.text_muted)),
         )
 }
 
 fn action_footer(
+    theme: ReadSignal<Theme>,
     region: Signal<Region>,
     ping_action: Action<Region, String>,
     mut auto_refresh: Signal<bool>,
@@ -425,18 +441,17 @@ fn action_footer(
                             }
                         })
                         .font_size(13.0)
-                        .semibold()
-                        .color(hex(0x11111b)),
+                        .semibold(),
                     )
+                    .primary()
                     .height(36.0)
                     .padding((14.0, 0.0))
                     .rounded(10.0)
-                    .colors(hex(0xa6e3a1), hex(0xbef2b9), hex(0x8bd486))
                     .aria_label("Run async health ping")
                     .on_click(move || {
                         ping_action.dispatch(region.get_untracked());
                     })
-                    .opacity(move || if pending.get() { 0.65 } else { 1.0 }),
+                    .disabled(pending),
                 )
                 .child(
                     button(
@@ -448,14 +463,11 @@ fn action_footer(
                             }
                         })
                         .font_size(13.0)
-                        .medium()
-                        .color(hex(0xcdd6f4)),
+                        .medium(),
                     )
                     .height(36.0)
                     .padding((12.0, 0.0))
                     .rounded(10.0)
-                    .border(1.0, hex(0x45475a))
-                    .colors(hex(0x2a2b3c), hex(0x36384d), hex(0x45475a))
                     .aria_label("Toggle auto refresh")
                     .on_click(move || {
                         auto_refresh.update(|on| *on = !*on);
@@ -470,8 +482,8 @@ fn action_footer(
                 .min_height(38.0)
                 .padding((14.0, 8.0))
                 .rounded(10.0)
-                .background(hex(0x181825))
-                .border(1.0, hex(0x313244))
+                .background(move || theme.with(|t| t.colors.backdrop))
+                .border(1.0, move || theme.with(|t| t.colors.border))
                 .child(
                     label(move || {
                         result.with(|opt| match opt {
@@ -482,7 +494,7 @@ fn action_footer(
                         })
                     })
                     .font_size(12.0)
-                    .color(hex(0xa6adc8)),
+                    .color(move || theme.with(|t| t.colors.text_muted)),
                 ),
         )
 }

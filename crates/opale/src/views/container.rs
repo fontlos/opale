@@ -7,7 +7,7 @@ use opale_core::event::{EventPhase, UiEvent};
 use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
 use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
-use opale_platform::event::PointerButton;
+use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
 use opale_scene::{BoxShadow, Color, Point, Rect, RoundedRect, Size};
 
 use super::box_style::{BoxStyle, impl_box_style_methods};
@@ -32,6 +32,8 @@ pub(super) struct ContainerWidget {
     pub(super) on_click: Option<Box<dyn FnMut()>>,
     pub(super) on_hover: Option<Box<dyn FnMut(bool)>>,
     pub(super) on_press: Option<Box<dyn FnMut(bool)>>,
+    pub(super) on_focus: Option<Box<dyn FnMut(bool)>>,
+    pub(super) activate_on_key: bool,
     pub(super) pressed: bool,
 }
 
@@ -211,6 +213,57 @@ impl Widget for ContainerWidget {
                     cb(false);
                 }
             }
+            UiEvent::FocusIn => {
+                if let Some(cb) = self.on_focus.as_mut() {
+                    cb(true);
+                }
+            }
+            UiEvent::FocusOut => {
+                if self.pressed {
+                    self.pressed = false;
+                    if let Some(cb) = self.on_press.as_mut() {
+                        cb(false);
+                    }
+                }
+                if let Some(cb) = self.on_focus.as_mut() {
+                    cb(false);
+                }
+            }
+            UiEvent::KeyInput(key)
+                if self.activate_on_key
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.meta =>
+            {
+                match (&key.logical_key, key.state) {
+                    (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
+                        if let Some(cb) = self.on_click.as_mut() {
+                            cb();
+                        }
+                        cx.stop_propagation();
+                    }
+                    (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
+                        self.pressed = true;
+                        if let Some(cb) = self.on_press.as_mut() {
+                            cb(true);
+                        }
+                        cx.stop_propagation();
+                    }
+                    (LogicalKey::Named(NamedKey::Space), ElementState::Released)
+                        if self.pressed =>
+                    {
+                        self.pressed = false;
+                        if let Some(cb) = self.on_press.as_mut() {
+                            cb(false);
+                        }
+                        if let Some(cb) = self.on_click.as_mut() {
+                            cb();
+                        }
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -242,6 +295,24 @@ impl Container {
     /// Attach a single child view inside this container.
     pub fn child(mut self, child: impl View) -> Self {
         self.child = Some(child.into_any());
+        self
+    }
+
+    pub(super) fn dynamic_border(
+        mut self,
+        read: impl Fn() -> Option<(f64, Color)> + 'static,
+    ) -> Self {
+        self.style.set_dynamic_border(read);
+        self
+    }
+
+    pub(super) fn on_focus(mut self, cb: impl FnMut(bool) + 'static) -> Self {
+        self.style.set_on_focus(cb);
+        self
+    }
+
+    pub(super) fn activate_on_key(mut self, enabled: bool) -> Self {
+        self.style.set_activate_on_key(enabled);
         self
     }
 
