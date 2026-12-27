@@ -15,7 +15,7 @@ use opale_platform::event::Appearance;
 use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
 };
-use opale_reactive::{ReactiveRuntime, Signal};
+use opale_reactive::ReactiveRuntime;
 use opale_text::TextSystem;
 
 #[cfg(feature = "render-vello-cpu")]
@@ -27,7 +27,7 @@ use crate::mount::{
     SharedPatchQueue, SharedTextSystem, View, drain_patches_until_quiescent,
     mount_root_view_with_text,
 };
-use crate::theme::{Theme, ThemeMode, provide_theme_on_scope};
+use crate::theme::{Theme, ThemeController, ThemeMode};
 
 /// Upload any newly discovered fonts queued by `text` to `renderer`.
 #[cfg(feature = "render-vello-cpu")]
@@ -52,9 +52,7 @@ pub struct App {
     window: WindowDescriptor,
     runtime: ReactiveRuntime,
     async_rt: AsyncRuntime,
-    theme_mode: ThemeMode,
-    theme: Signal<Theme>,
-    custom_theme: bool,
+    theme_controller: ThemeController,
     patches: SharedPatchQueue,
     text: SharedTextSystem,
     initial_tree: Option<UiTree>,
@@ -71,22 +69,18 @@ impl App {
     pub fn new() -> Self {
         let runtime = ReactiveRuntime::new();
         let async_rt = AsyncRuntime::new();
-        // 将 AsyncRuntime 与根 Theme 信号挂到根作用域上下文, 供所有视图直接读取.
-        let theme = runtime.enter(|| {
+        // 将 AsyncRuntime 与根 Theme / ThemeController 挂到根作用域上下文, 供所有视图直接读取与切换.
+        let theme_controller = runtime.enter(|| {
             let root = runtime.root_scope();
             root.provide_context(async_rt.clone());
-            let theme = root.create_signal(Theme::dark());
-            provide_theme_on_scope(root, theme.read_only());
-            theme
+            ThemeController::new_on_scope(root)
         });
 
         Self {
             window: WindowDescriptor::default(),
             runtime,
             async_rt,
-            theme_mode: ThemeMode::Dark,
-            theme,
-            custom_theme: false,
+            theme_controller,
             patches: Rc::new(RefCell::new(PatchQueue::new())),
             text: Rc::new(RefCell::new(TextSystem::default())),
             initial_tree: None,
@@ -109,32 +103,17 @@ impl App {
     ///
     /// When set to [`ThemeMode::System`], OS appearance changes (`PlatformEvent::ThemeChanged`)
     /// automatically hot-swap the root [`Theme`] signal without rebuilding the view tree.
-    pub fn with_theme_mode(mut self, mode: ThemeMode) -> Self {
-        self.theme_mode = mode;
-        self.custom_theme = false;
-        let next = match mode {
-            ThemeMode::Dark => Theme::dark(),
-            ThemeMode::Light => Theme::light(),
-            ThemeMode::System => Theme::dark(),
-        };
-        self.runtime.batch(|| {
-            let mut sig = self.theme;
-            sig.set_if_changed(next);
+    pub fn with_theme_mode(self, mode: ThemeMode) -> Self {
+        self.runtime.enter(|| {
+            self.theme_controller.set_mode(mode);
         });
         self
     }
 
     /// Set an explicit custom root [`Theme`] (disabling automatic OS dark/light overrides).
-    pub fn with_theme(mut self, theme: Theme) -> Self {
-        self.theme_mode = if theme.is_dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        self.custom_theme = true;
-        self.runtime.batch(|| {
-            let mut sig = self.theme;
-            sig.set_if_changed(theme);
+    pub fn with_theme(self, theme: Theme) -> Self {
+        self.runtime.enter(|| {
+            self.theme_controller.set_theme(theme);
         });
         self
     }
@@ -270,13 +249,9 @@ impl HostHandler for App {
 
         // 将单次输入事件的全部信号写入自动合并在一次 batch flush 内.
         self.runtime.batch(|| {
-            if let PlatformEvent::ThemeChanged(sys_theme) = &event
-                && self.theme_mode == ThemeMode::System
-                && !self.custom_theme
-            {
+            if let PlatformEvent::ThemeChanged(sys_theme) = &event {
                 let dark = !matches!(sys_theme.appearance, Appearance::Light);
-                let mut sig = self.theme;
-                sig.set_if_changed(Theme::for_dark(dark));
+                self.theme_controller.apply_system_appearance(dark);
             }
             self.engine.handle_event(&event, commands);
         });

@@ -59,8 +59,8 @@ pub mod layout {
 /// Visual and interaction styling primitives (box shadows, cursors, interaction states, and reactive themes).
 pub mod style {
     pub use crate::theme::{
-        ControlState, Theme, ThemeColors, ThemeMode, ThemeRadii, ThemeTypography, theme_provider,
-        use_disabled, use_theme,
+        ControlState, Theme, ThemeColors, ThemeController, ThemeMode, ThemeRadii, ThemeTypography,
+        theme_provider, use_disabled, use_theme, use_theme_controller,
     };
     pub use opale_platform::command::CursorIcon;
     pub use opale_scene::BoxShadow;

@@ -1,8 +1,13 @@
 //! Reactive [`Theme`] design tokens, [`ControlState`], and scoped context providers
 //! (`theme_provider`, `use_theme`, `use_disabled`).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use opale_core::NodeId;
-use opale_reactive::{ReadSignal, ScopeId, create_signal, current_scope, untracked, use_context};
+use opale_reactive::{
+    ReadSignal, ScopeId, Signal, batch, create_signal, current_scope, untracked, use_context,
+};
 use opale_scene::color::{Color, hex, rgba};
 
 use crate::mount::{MountCx, View};
@@ -245,11 +250,112 @@ impl Default for Theme {
 #[derive(Clone, Copy)]
 struct ThemeContext(ReadSignal<Theme>);
 
+#[derive(Clone)]
+struct ThemeControllerContext(ThemeController);
+
 #[derive(Clone, Copy)]
 pub(crate) struct DisabledContext(pub(crate) ReadSignal<bool>);
 
 #[derive(Clone, Copy)]
 pub(crate) struct ForegroundContext(pub(crate) ReadSignal<Color>);
+
+/// Controller handle for updating the active root [`Theme`] and [`ThemeMode`] at runtime.
+///
+/// Provided automatically on the root scope by [`App`](crate::App) and retrieved anywhere
+/// in the tree via [`use_theme_controller`]. Updating the root theme triggers `PAINT`-only
+/// patches without wrapping the root view in [`theme_provider`] or rebuilding the UI tree.
+#[derive(Clone)]
+pub struct ThemeController {
+    theme: Signal<Theme>,
+    mode: Signal<ThemeMode>,
+    custom: Rc<Cell<bool>>,
+    os_is_dark: Rc<Cell<bool>>,
+}
+
+impl std::fmt::Debug for ThemeController {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThemeController")
+            .field("custom", &self.custom.get())
+            .field("os_is_dark", &self.os_is_dark.get())
+            .finish()
+    }
+}
+
+impl ThemeController {
+    pub(crate) fn new_on_scope(scope: ScopeId) -> Self {
+        let theme = scope.create_signal(Theme::dark());
+        let mode = scope.create_signal(ThemeMode::Dark);
+        let controller = Self {
+            theme,
+            mode,
+            custom: Rc::new(Cell::new(false)),
+            os_is_dark: Rc::new(Cell::new(true)),
+        };
+        provide_theme_on_scope(scope, theme.read_only());
+        scope.provide_context(ThemeControllerContext(controller.clone()));
+        controller
+    }
+
+    /// Read-only reactive handle to the controlled root [`Theme`].
+    pub fn theme(&self) -> ReadSignal<Theme> {
+        self.theme.read_only()
+    }
+
+    /// Read-only reactive handle to the active [`ThemeMode`].
+    pub fn mode(&self) -> ReadSignal<ThemeMode> {
+        self.mode.read_only()
+    }
+
+    /// Switch the root theme mode (`Dark`, `Light`, or `System` following OS appearance).
+    pub fn set_mode(&self, mode: ThemeMode) {
+        self.custom.set(false);
+        let next_theme = match mode {
+            ThemeMode::Dark => Theme::dark(),
+            ThemeMode::Light => Theme::light(),
+            ThemeMode::System => Theme::for_dark(self.os_is_dark.get()),
+        };
+        batch(|| {
+            let mut mode_sig = self.mode;
+            let mut theme_sig = self.theme;
+            mode_sig.set_if_changed(mode);
+            theme_sig.set_if_changed(next_theme);
+        });
+    }
+
+    /// Apply an explicit custom [`Theme`] (disabling automatic OS dark/light overrides).
+    pub fn set_theme(&self, theme: Theme) {
+        self.custom.set(true);
+        let next_mode = if theme.is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        batch(|| {
+            let mut mode_sig = self.mode;
+            let mut theme_sig = self.theme;
+            mode_sig.set_if_changed(next_mode);
+            theme_sig.set_if_changed(theme);
+        });
+    }
+
+    /// Toggle between the built-in dark and light themes.
+    pub fn toggle(&self) {
+        let is_dark = self.theme.with_untracked(|t| t.is_dark);
+        self.set_mode(if is_dark {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        });
+    }
+
+    pub(crate) fn apply_system_appearance(&self, dark: bool) {
+        self.os_is_dark.set(dark);
+        if !self.custom.get() && self.mode.get_untracked() == ThemeMode::System {
+            let mut theme_sig = self.theme;
+            theme_sig.set_if_changed(Theme::for_dark(dark));
+        }
+    }
+}
 
 pub(crate) fn use_foreground() -> Option<ReadSignal<Color>> {
     use_context::<ForegroundContext>().map(|ctx| ctx.0)
@@ -261,8 +367,7 @@ pub(crate) fn provide_theme_on_scope(scope: ScopeId, theme: ReadSignal<Theme>) {
 
 pub(crate) fn ensure_default_theme_on_scope(scope: ScopeId) {
     if scope.use_context::<ThemeContext>().is_none() {
-        let default_sig = scope.create_signal(Theme::dark());
-        provide_theme_on_scope(scope, default_sig.read_only());
+        let _ = ThemeController::new_on_scope(scope);
     }
 }
 
@@ -278,6 +383,18 @@ pub fn use_theme() -> ReadSignal<Theme> {
     let fallback = create_signal(Theme::dark()).read_only();
     current_scope().provide_context(ThemeContext(fallback));
     fallback
+}
+
+/// Retrieve the root [`ThemeController`] provided by [`App`](crate::App) or
+/// [`mount_root_view`](crate::engine::mount_root_view).
+///
+/// Use this to switch the global theme (`toggle`, `set_mode`, `set_theme`) from any
+/// descendant callback without wrapping the root view in [`theme_provider`].
+pub fn use_theme_controller() -> ThemeController {
+    if let Some(ctx) = use_context::<ThemeControllerContext>() {
+        return ctx.0;
+    }
+    ThemeController::new_on_scope(current_scope())
 }
 
 /// Retrieve the nearest ancestor/self reactive disabled signal provided by

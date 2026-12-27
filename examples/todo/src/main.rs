@@ -1,8 +1,9 @@
 //! Reactive Todo list example demonstrating themed `TextInput`, `Button`, `Label`,
-//! live Dark/Light `theme_provider` hot-swapping, and real `.disabled(...)` interaction blocking.
+//! root `use_theme_controller()` dark/light toggling (without wrapping in `theme_provider`),
+//! and real `.disabled(...)` interaction blocking.
 
 use opale::prelude::*;
-use opale::style::{BoxShadow, Theme, theme_provider, use_theme};
+use opale::style::{BoxShadow, Theme, use_theme, use_theme_controller};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TodoItem {
@@ -21,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn todo_app() -> impl View {
-    let dark_mode = create_signal(true);
+    let theme = use_theme();
     let draft = create_signal(String::new());
     let items = create_signal(vec![
         TodoItem {
@@ -30,36 +31,28 @@ fn todo_app() -> impl View {
         },
         TodoItem {
             id: 2,
-            title: "Click Dark/Light to hot-swap Theme without losing state".to_owned(),
+            title: "Click Light/Dark to hot-swap Theme without losing state".to_owned(),
         },
     ]);
     let next_id = create_signal(3_u64);
 
-    // 通过 theme_provider 演示零重建暗/亮色热切换 (仅触发 PAINT 补丁, 输入文本与列表状态完整保留).
-    theme_provider(
-        move || Theme::for_dark(dark_mode.get()),
-        move || {
-            let theme = use_theme();
+    let card = column()
+        .gap(18.0)
+        .stretch()
+        .width(500.0)
+        .padding(28.0)
+        .background(move || theme.with(|t| t.colors.surface))
+        .rounded(24.0)
+        .border(1.0, move || theme.with(|t| t.colors.border))
+        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.35)))
+        .child(header(theme, items.read_only()))
+        .child(input_bar(draft, items, next_id))
+        .child(todo_list(theme, items));
 
-            let card = column()
-                .gap(18.0)
-                .stretch()
-                .width(500.0)
-                .padding(28.0)
-                .background(move || theme.with(|t| t.colors.surface))
-                .rounded(24.0)
-                .border(1.0, move || theme.with(|t| t.colors.border))
-                .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.35)))
-                .child(header(theme, items.read_only(), dark_mode))
-                .child(input_bar(draft, items, next_id))
-                .child(todo_list(theme, items));
-
-            container()
-                .background(move || theme.with(|t| t.colors.backdrop))
-                .align_center()
-                .child(card)
-        },
-    )
+    container()
+        .background(move || theme.with(|t| t.colors.backdrop))
+        .align_center()
+        .child(card)
 }
 
 fn submit_draft(
@@ -77,12 +70,8 @@ fn submit_draft(
     draft.set(String::new());
 }
 
-fn header(
-    theme: ReadSignal<Theme>,
-    items: ReadSignal<Vec<TodoItem>>,
-    mut dark_mode: Signal<bool>,
-) -> impl View {
-    let dark_read = dark_mode.read_only();
+fn header(theme: ReadSignal<Theme>, items: ReadSignal<Vec<TodoItem>>) -> impl View {
+    let theme_ctrl = use_theme_controller();
 
     row()
         .min_height(30.0)
@@ -118,7 +107,7 @@ fn header(
         .child(
             button(
                 label(move || {
-                    if dark_read.get() {
+                    if theme.with(|t| t.is_dark) {
                         "Light".to_owned()
                     } else {
                         "Dark".to_owned()
@@ -131,7 +120,7 @@ fn header(
             .padding((10.0, 0.0))
             .rounded(8.0)
             .aria_label("Toggle dark or light theme")
-            .on_click(move || dark_mode.update(|d| *d = !*d)),
+            .on_click(move || theme_ctrl.toggle()),
         )
 }
 

@@ -1377,3 +1377,64 @@ fn button_supports_keyboard_enter_space_and_focus_ring() {
     rt.batch(|| tree.dispatch_event(win, vp(), &space_up, &mut commands));
     assert_eq!(clicks.get(), 2);
 }
+
+#[test]
+fn theme_controller_toggles_root_theme_paint_only_without_theme_provider() {
+    use crate::style::{ThemeMode, use_theme, use_theme_controller};
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+
+    let mut tree = mount_root_view(&rt, &patches, || {
+        let theme = use_theme();
+        let ctrl = use_theme_controller();
+        container()
+            .background(move || theme.with(|t| t.colors.backdrop))
+            .child(
+                button(rect().size(20.0, 20.0))
+                    .size(80.0, 40.0)
+                    .on_click(move || ctrl.toggle()),
+            )
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+
+    assert!(rt.enter(|| use_theme().with(|t| t.is_dark)));
+    assert_eq!(
+        rt.enter(|| use_theme_controller().mode().get()),
+        ThemeMode::Dark
+    );
+
+    // 点击按钮调用 theme_ctrl.toggle() -> 直接热切根主题为 Light 且仅标 PAINT.
+    let mut commands = Vec::new();
+    for ev in [
+        PlatformEvent::PointerDown {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(20.0, 20.0),
+            modifiers: Modifiers::default(),
+        },
+        PlatformEvent::PointerUp {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(20.0, 20.0),
+            modifiers: Modifiers::default(),
+        },
+    ] {
+        rt.batch(|| tree.dispatch_event(win, vp(), &ev, &mut commands));
+    }
+
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    assert!(!rt.enter(|| use_theme().with(|t| t.is_dark)));
+    assert_eq!(
+        rt.enter(|| use_theme_controller().mode().get()),
+        ThemeMode::Light
+    );
+}
