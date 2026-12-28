@@ -5,9 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use opale_core::NodeId;
-use opale_reactive::{
-    ReadSignal, ScopeId, Signal, batch, create_signal, current_scope, untracked, use_context,
-};
+use opale_reactive::{ReadSignal, ScopeId, Signal, batch, current_scope, use_context};
 use opale_scene::color::{Color, hex, rgba};
 
 use crate::mount::{MountCx, View};
@@ -107,6 +105,8 @@ pub struct ThemeColors {
     pub caret: Color,
     /// Text selection highlight fill.
     pub selection: Color,
+    /// Default elevation drop-shadow color.
+    pub shadow: Color,
 }
 
 /// Default corner radius scale exposed by [`Theme`].
@@ -162,7 +162,7 @@ impl Theme {
                 surface_active: hex(0x45475a),
                 text: hex(0xcdd6f4),
                 text_muted: hex(0x7f849c),
-                text_disabled: hex(0x585b70),
+                text_disabled: hex(0x6c7086),
                 on_primary: hex(0x11111b),
                 primary: hex(0x89b4fa),
                 primary_hover: hex(0xa6c8ff),
@@ -177,6 +177,7 @@ impl Theme {
                 focus_ring: hex(0x89b4fa),
                 caret: hex(0x89b4fa),
                 selection: rgba(137, 180, 250, 0.30),
+                shadow: rgba(0, 0, 0, 0.36),
             },
             radii: ThemeRadii {
                 sm: 8.0,
@@ -204,7 +205,7 @@ impl Theme {
                 surface_active: hex(0xccd0da),
                 text: hex(0x4c4f69),
                 text_muted: hex(0x6c6f85),
-                text_disabled: hex(0x9ca0b0),
+                text_disabled: hex(0x8c8fa1),
                 on_primary: hex(0xffffff),
                 primary: hex(0x1e66f5),
                 primary_hover: hex(0x3478ff),
@@ -219,6 +220,7 @@ impl Theme {
                 focus_ring: hex(0x1e66f5),
                 caret: hex(0x1e66f5),
                 selection: rgba(30, 102, 245, 0.22),
+                shadow: rgba(17, 24, 39, 0.12),
             },
             radii: ThemeRadii {
                 sm: 8.0,
@@ -380,9 +382,7 @@ pub fn use_theme() -> ReadSignal<Theme> {
     if let Some(ctx) = use_context::<ThemeContext>() {
         return ctx.0;
     }
-    let fallback = create_signal(Theme::dark()).read_only();
-    current_scope().provide_context(ThemeContext(fallback));
-    fallback
+    ThemeController::new_on_scope(current_scope()).theme()
 }
 
 /// Retrieve the root [`ThemeController`] provided by [`App`](crate::App) or
@@ -437,14 +437,7 @@ where
         let child_scope = cx.scope().child();
         let theme_read = match self.theme {
             Prop::Static(theme) => child_scope.create_signal(theme).read_only(),
-            Prop::Reactive(getter) => {
-                let initial = untracked(&getter);
-                let mut sig = child_scope.create_signal(initial);
-                child_scope.create_effect(move || {
-                    sig.set_if_changed(getter());
-                });
-                sig.read_only()
-            }
+            Prop::Reactive(getter) => child_scope.create_memo(getter).read_only(),
         };
 
         provide_theme_on_scope(child_scope, theme_read);

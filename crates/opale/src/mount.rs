@@ -108,7 +108,20 @@ impl<'a> MountCx<'a> {
         W: Widget + 'static,
         V: Clone + PartialEq + 'static,
     {
-        self.bind_facet(node, DirtyFlags::PAINT, read, apply);
+        self.bind_facet(node, DirtyFlags::PAINT, None, read, apply);
+    }
+
+    pub(crate) fn bind_paint_with_initial<W, V>(
+        &self,
+        node: NodeId,
+        initial: V,
+        read: impl Fn() -> V + 'static,
+        apply: impl Fn(&mut W, V) + 'static,
+    ) where
+        W: Widget + 'static,
+        V: Clone + PartialEq + 'static,
+    {
+        self.bind_facet(node, DirtyFlags::PAINT, Some(initial), read, apply);
     }
 
     /// Bind a reactive expression to both `PAINT` and `A11Y` facets of `node` without dirtying layout.
@@ -121,7 +134,32 @@ impl<'a> MountCx<'a> {
         W: Widget + 'static,
         V: Clone + PartialEq + 'static,
     {
-        self.bind_facet(node, DirtyFlags::PAINT | DirtyFlags::A11Y, read, apply);
+        self.bind_facet(
+            node,
+            DirtyFlags::PAINT | DirtyFlags::A11Y,
+            None,
+            read,
+            apply,
+        );
+    }
+
+    pub(crate) fn bind_paint_and_a11y_with_initial<W, V>(
+        &self,
+        node: NodeId,
+        initial: V,
+        read: impl Fn() -> V + 'static,
+        apply: impl Fn(&mut W, V) + 'static,
+    ) where
+        W: Widget + 'static,
+        V: Clone + PartialEq + 'static,
+    {
+        self.bind_facet(
+            node,
+            DirtyFlags::PAINT | DirtyFlags::A11Y,
+            Some(initial),
+            read,
+            apply,
+        );
     }
 
     /// Bind a reactive expression to both `LAYOUT` and `PAINT` facets of `node`.
@@ -134,13 +172,20 @@ impl<'a> MountCx<'a> {
         W: Widget + 'static,
         V: Clone + PartialEq + 'static,
     {
-        self.bind_facet(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT, read, apply);
+        self.bind_facet(
+            node,
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT,
+            None,
+            read,
+            apply,
+        );
     }
 
     fn bind_facet<W, V>(
         &self,
         node: NodeId,
         dirty: DirtyFlags,
+        initial: Option<V>,
         read: impl Fn() -> V + 'static,
         apply: impl Fn(&mut W, V) + 'static,
     ) where
@@ -149,7 +194,7 @@ impl<'a> MountCx<'a> {
     {
         let patches = Rc::clone(&self.patches);
         let apply = Rc::new(apply);
-        let mut previous: Option<V> = None;
+        let mut previous: Option<V> = initial;
 
         self.scope.create_effect(move || {
             let next = read();

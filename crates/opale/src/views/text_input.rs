@@ -32,6 +32,7 @@ type TextCallback = Box<dyn FnMut(&str)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TextInputPalette {
+    disabled: bool,
     color: Color,
     placeholder_color: Color,
     caret_color: Color,
@@ -57,6 +58,7 @@ pub(super) struct TextInputWidget {
     caret: usize,
     preedit: Option<PreeditState>,
     focused: bool,
+    disabled: bool,
     scroll_x: f64,
     style: TextStyle,
     color: Color,
@@ -74,10 +76,12 @@ pub(super) struct TextInputWidget {
     display_layout: Option<TextLayout>,
     showing_placeholder: bool,
     last_inner_width: f64,
+    last_desired_height: f64,
 }
 
 impl TextInputWidget {
     fn apply_palette(&mut self, palette: TextInputPalette) {
+        self.disabled = palette.disabled;
         self.color = palette.color;
         self.placeholder_color = palette.placeholder_color;
         self.caret_color = palette.caret_color;
@@ -85,6 +89,26 @@ impl TextInputWidget {
         self.border = palette.border;
         self.focus_border = palette.focus_border;
         self.rounded = palette.rounded;
+    }
+
+    fn desired_height(&self) -> f64 {
+        let line_h = self
+            .display_layout
+            .as_ref()
+            .map_or(f64::from(self.style.font_size), |l| {
+                l.height().max(l.fallback_line_height())
+            });
+        self.height.unwrap_or(line_h + self.padding.vertical())
+    }
+
+    // 单行输入在固定高度或行高未变化时仅标 PAINT, 跳过整树重排.
+    fn text_change_dirty_flags(&self) -> DirtyFlags {
+        if self.height.is_some() || (self.desired_height() - self.last_desired_height).abs() < 1e-3
+        {
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT
+        }
     }
 
     fn sync_external_text(&mut self, next: String) {
@@ -221,7 +245,8 @@ impl TextInputWidget {
             cb(&self.text);
         }
         self.emit_ime_area(cx);
-        cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        let dirty = self.text_change_dirty_flags();
+        cx.mark_dirty(dirty);
     }
 
     fn insert_text(&mut self, raw: &str, cx: &mut EventCx<'_>) -> bool {
@@ -345,7 +370,8 @@ impl TextInputWidget {
                 }
                 self.display_layout = None;
                 self.emit_ime_area(cx);
-                cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                let dirty = self.text_change_dirty_flags();
+                cx.mark_dirty(dirty);
                 cx.stop_propagation();
             }
             ImeEvent::Commit(text) => {
@@ -353,13 +379,17 @@ impl TextInputWidget {
                 if !self.insert_text(text, cx) && had_preedit {
                     self.display_layout = None;
                     self.emit_ime_area(cx);
-                    cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    let dirty = self.text_change_dirty_flags();
+                    cx.mark_dirty(dirty);
                 }
                 cx.stop_propagation();
             }
             ImeEvent::Disabled if self.preedit.take().is_some() => {
                 self.display_layout = None;
-                cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                self.ensure_layout();
+                self.update_scroll(self.last_inner_width);
+                let dirty = self.text_change_dirty_flags();
+                cx.mark_dirty(dirty);
             }
             _ => {}
         }
@@ -369,15 +399,9 @@ impl TextInputWidget {
 impl Widget for TextInputWidget {
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         self.ensure_layout();
-        let line_h = self
-            .display_layout
-            .as_ref()
-            .map_or(f64::from(self.style.font_size), |l| {
-                l.height().max(l.fallback_line_height())
-            });
-
         let desired_w = self.width.unwrap_or(DEFAULT_INPUT_WIDTH);
-        let desired_h = self.height.unwrap_or(line_h + self.padding.vertical());
+        let desired_h = self.desired_height();
+        self.last_desired_height = desired_h;
         let size = bc.constrain(Size::new(desired_w, desired_h));
 
         self.last_inner_width = (size.width - self.padding.horizontal()).max(0.0);
@@ -396,7 +420,8 @@ impl Widget for TextInputWidget {
             cx.scene().fill_rect(bounds, self.background);
         }
 
-        let (border_w, border_color) = if self.focused {
+        let show_focused = self.focused && !self.disabled;
+        let (border_w, border_color) = if show_focused {
             self.focus_border
         } else {
             self.border
@@ -454,7 +479,7 @@ impl Widget for TextInputWidget {
             }
         }
 
-        if self.focused {
+        if show_focused {
             let draw_caret = Rect::new(
                 text_origin.x + caret_rect.x0,
                 text_origin.y + caret_rect.y0,
@@ -509,7 +534,8 @@ impl Widget for TextInputWidget {
                 }
                 self.emit_ime_area(cx);
                 if cleared_preedit {
-                    cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    let dirty = self.text_change_dirty_flags();
+                    cx.mark_dirty(dirty);
                 } else {
                     cx.mark_dirty(DirtyFlags::PAINT);
                 }
@@ -533,7 +559,10 @@ impl Widget for TextInputWidget {
                 });
                 if had_preedit {
                     self.display_layout = None;
-                    cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    self.ensure_layout();
+                    self.update_scroll(self.last_inner_width);
+                    let dirty = self.text_change_dirty_flags();
+                    cx.mark_dirty(dirty);
                 } else {
                     cx.mark_dirty(DirtyFlags::PAINT);
                 }
@@ -541,7 +570,10 @@ impl Widget for TextInputWidget {
             UiEvent::WindowFocused(false) => {
                 if self.preedit.take().is_some() {
                     self.display_layout = None;
-                    cx.mark_dirty(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    self.ensure_layout();
+                    self.update_scroll(self.last_inner_width);
+                    let dirty = self.text_change_dirty_flags();
+                    cx.mark_dirty(dirty);
                 }
             }
             UiEvent::KeyInput(key) => self.handle_key(key, cx),
@@ -751,11 +783,12 @@ impl View for TextInput {
             text_system: cx.text_system(),
             value: self.value,
             synced_text: Rc::clone(&synced_text),
-            text: initial_text,
+            text: initial_text.clone(),
             placeholder: self.placeholder,
             caret: initial_caret,
             preedit: None,
             focused: false,
+            disabled: initial_palette.disabled,
             scroll_x: 0.0,
             style: self.style,
             color: initial_palette.color,
@@ -773,30 +806,44 @@ impl View for TextInput {
             display_layout: None,
             showing_placeholder: false,
             last_inner_width: 0.0,
+            last_desired_height: 0.0,
         };
         let node = cx.create_node(widget);
 
-        // 主题与禁用态变化仅更新绘制色板 (PAINT), 零重排且保留当前输入缓冲与光标.
-        cx.bind_paint(node, resolve_palette, |w: &mut TextInputWidget, palette| {
-            w.apply_palette(palette);
-        });
+        let mut initial_semantics = Semantics::new(Role::TextInput)
+            .with_value(initial_text.clone())
+            .with_focusable(true);
+        if let Some(label) = &self.aria_label {
+            initial_semantics = initial_semantics.with_label(label.clone());
+        }
+        cx.tree_mut().set_semantics(node, initial_semantics);
+
+        // 主题与禁用态变化仅更新绘制色板 (PAINT), 零重排且跳过挂载首帧冗余补丁.
+        cx.bind_paint_with_initial(
+            node,
+            initial_palette,
+            resolve_palette,
+            |w: &mut TextInputWidget, palette| {
+                w.apply_palette(palette);
+            },
+        );
 
         // 监听外部对 Signal<String> 的变更并同步语义值与文本缓冲区;
-        // 首次挂载与自身编辑回显已与 synced_text 一致, 跳过冗余的 UpdateWidget 脏补丁.
+        // 首次挂载与自身编辑回显已与 synced_text/initial_semantics 一致, 跳过冗余补丁.
         let value_signal = self.value;
         let aria_label = self.aria_label;
         let patches = cx.patches();
-        let mut previous_semantics: Option<String> = None;
+        let mut previous_semantics = initial_text;
 
         cx.scope().create_effect(move || {
             let next = value_signal.get();
-            let needs_semantics = previous_semantics.as_ref() != Some(&next);
+            let needs_semantics = previous_semantics != next;
             let needs_widget_sync = *synced_text.borrow() != next;
             if !needs_semantics && !needs_widget_sync {
                 return;
             }
             if needs_semantics {
-                previous_semantics = Some(next.clone());
+                previous_semantics = next.clone();
             }
 
             let mut queue = patches.borrow_mut();
@@ -841,6 +888,7 @@ fn resolve_input_palette(
 ) -> TextInputPalette {
     let c = &theme.colors;
     TextInputPalette {
+        disabled: is_disabled,
         color: if is_disabled {
             c.text_disabled
         } else {

@@ -1046,7 +1046,7 @@ fn text_input_skips_redundant_sync_patches_and_clears_preedit_on_click() {
     let external_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
     assert!(external_touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
 
-    // IME preedit 期间点击文本框 -> 清理 preedit 并标 LAYOUT | PAINT.
+    // IME preedit 期间点击固定高度文本框 -> 清理 preedit 且仅标 PAINT (零整树重排).
     tree.layout(vp());
     tree.paint(&mut opale_scene::Scene::new());
     let preedit = PlatformEvent::Ime {
@@ -1068,11 +1068,9 @@ fn text_input_skips_redundant_sync_patches_and_clears_preedit_on_click() {
             .intersects(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
     );
     rt.batch(|| tree.dispatch_event(win, vp(), &click, &mut commands));
-    assert!(
-        tree.dirty_flags(input_id)
-            .expect("input")
-            .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
-    );
+    let dirty_after = tree.dirty_flags(input_id).expect("input");
+    assert!(dirty_after.contains(DirtyFlags::PAINT));
+    assert!(!dirty_after.contains(DirtyFlags::LAYOUT));
 }
 
 #[test]
@@ -1437,4 +1435,296 @@ fn theme_controller_toggles_root_theme_paint_only_without_theme_provider() {
         rt.enter(|| use_theme_controller().mode().get()),
         ThemeMode::Light
     );
+}
+
+fn collect_leaf_draw_ops(ops: &[opale_scene::DrawOp], out: &mut Vec<opale_scene::DrawOp>) {
+    for op in ops {
+        if let opale_scene::DrawOp::IncludeFragment { fragment, .. } = op {
+            collect_leaf_draw_ops(fragment.ops(), out);
+        } else {
+            out.push(op.clone());
+        }
+    }
+}
+
+#[test]
+fn primary_focus_ring_contrasts_fill_and_disabled_buttons_use_muted_surface() {
+    use opale_platform::event::KeyEvent;
+    use opale_scene::{Brush, DrawOp, Scene};
+
+    use crate::style::Theme;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut disabled = rt.enter(|| create_signal(false));
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        button(rect().size(20.0, 12.0))
+            .primary()
+            .size(100.0, 40.0)
+            .disabled(disabled)
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let mut commands = Vec::new();
+    let dark = Theme::dark();
+
+    // 1. Tab 聚焦 Primary 按钮 -> 焦点环必须使用与 primary 填充高对比度的 on_primary 色.
+    let tab = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Tab),
+            physical_key: PhysicalKey::Tab,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &tab, &mut commands));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    let mut ops = Vec::new();
+    collect_leaf_draw_ops(scene.ops(), &mut ops);
+    let ring_color = ops.iter().find_map(|op| match op {
+        DrawOp::StrokeRoundedRect {
+            brush: Brush::Solid(c),
+            ..
+        } => Some(*c),
+        _ => None,
+    });
+    assert_eq!(ring_color, Some(dark.colors.on_primary.with_alpha(0.85)));
+    assert_ne!(ring_color, Some(dark.colors.primary));
+
+    // 2. 禁用 Primary 按钮 -> 填充回落到中性弱化表面并带柔和边框, 保证 text_disabled 可读性.
+    rt.batch(|| disabled.set(true));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+
+    let mut disabled_scene = Scene::new();
+    tree.paint(&mut disabled_scene);
+    let mut disabled_ops = Vec::new();
+    collect_leaf_draw_ops(disabled_scene.ops(), &mut disabled_ops);
+    let fill_color = disabled_ops.iter().find_map(|op| match op {
+        DrawOp::FillRoundedRect {
+            brush: Brush::Solid(c),
+            ..
+        } => Some(*c),
+        _ => None,
+    });
+    let border_color = disabled_ops.iter().find_map(|op| match op {
+        DrawOp::StrokeRoundedRect {
+            brush: Brush::Solid(c),
+            ..
+        } => Some(*c),
+        _ => None,
+    });
+    assert_eq!(
+        fill_color,
+        Some(dark.colors.surface_elevated.with_alpha(0.55))
+    );
+    assert_eq!(border_color, Some(dark.colors.border));
+}
+
+#[test]
+fn disabled_text_input_suppresses_focus_visuals_and_keystroke_is_paint_only() {
+    use opale_scene::{Brush, DrawOp, Scene};
+
+    use crate::style::Theme;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let value = rt.enter(|| create_signal(String::new()));
+    let mut disabled = rt.enter(|| create_signal(false));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        text_input(value).size(180.0, 36.0).disabled(disabled)
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    tree.paint(&mut Scene::new());
+    let mut commands = Vec::new();
+
+    let dis_id = tree.children(tree.root_id()).expect("root")[0];
+    let input_id = tree.children(dis_id).expect("disabled")[0];
+
+    // 1. 点击聚焦并键入字符 -> 固定高度单行输入框仅标 PAINT, 绝不触发 LAYOUT.
+    let click = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(20.0, 18.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &click, &mut commands));
+    tree.layout(vp());
+    tree.paint(&mut Scene::new());
+
+    let key_a = PlatformEvent::KeyInput {
+        window: win,
+        event: opale_platform::event::KeyEvent {
+            logical_key: LogicalKey::Character("a".to_owned()),
+            physical_key: PhysicalKey::KeyA,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: Some("a".to_owned()),
+        },
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &key_a, &mut commands));
+    let dirty = tree.dirty_flags(input_id).expect("input");
+    assert!(dirty.contains(DirtyFlags::PAINT));
+    assert!(!dirty.contains(DirtyFlags::LAYOUT));
+
+    // 2. 禁用 TextInput (即使尚未调用 reconcile_interaction) -> 视觉上抑制焦点边框与光标绘制.
+    rt.batch(|| disabled.set(true));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+
+    let dark = Theme::dark();
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    let mut ops = Vec::new();
+    collect_leaf_draw_ops(scene.ops(), &mut ops);
+
+    let border_color = ops.iter().find_map(|op| match op {
+        DrawOp::StrokeRoundedRect {
+            brush: Brush::Solid(c),
+            ..
+        } => Some(*c),
+        _ => None,
+    });
+    assert_eq!(border_color, Some(dark.colors.border));
+    let drew_caret = ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::FillRect {
+                brush: Brush::Solid(c),
+                ..
+            } if *c == dark.colors.caret
+        )
+    });
+    assert!(!drew_caret);
+}
+
+#[test]
+fn theme_memo_shared_controller_zero_disabled_wrapper_and_zero_initial_patches() {
+    use crate::mount::MountCx;
+    use crate::style::{Theme, theme_provider, use_theme, use_theme_controller};
+
+    // 1. 在独立 ReactiveRuntime 中先调 use_theme() 再调 use_theme_controller() 必须共享同一底层信号.
+    let standalone_rt = ReactiveRuntime::new();
+    standalone_rt.enter(|| {
+        let theme = use_theme();
+        let ctrl = use_theme_controller();
+        assert!(theme.with(|t| t.is_dark));
+        ctrl.toggle();
+        assert!(!theme.with(|t| t.is_dark));
+    });
+
+    // 2. theme_provider 响应式闭包由惰性 Memo 驱动, 子视图读取主题时挂载期仅求值 1 次 (消除双求值).
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let evals = Rc::new(Cell::new(0_usize));
+    let evals_cb = Rc::clone(&evals);
+    let dark = rt.enter(|| create_signal(true));
+    let _tree = mount_root_view(&rt, &patches, move || {
+        theme_provider(
+            move || {
+                evals_cb.set(evals_cb.get() + 1);
+                Theme::for_dark(dark.get())
+            },
+            || {
+                let theme = use_theme();
+                rect()
+                    .size(10.0, 10.0)
+                    .background(move || theme.with(|t| t.colors.surface))
+            },
+        )
+    });
+    assert_eq!(evals.get(), 1);
+
+    // 3. 静态 .disabled(false) 零额外 Disabled 包装节点 (整棵树仅 RootHost + Container = 2 节点).
+    let rt2 = ReactiveRuntime::new();
+    let patches2 = Rc::new(RefCell::new(PatchQueue::new()));
+    let tree2 = mount_root_view(&rt2, &patches2, || rect().size(10.0, 10.0).disabled(false));
+    assert_eq!(tree2.len(), 2);
+
+    // 4. 主题化 Label / TextInput / .disabled(sig) / .clip_rounded(sig) 挂载首帧不投递冗余 UpdateWidget 补丁.
+    let rt3 = ReactiveRuntime::new();
+    let patches3 = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let mut raw_tree = opale_core::UiTree::new(opale_core::widget::Stack::new());
+    rt3.batch(|| {
+        let root_scope = rt3.root_scope();
+        root_scope.run(|| {
+            let _ = use_theme_controller();
+            let input_val = create_signal("init".to_owned());
+            let dis_sig = create_signal(false);
+            let rad_sig = create_signal(8.0_f64);
+            let mut cx = MountCx::new(
+                &mut raw_tree,
+                root_scope,
+                Rc::clone(&patches3),
+                Rc::clone(&text_system),
+            );
+            let _ = label("hello").mount(&mut cx);
+            let _ = text_input(input_val)
+                .disabled(dis_sig)
+                .clip_rounded(rad_sig)
+                .mount(&mut cx);
+        });
+    });
+    assert!(
+        patches3.borrow().is_empty(),
+        "initial mount should not enqueue redundant UpdateWidget patches"
+    );
+}
+
+#[test]
+fn reactive_shadow_updates_paint_only_on_theme_switch() {
+    use opale_scene::{BoxShadow, DrawOp, Scene};
+
+    use crate::style::{Theme, use_theme, use_theme_controller};
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+
+    let mut tree = mount_root_view(&rt, &patches, || {
+        let theme = use_theme();
+        container()
+            .size(100.0, 60.0)
+            .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 12.0, 24.0, t.colors.shadow)))
+    });
+
+    tree.layout(vp());
+    let mut scene_dark = Scene::new();
+    tree.paint(&mut scene_dark);
+    let mut dark_ops = Vec::new();
+    collect_leaf_draw_ops(scene_dark.ops(), &mut dark_ops);
+    let dark_shadow = dark_ops.iter().find_map(|op| match op {
+        DrawOp::BoxShadow { shadow, .. } => Some(shadow.color),
+        _ => None,
+    });
+    assert_eq!(dark_shadow, Some(Theme::dark().colors.shadow));
+
+    // 热切换为浅色主题 -> 阴影颜色仅标 PAINT 更新为 Theme::light().colors.shadow.
+    rt.batch(|| use_theme_controller().toggle());
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    let mut scene_light = Scene::new();
+    tree.paint(&mut scene_light);
+    let mut light_ops = Vec::new();
+    collect_leaf_draw_ops(scene_light.ops(), &mut light_ops);
+    let light_shadow = light_ops.iter().find_map(|op| match op {
+        DrawOp::BoxShadow { shadow, .. } => Some(shadow.color),
+        _ => None,
+    });
+    assert_eq!(light_shadow, Some(Theme::light().colors.shadow));
 }

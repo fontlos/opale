@@ -2,7 +2,7 @@
 
 use opale_core::layout::EdgeInsets;
 use opale_reactive::{Memo, ReadSignal, Signal};
-use opale_scene::Color;
+use opale_scene::{BoxShadow, Color};
 
 use crate::theme::Theme;
 
@@ -68,7 +68,7 @@ macro_rules! impl_static_prop {
     };
 }
 
-impl_static_prop!(Color, f64, f32, bool, EdgeInsets, String, Theme);
+impl_static_prop!(Color, BoxShadow, f64, f32, bool, EdgeInsets, String, Theme);
 
 impl IntoProp<String> for &'static str {
     fn into_prop(self) -> Prop<String> {

@@ -113,8 +113,17 @@ impl BoxStyle {
         }));
     }
 
-    pub(super) fn set_shadow(&mut self, shadow: BoxShadow) {
-        self.shadow = Some(shadow);
+    pub(super) fn set_shadow(&mut self, shadow: impl IntoProp<BoxShadow>) {
+        match shadow.into_prop() {
+            Prop::Static(s) => self.shadow = Some(s),
+            Prop::Reactive(getter) => {
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_paint::<ContainerWidget, BoxShadow>(node, getter, |w, s| {
+                        w.shadow = Some(s);
+                    });
+                }));
+            }
+        }
     }
 
     pub(super) fn set_padding(&mut self, insets: impl Into<EdgeInsets>) {
@@ -312,8 +321,11 @@ macro_rules! impl_box_style_methods {
             self
         }
 
-        /// Attach a [`BoxShadow`](crate::style::BoxShadow) rendered behind this container.
-        pub fn shadow(mut self, shadow: opale_scene::BoxShadow) -> Self {
+        /// Attach a static or reactive [`BoxShadow`](crate::style::BoxShadow) rendered behind this container (reactive updates only `PAINT`).
+        pub fn shadow(
+            mut self,
+            shadow: impl $crate::prop::IntoProp<opale_scene::BoxShadow>,
+        ) -> Self {
             self.style.set_shadow(shadow);
             self
         }

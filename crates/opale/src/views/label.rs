@@ -321,15 +321,25 @@ impl View for Label {
         match self.color {
             Some(Prop::Static(_)) => {}
             Some(Prop::Reactive(getter)) => {
-                cx.bind_paint(node, getter, |w: &mut LabelWidget, color| {
-                    w.set_color(color);
-                });
+                cx.bind_paint_with_initial(
+                    node,
+                    initial_color,
+                    getter,
+                    |w: &mut LabelWidget, color| {
+                        w.set_color(color);
+                    },
+                );
             }
             None => {
-                // 未显式指定颜色时自动跟随 Theme / Disabled / 按钮前景色变化, 仅标 PAINT.
-                cx.bind_paint(node, resolve_themed_color, |w: &mut LabelWidget, color| {
-                    w.set_color(color);
-                });
+                // 未显式指定颜色时自动跟随 Theme / Disabled / 按钮前景色变化, 仅标 PAINT 且跳过挂载首帧冗余补丁.
+                cx.bind_paint_with_initial(
+                    node,
+                    initial_color,
+                    resolve_themed_color,
+                    |w: &mut LabelWidget, color| {
+                        w.set_color(color);
+                    },
+                );
             }
         }
 

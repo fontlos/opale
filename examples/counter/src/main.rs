@@ -43,7 +43,7 @@ fn counter_app() -> impl View {
         .background(move || theme.with(|t| t.colors.surface))
         .rounded(24.0)
         .border(1.0, move || theme.with(|t| t.colors.border))
-        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.45)))
+        .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 22.0, 44.0, t.colors.shadow)))
         .child(status_bar(theme, read_count, read_accent))
         .child(counter_readout(theme, read_count, read_accent))
         .child(tally_strip(theme, read_count))

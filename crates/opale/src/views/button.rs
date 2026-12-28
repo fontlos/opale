@@ -10,6 +10,7 @@ use opale_scene::{BoxShadow, Color};
 
 use super::container;
 use crate::mount::{AnyView, MountCx, View};
+use crate::prop::{IntoProp, Prop};
 use crate::theme::{ControlState, ForegroundContext, Theme, use_disabled, use_theme};
 
 /// Visual style variant for [`Button`] resolved from the active [`Theme`].
@@ -36,7 +37,7 @@ pub struct Button {
     variant: ButtonVariant,
     custom_colors: Option<(Color, Color, Color)>,
     border: Option<(f64, Color)>,
-    shadow: Option<BoxShadow>,
+    shadow: Option<Prop<BoxShadow>>,
     rounded: Option<f64>,
     padding: EdgeInsets,
     width: Option<f64>,
@@ -107,9 +108,9 @@ impl Button {
         self
     }
 
-    /// Attach a [`BoxShadow`] to the button.
-    pub const fn shadow(mut self, shadow: BoxShadow) -> Self {
-        self.shadow = Some(shadow);
+    /// Attach a static or reactive [`BoxShadow`] to the button.
+    pub fn shadow(mut self, shadow: impl IntoProp<BoxShadow>) -> Self {
+        self.shadow = Some(shadow.into_prop());
         self
     }
 
@@ -195,10 +196,25 @@ impl View for Button {
                 let is_focused = focused.get() && !is_disabled;
                 theme.with(|t| {
                     if is_focused {
-                        Some((2.0, t.colors.focus_ring))
+                        // Primary/Danger 实色填充与 focus_ring 同色系, 改用高对比度 on_primary 内焦点环.
+                        let ring_color = if custom_colors.is_none()
+                            && matches!(variant, ButtonVariant::Primary | ButtonVariant::Danger)
+                        {
+                            t.colors.on_primary.with_alpha(0.85)
+                        } else {
+                            t.colors.focus_ring
+                        };
+                        Some((2.0, ring_color))
                     } else if let Some(b) = custom_border {
                         Some(b)
-                    } else if variant == ButtonVariant::Secondary && custom_colors.is_none() {
+                    } else if custom_colors.is_none()
+                        && (variant == ButtonVariant::Secondary
+                            || (is_disabled
+                                && matches!(
+                                    variant,
+                                    ButtonVariant::Primary | ButtonVariant::Danger
+                                )))
+                    {
                         let color = if is_disabled {
                             t.colors.border
                         } else {
@@ -275,13 +291,14 @@ fn resolve_fill(
             ControlState::Focus | ControlState::Normal => c.surface_elevated,
         },
         ButtonVariant::Primary => match state {
-            ControlState::Disabled => c.primary.with_alpha(0.38),
+            // 禁用态回落中性弱化表面, 保证子 Label 的 text_disabled 在深浅主题下均保持清晰对比度.
+            ControlState::Disabled => c.surface_elevated.with_alpha(0.55),
             ControlState::Active => c.primary_active,
             ControlState::Hover => c.primary_hover,
             ControlState::Focus | ControlState::Normal => c.primary,
         },
         ButtonVariant::Danger => match state {
-            ControlState::Disabled => c.danger.with_alpha(0.38),
+            ControlState::Disabled => c.surface_elevated.with_alpha(0.55),
             ControlState::Active => c.danger_active,
             ControlState::Hover => c.danger_hover,
             ControlState::Focus | ControlState::Normal => c.danger,

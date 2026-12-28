@@ -44,7 +44,7 @@ fn todo_app() -> impl View {
         .background(move || theme.with(|t| t.colors.surface))
         .rounded(24.0)
         .border(1.0, move || theme.with(|t| t.colors.border))
-        .shadow(BoxShadow::drop(0.0, 22.0, 44.0, rgba(0, 0, 0, 0.35)))
+        .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 22.0, 44.0, t.colors.shadow)))
         .child(header(theme, items.read_only()))
         .child(input_bar(draft, items, next_id))
         .child(todo_list(theme, items));

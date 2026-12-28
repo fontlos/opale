@@ -129,14 +129,14 @@ impl<V: View> View for OpacityView<V> {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let initial = match &self.opacity {
             Prop::Static(v) => *v,
-            Prop::Reactive(_) => 1.0,
+            Prop::Reactive(getter) => untracked(getter),
         };
         let node = cx.create_node(Opacity::new(initial));
         let child_id = self.child.mount(cx);
         cx.tree_mut().set_children(node, vec![child_id]);
 
         if let Prop::Reactive(getter) = self.opacity {
-            cx.bind_paint(node, getter, |w: &mut Opacity, next| {
+            cx.bind_paint_with_initial(node, initial, getter, |w: &mut Opacity, next| {
                 w.set_opacity(next);
             });
         }
@@ -153,14 +153,14 @@ impl<V: View> View for VisibilityView<V> {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let initial = match &self.visible {
             Prop::Static(v) => *v,
-            Prop::Reactive(_) => true,
+            Prop::Reactive(getter) => untracked(getter),
         };
         let node = cx.create_node(Visibility::new(initial));
         let child_id = self.child.mount(cx);
         cx.tree_mut().set_children(node, vec![child_id]);
 
         if let Prop::Reactive(getter) = self.visible {
-            cx.bind_paint(node, getter, |w: &mut Visibility, next| {
+            cx.bind_paint_with_initial(node, initial, getter, |w: &mut Visibility, next| {
                 w.set_visible(next);
             });
         }
@@ -184,7 +184,7 @@ impl<V: View> View for ClipRoundedView<V> {
         cx.tree_mut().set_children(node, vec![child_id]);
 
         if let Prop::Reactive(getter) = self.radius {
-            cx.bind_paint(node, getter, |w: &mut Clip, next| {
+            cx.bind_paint_with_initial(node, initial, getter, |w: &mut Clip, next| {
                 w.set_radius(next);
             });
         }
@@ -203,11 +203,8 @@ impl<V: View> View for DisabledView<V> {
 
         match self.disabled {
             Prop::Static(false) => {
-                // 静态启用且无新上下文覆盖时, 沿用父级禁用上下文, 零额外 Effect 开销.
-                let node = cx.create_node(Disabled::new(false));
-                let child_id = self.child.mount(cx);
-                cx.tree_mut().set_children(node, vec![child_id]);
-                node
+                // 静态启用无需额外 Disabled 包装节点, 沿用父级禁用上下文且零节点开销.
+                self.child.mount(cx)
             }
             Prop::Static(true) => {
                 let child_scope = cx.scope().child();
@@ -220,18 +217,13 @@ impl<V: View> View for DisabledView<V> {
             }
             Prop::Reactive(getter) => {
                 let child_scope = cx.scope().child();
-                let initial_local = untracked(&getter);
-                let mut local_sig = child_scope.create_signal(initial_local);
-                // 合并祖先与本节点禁用态, 下游控件只需读取 use_disabled() 即可获知有效状态.
+                // 合并祖先与本节点禁用态为单个 Push-Pull Memo, 消除双求值与 Effect 写信号毛刺.
                 let eff: ReadSignal<bool> = match parent_disabled {
                     Some(parent) => child_scope
-                        .create_memo(move || parent.get() || local_sig.get())
+                        .create_memo(move || parent.get() || getter())
                         .read_only(),
-                    None => local_sig.read_only(),
+                    None => child_scope.create_memo(getter).read_only(),
                 };
-                child_scope.create_effect(move || {
-                    local_sig.set_if_changed(getter());
-                });
 
                 let initial_eff = eff.get_untracked();
                 let node = cx.create_node(Disabled::new(initial_eff));
@@ -239,8 +231,9 @@ impl<V: View> View for DisabledView<V> {
                 let child_id = cx.mount_in_scope(child_scope, self.child);
                 cx.tree_mut().set_children(node, vec![child_id]);
 
-                cx.bind_paint_and_a11y(
+                cx.bind_paint_and_a11y_with_initial(
                     node,
+                    initial_eff,
                     move || eff.get(),
                     |w: &mut Disabled, next| {
                         w.set_disabled(next);

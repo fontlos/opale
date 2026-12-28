@@ -46,7 +46,7 @@ fn empty_card() -> impl View {
         .padding((24.0, 22.0))
         .rounded(16.0)
         .background(move || theme.with(|t| t.colors.primary))
-        .shadow(BoxShadow::drop(0.0, 10.0, 24.0, rgba(0, 0, 0, 0.22)))
+        .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 10.0, 24.0, t.colors.shadow)))
         .child(
             label("Hello, Opale!")
                 .font_size(30.0)
@@ -85,7 +85,7 @@ fn empty_card() -> impl View {
         .background(move || theme.with(|t| t.colors.surface))
         .rounded(24.0)
         .border(1.0, move || theme.with(|t| t.colors.border))
-        .shadow(BoxShadow::drop(0.0, 20.0, 40.0, rgba(0, 0, 0, 0.28)))
+        .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 20.0, 40.0, t.colors.shadow)))
         .child(window_dots)
         .child(hero)
         .child(footer);
