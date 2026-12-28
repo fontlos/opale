@@ -30,6 +30,7 @@ struct Recorder {
     name: &'static str,
     size: Option<Size>,
     focusable: bool,
+    cursor: Option<CursorIcon>,
     stop_on_bubble: bool,
     capture_on_down: bool,
     log: Rc<RefCell<Vec<String>>>,
@@ -41,6 +42,7 @@ impl Recorder {
             name,
             size: None,
             focusable: false,
+            cursor: None,
             stop_on_bubble: false,
             capture_on_down: false,
             log,
@@ -54,6 +56,11 @@ impl Recorder {
 
     fn focusable(mut self) -> Self {
         self.focusable = true;
+        self
+    }
+
+    fn with_cursor(mut self, cursor: CursorIcon) -> Self {
+        self.cursor = Some(cursor);
         self
     }
 
@@ -89,6 +96,10 @@ impl Widget for Recorder {
 
     fn focusable(&self) -> bool {
         self.focusable
+    }
+
+    fn cursor(&self) -> Option<CursorIcon> {
+        self.cursor
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
@@ -143,6 +154,11 @@ impl Widget for Recorder {
                     .borrow_mut()
                     .push(format!("{}:ime:{text}", self.name));
                 cx.mark_handled();
+            }
+            UiEvent::WindowFocused(false) if cx.phase() == EventPhase::Target => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:win_blur", self.name));
             }
             _ => {}
         }
@@ -743,4 +759,376 @@ fn clip_rounded_emits_rounded_rect_clip_and_rejects_outer_corner_hits() {
             DrawOp::PopLayer
         ] if matches!(layer.clip, ClipShape::RoundedRect(r) if (r.radii().top_left - 20.0).abs() < 1e-6)
     ));
+}
+
+#[test]
+fn nested_widget_cursor_resolves_bottom_up_along_hovered_path() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree =
+        UiTree::new(Recorder::new("outer", Rc::clone(&log)).with_cursor(CursorIcon::Pointer));
+    let _inner = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("inner", Rc::clone(&log))
+                .with_size(40.0, 40.0)
+                .with_cursor(CursorIcon::Text),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    // 移入嵌套子元素 -> 应解析为最内层 Text 光标.
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.active_cursor(), CursorIcon::Text);
+    assert_eq!(
+        commands,
+        vec![HostCommand::SetCursor {
+            window: win(),
+            cursor: CursorIcon::Text,
+        }]
+    );
+
+    // 移出子元素但仍停留在父元素上 -> 恢复父元素 Pointer 光标, 不回退到 Default.
+    commands.clear();
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(60.0, 60.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.active_cursor(), CursorIcon::Pointer);
+    assert_eq!(
+        commands,
+        vec![HostCommand::SetCursor {
+            window: win(),
+            cursor: CursorIcon::Pointer,
+        }]
+    );
+
+    // 在父元素内部继续移动不重复发送 SetCursor.
+    commands.clear();
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(70.0, 70.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert!(commands.is_empty());
+
+    // 指针离开窗口 -> 恢复 Default 光标.
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerLeave {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.active_cursor(), CursorIcon::Default);
+    assert_eq!(
+        commands,
+        vec![HostCommand::SetCursor {
+            window: win(),
+            cursor: CursorIcon::Default,
+        }]
+    );
+}
+
+#[test]
+fn pointer_up_after_drag_outside_refreshes_hover_and_resets_cursor() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Stack::new());
+    let btn = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("btn", Rc::clone(&log))
+                .with_size(40.0, 40.0)
+                .with_cursor(CursorIcon::Pointer)
+                .capture_on_down(),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    // 悬停并按下捕获.
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.active_cursor(), CursorIcon::Pointer);
+
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerDown {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), Some(btn));
+    assert_eq!(tree.active_cursor(), CursorIcon::Grabbing);
+
+    // 拖到按钮区域外并松开 -> 释放捕获, 合成 PointerLeave 并恢复 Default 光标.
+    log.borrow_mut().clear();
+    commands.clear();
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerUp {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(80.0, 80.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), None);
+    assert!(tree.hovered_path().is_empty());
+    assert!(log.borrow().contains(&"btn:leave".to_owned()));
+    assert_eq!(tree.active_cursor(), CursorIcon::Default);
+    assert!(commands.contains(&HostCommand::SetCursor {
+        window: win(),
+        cursor: CursorIcon::Default,
+    }));
+}
+
+#[test]
+fn engine_apply_patches_reconciles_disabled_and_removed_interaction_immediately() {
+    use crate::Engine;
+    use crate::widget::Disabled;
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Stack::new());
+    let dis = tree
+        .add_child(tree.root_id(), Disabled::new(false))
+        .expect("root exists");
+    let btn = tree
+        .add_child(
+            dis,
+            Recorder::new("btn", Rc::clone(&log))
+                .with_size(60.0, 40.0)
+                .focusable()
+                .with_cursor(CursorIcon::Pointer),
+        )
+        .expect("dis exists");
+
+    let vp = viewport(100, 100);
+    let mut engine = Engine::new();
+    engine.add_window(win(), tree, vp);
+    let _ = engine.prepare_frame(win());
+
+    let mut commands = Vec::new();
+    engine.handle_event(
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(20.0, 20.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    engine
+        .tree_mut(win())
+        .expect("window exists")
+        .set_focus(win(), &vp, Some(btn), &mut commands);
+    assert_eq!(
+        engine.tree(win()).expect("window exists").active_cursor(),
+        CursorIcon::Pointer
+    );
+
+    // 仅通过 Patch 禁用祖先 Disabled: 无需等待下一次输入事件即刻发出 FocusOut/PointerLeave/SetCursor(Default).
+    log.borrow_mut().clear();
+    commands.clear();
+    let mut queue = crate::PatchQueue::new();
+    queue.update_widget(dis, DirtyFlags::PAINT | DirtyFlags::A11Y, |w| {
+        if let Some(d) = w.as_any_mut().and_then(|a| a.downcast_mut::<Disabled>()) {
+            d.set_disabled(true);
+        }
+    });
+    engine.apply_patches(win(), &mut queue, &mut commands);
+
+    let t = engine.tree(win()).expect("window exists");
+    assert_eq!(t.focused(), None);
+    assert!(!t.hovered_path().contains(&btn));
+    assert_eq!(t.active_cursor(), CursorIcon::Default);
+    assert!(log.borrow().contains(&"btn:focus_out".to_owned()));
+    assert!(log.borrow().contains(&"btn:leave".to_owned()));
+    assert!(commands.contains(&HostCommand::SetCursor {
+        window: win(),
+        cursor: CursorIcon::Default,
+    }));
+
+    // 再次启用并悬停后直接移除子树 -> 光标立即恢复 Default.
+    queue.update_widget(dis, DirtyFlags::PAINT | DirtyFlags::A11Y, |w| {
+        if let Some(d) = w.as_any_mut().and_then(|a| a.downcast_mut::<Disabled>()) {
+            d.set_disabled(false);
+        }
+    });
+    engine.apply_patches(win(), &mut queue, &mut commands);
+    commands.clear();
+    engine.handle_event(
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(20.0, 20.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(
+        engine.tree(win()).expect("window exists").active_cursor(),
+        CursorIcon::Pointer
+    );
+
+    commands.clear();
+    queue.remove_subtree(dis);
+    engine.apply_patches(win(), &mut queue, &mut commands);
+    assert_eq!(
+        engine.tree(win()).expect("window exists").active_cursor(),
+        CursorIcon::Default
+    );
+    assert!(commands.contains(&HostCommand::SetCursor {
+        window: win(),
+        cursor: CursorIcon::Default,
+    }));
+}
+
+#[test]
+fn window_blur_clears_pointer_captures_and_notifies_captured_node() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Stack::new());
+    let btn = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("btn", Rc::clone(&log))
+                .with_size(40.0, 40.0)
+                .capture_on_down(),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerDown {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), Some(btn));
+    assert_eq!(tree.active_cursor(), CursorIcon::Grabbing);
+
+    // 窗口失焦时即使按钮不可聚焦, 也应释放捕获, 通知失焦并恢复默认光标.
+    log.borrow_mut().clear();
+    commands.clear();
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::WindowFocused {
+            window: win(),
+            focused: false,
+        },
+        &mut commands,
+    );
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), None);
+    assert!(log.borrow().contains(&"btn:win_blur".to_owned()));
+    assert_eq!(tree.active_cursor(), CursorIcon::Default);
+    assert!(commands.contains(&HostCommand::SetCursor {
+        window: win(),
+        cursor: CursorIcon::Default,
+    }));
+}
+
+#[test]
+fn cached_layout_hit_preserves_world_origins_without_relayout() {
+    let layouts = Rc::new(RefCell::new(0_usize));
+
+    struct CountingLeaf(Rc<RefCell<usize>>);
+    impl Widget for CountingLeaf {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            *self.0.borrow_mut() += 1;
+            bc.constrain(Size::new(30.0, 20.0))
+        }
+    }
+
+    let mut tree = UiTree::new(Padding::all(10.0));
+    let row = tree
+        .add_child(tree.root_id(), Flex::row())
+        .expect("root exists");
+    let _spacer = tree
+        .add_child(row, SizedBox::exact(15.0, 20.0))
+        .expect("row exists");
+    let leaf = tree
+        .add_child(row, CountingLeaf(Rc::clone(&layouts)))
+        .expect("row exists");
+
+    let vp = viewport(120, 80);
+    tree.layout(vp);
+    assert_eq!(*layouts.borrow(), 1);
+    assert_eq!(
+        tree.rect(leaf),
+        Some(kurbo::Rect::new(25.0, 10.0, 55.0, 30.0))
+    );
+
+    // 相同视口且无脏位时完全命中缓存, 不触发重算且保持世界坐标不变.
+    tree.layout(vp);
+    assert_eq!(*layouts.borrow(), 1);
+    assert_eq!(
+        tree.rect(leaf),
+        Some(kurbo::Rect::new(25.0, 10.0, 55.0, 30.0))
+    );
 }

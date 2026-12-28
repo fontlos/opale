@@ -152,23 +152,21 @@ impl Widget for ContainerWidget {
         self.focusable
     }
 
+    fn cursor(&self) -> Option<CursorIcon> {
+        self.cursor
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
         if cx.phase() != EventPhase::Target {
             return;
         }
         match event {
             UiEvent::PointerEnter { .. } => {
-                if let Some(cursor) = self.cursor {
-                    cx.set_cursor(cursor);
-                }
                 if let Some(cb) = self.on_hover.as_mut() {
                     cb(true);
                 }
             }
             UiEvent::PointerLeave { .. } => {
-                if self.cursor.is_some() {
-                    cx.set_cursor(CursorIcon::Default);
-                }
                 if let Some(cb) = self.on_hover.as_mut() {
                     cb(false);
                 }

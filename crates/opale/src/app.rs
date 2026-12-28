@@ -158,8 +158,17 @@ impl App {
         window_id: WindowId,
         commands: &mut Vec<HostCommand>,
     ) -> DirtyFlags {
+        let Some(viewport) = self.engine.viewport(window_id) else {
+            return DirtyFlags::NONE;
+        };
         if let Some(tree) = self.engine.tree_mut(window_id) {
             let touched = drain_patches_until_quiescent(&self.runtime, tree, &self.patches);
+            if !touched.is_empty() {
+                // 对账禁用/隐藏/移除导致的焦点, 悬停与光标状态, 同 batch 刷出衍生信号.
+                self.runtime.batch(|| {
+                    tree.reconcile_interaction(window_id, &viewport, commands);
+                });
+            }
             if touched.intersects(
                 DirtyFlags::LAYOUT
                     | DirtyFlags::SUBTREE_LAYOUT

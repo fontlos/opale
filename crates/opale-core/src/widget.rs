@@ -15,6 +15,7 @@ mod tests;
 use std::any::Any;
 
 use kurbo::{Point, Rect, Size};
+use opale_platform::command::CursorIcon;
 use opale_scene::ClipShape;
 
 pub use crate::context::{EventCx, LayoutCx, PaintCx};
@@ -103,6 +104,14 @@ pub trait Widget {
     /// Whether this widget can receive keyboard focus via clicks or Tab traversal.
     fn focusable(&self) -> bool {
         false
+    }
+
+    /// Optional mouse cursor icon displayed while the primary pointer hovers this widget.
+    ///
+    /// [`UiTree`](crate::UiTree) resolves cursors bottom-up along the hovered path so
+    /// leaving a nested child restores its parent's cursor automatically.
+    fn cursor(&self) -> Option<CursorIcon> {
+        None
     }
 
     /// Optional flex grow factor consumed by parent [`Flex`] containers.

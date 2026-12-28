@@ -474,17 +474,15 @@ impl Widget for TextInputWidget {
         true
     }
 
+    fn cursor(&self) -> Option<CursorIcon> {
+        Some(CursorIcon::Text)
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
         if cx.phase() != EventPhase::Target {
             return;
         }
         match event {
-            UiEvent::PointerEnter { .. } => {
-                cx.set_cursor(CursorIcon::Text);
-            }
-            UiEvent::PointerLeave { .. } => {
-                cx.set_cursor(CursorIcon::Default);
-            }
             UiEvent::PointerDown {
                 button: PointerButton::Left,
                 position,

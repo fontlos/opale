@@ -84,6 +84,11 @@ impl Engine {
         };
 
         let touched = state.tree.apply_patches(queue);
+        if !touched.is_empty() {
+            state
+                .tree
+                .reconcile_interaction(window_id, &state.viewport, commands);
+        }
         if touched.intersects(
             DirtyFlags::LAYOUT
                 | DirtyFlags::SUBTREE_LAYOUT
@@ -94,6 +99,15 @@ impl Engine {
             commands.push(HostCommand::RequestRedraw(window_id));
         }
         touched
+    }
+
+    /// Reconcile focus, hover path, and cursor for `window_id` after direct tree patches.
+    pub fn reconcile_window(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
+        if let Some(state) = self.windows.get_mut(&window_id) {
+            state
+                .tree
+                .reconcile_interaction(window_id, &state.viewport, commands);
+        }
     }
 
     /// Process a normalized [`PlatformEvent`] and emit resulting [`HostCommand`]s.

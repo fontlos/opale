@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use kurbo::{Point, Rect, Size};
+use opale_platform::command::CursorIcon;
 use opale_platform::event::PointerId;
 use opale_scene::SceneFragment;
 
@@ -69,6 +70,7 @@ pub struct UiTree {
     focused: Option<NodeId>,
     pointer_captures: HashMap<PointerId, NodeId>,
     hovered_path: Vec<NodeId>,
+    active_cursor: CursorIcon,
 }
 
 impl UiTree {
@@ -87,6 +89,7 @@ impl UiTree {
             focused: None,
             pointer_captures: HashMap::new(),
             hovered_path: Vec::new(),
+            active_cursor: CursorIcon::Default,
         }
     }
 
@@ -167,6 +170,11 @@ impl UiTree {
     /// The root-to-leaf path currently hovered by the primary pointer.
     pub fn hovered_path(&self) -> &[NodeId] {
         &self.hovered_path
+    }
+
+    /// The last mouse cursor icon synchronized to the host for this tree.
+    pub const fn active_cursor(&self) -> CursorIcon {
+        self.active_cursor
     }
 
     /// Append a child widget to `parent`, marking `parent` dirty for layout and paint.

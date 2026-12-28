@@ -98,6 +98,7 @@ pub(crate) struct EventOutcome {
     pub(crate) dirty: DirtyFlags,
     pub(crate) focus_request: Option<Option<NodeId>>,
     pub(crate) capture_requests: Vec<(PointerId, Option<NodeId>)>,
+    pub(crate) cursor_override: Option<CursorIcon>,
 }
 
 /// Context available while a widget handles a routed [`UiEvent`](crate::UiEvent).
@@ -235,8 +236,9 @@ impl<'a> EventCx<'a> {
         self.outcome.capture_requests.push((pointer, None));
     }
 
-    /// Ask the host to update the window's mouse cursor icon.
+    /// Ask the host to update the window's mouse cursor icon explicitly (for example during a drag).
     pub fn set_cursor(&mut self, cursor: CursorIcon) {
+        self.outcome.cursor_override = Some(cursor);
         self.commands.push(HostCommand::SetCursor {
             window: self.window_id,
             cursor,

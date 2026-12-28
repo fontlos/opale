@@ -12,8 +12,11 @@ impl UiTree {
     /// Lay out the tree against `viewport` using incremental constraint caching.
     pub fn layout(&mut self, viewport: Viewport) -> Size {
         let root_bc = BoxConstraints::tight(viewport.logical_size());
-        let root_size = self.layout_node(self.root, root_bc, &viewport);
-        self.sync_world_origins(self.root, Point::ZERO);
+        let (root_size, did_layout) = self.layout_node_tracked(self.root, root_bc, &viewport);
+        // 仅在实际发生布局重算时同步世界坐标, O(1) 缓存命中帧零遍历开销.
+        if did_layout {
+            self.sync_world_origins(self.root);
+        }
         root_size
     }
 
@@ -39,8 +42,17 @@ impl UiTree {
         bc: BoxConstraints,
         viewport: &Viewport,
     ) -> Size {
+        self.layout_node_tracked(id, bc, viewport).0
+    }
+
+    fn layout_node_tracked(
+        &mut self,
+        id: NodeId,
+        bc: BoxConstraints,
+        viewport: &Viewport,
+    ) -> (Size, bool) {
         let Some(node) = self.nodes.get(id) else {
-            return Size::ZERO;
+            return (Size::ZERO, false);
         };
 
         // 增量布局缓存命中: 节点与子树均未标布局脏且输入约束一致, O(1) 跳过整棵子树.
@@ -48,11 +60,11 @@ impl UiTree {
             .dirty
             .intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT);
         if !needs_layout && node.last_constraints == Some(bc) {
-            return node.size;
+            return (node.size, false);
         }
 
         let Some(mut widget) = self.nodes.get_mut(id).and_then(|n| n.widget.take()) else {
-            return Size::ZERO;
+            return (Size::ZERO, false);
         };
 
         let size = {
@@ -74,7 +86,7 @@ impl UiTree {
             }
         }
 
-        clamped
+        (clamped, true)
     }
 
     pub(crate) fn set_relative_origin(&mut self, id: NodeId, origin: Point) {
@@ -109,21 +121,21 @@ impl UiTree {
         }
     }
 
-    fn sync_world_origins(&mut self, id: NodeId, parent_world: Point) {
-        let (world_origin, children) = {
+    fn sync_world_origins(&mut self, root: NodeId) {
+        // 单栈迭代同步世界坐标, 消除每节点递归调用与 children Vec 克隆.
+        let mut stack = vec![(root, Point::ZERO)];
+        while let Some((id, parent_world)) = stack.pop() {
             let Some(node) = self.nodes.get_mut(id) else {
-                return;
+                continue;
             };
             let world = Point::new(
                 parent_world.x + node.origin.x,
                 parent_world.y + node.origin.y,
             );
             node.world_origin = world;
-            (world, node.children.clone())
-        };
-
-        for child in children {
-            self.sync_world_origins(child, world_origin);
+            for &child in node.children.iter().rev() {
+                stack.push((child, world));
+            }
         }
     }
 }
