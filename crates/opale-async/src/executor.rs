@@ -4,7 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Weak;
 use std::sync::Arc;
@@ -57,7 +56,6 @@ pub struct TaskHandle {
     alive: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     runtime: Weak<AsyncRuntimeInner>,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl TaskHandle {
@@ -148,7 +146,6 @@ impl LocalExecutor {
             alive,
             finished,
             runtime: runtime_weak,
-            _not_send_sync: PhantomData,
         };
 
         if register_cleanup {

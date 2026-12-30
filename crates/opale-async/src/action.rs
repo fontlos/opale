@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -51,7 +50,6 @@ pub struct Action<I: 'static, O: 'static> {
     value: Signal<Option<O>>,
     state: Rc<RefCell<ActionState>>,
     owner_scope: ScopeId,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl<I: 'static, O: 'static> Clone for Action<I, O> {
@@ -63,7 +61,6 @@ impl<I: 'static, O: 'static> Clone for Action<I, O> {
             value: self.value,
             state: Rc::clone(&self.state),
             owner_scope: self.owner_scope,
-            _not_send_sync: PhantomData,
         }
     }
 }
@@ -111,7 +108,6 @@ impl<I: 'static, O: 'static> Action<I, O> {
             value,
             state,
             owner_scope,
-            _not_send_sync: PhantomData,
         }
     }
 

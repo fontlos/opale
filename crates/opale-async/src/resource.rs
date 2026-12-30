@@ -4,7 +4,6 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::rc::Rc;
 
 use opale_reactive::{ReadSignal, ScopeId, Signal, batch, current_scope, untracked};
@@ -47,7 +46,6 @@ pub struct Resource<T: 'static> {
     reload_tick: Signal<u64>,
     state: Rc<RefCell<ResourceState>>,
     owner_scope: ScopeId,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl<T: 'static> Clone for Resource<T> {
@@ -58,7 +56,6 @@ impl<T: 'static> Clone for Resource<T> {
             reload_tick: self.reload_tick,
             state: Rc::clone(&self.state),
             owner_scope: self.owner_scope,
-            _not_send_sync: PhantomData,
         }
     }
 }
@@ -185,7 +182,6 @@ impl<T: 'static> Resource<T> {
             reload_tick,
             state,
             owner_scope,
-            _not_send_sync: PhantomData,
         }
     }
 

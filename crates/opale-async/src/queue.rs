@@ -70,13 +70,13 @@ impl WakeQueue {
         }
     }
 
-    pub(crate) fn drain_messages(&self) -> Vec<(ChannelId, Box<dyn Any + Send>)> {
+    pub(crate) fn drain_messages(&self) -> VecDeque<(ChannelId, Box<dyn Any + Send>)> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.messages.drain(..).collect()
+        std::mem::take(&mut guard.messages)
     }
 
-    pub(crate) fn drain_ready_tasks(&self) -> Vec<TaskId> {
+    pub(crate) fn drain_ready_tasks(&self) -> VecDeque<TaskId> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.ready_tasks.drain(..).collect()
+        std::mem::take(&mut guard.ready_tasks)
     }
 }

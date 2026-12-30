@@ -4,7 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Weak;
 use std::task::{Context, Poll, Waker};
@@ -33,7 +32,6 @@ struct TimerEntry {
 pub struct Sleep {
     id: Option<TimerId>,
     runtime: Weak<AsyncRuntimeInner>,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl Sleep {
@@ -41,7 +39,6 @@ impl Sleep {
         Self {
             id: None,
             runtime: Weak::new(),
-            _not_send_sync: PhantomData,
         }
     }
 
@@ -49,7 +46,6 @@ impl Sleep {
         Self {
             id: Some(id),
             runtime,
-            _not_send_sync: PhantomData,
         }
     }
 }

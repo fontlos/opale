@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -42,7 +41,6 @@ pub(crate) struct AsyncRuntimeInner {
 #[derive(Clone)]
 pub struct AsyncRuntime {
     inner: Rc<AsyncRuntimeInner>,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl AsyncRuntime {
@@ -55,7 +53,6 @@ impl AsyncRuntime {
                 executor: LocalExecutor::new(),
                 timers: TimerDriver::new(),
             }),
-            _not_send_sync: PhantomData,
         }
     }
 
