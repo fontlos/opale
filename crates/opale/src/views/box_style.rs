@@ -1,4 +1,5 @@
-//! Shared box-model styling (`BoxStyle`) and builder method macro for declarative containers.
+//! Shared box-model configuration ([`BoxProps`]), builder ([`BoxStyle`]),
+//! and builder method macro for declarative containers.
 
 use opale_core::NodeId;
 use opale_core::a11y::Semantics;
@@ -6,70 +7,57 @@ use opale_core::layout::{Alignment, EdgeInsets};
 use opale_platform::command::CursorIcon;
 use opale_scene::{BoxShadow, Color, Rect, RoundedRect, Scene};
 
-use super::container::ContainerWidget;
+use super::container::BoxWidget;
 use crate::mount::MountCx;
 use crate::prop::{IntoProp, Prop};
 
 type PropBinder = Box<dyn FnOnce(NodeId, &MountCx<'_>)>;
 
-/// Shared box-model style and interaction configuration embedded by declarative containers.
+/// Pure declarative box-model configuration shared between [`BoxStyle`] and [`BoxWidget`].
+///
+/// Runtime-only interaction state (such as `pressed`) stays strictly on [`BoxWidget`].
+#[derive(Default)]
+pub(super) struct BoxProps {
+    pub(super) background: Option<Color>,
+    pub(super) rounded: f64,
+    pub(super) border: Option<(f64, Color)>,
+    pub(super) shadow: Option<BoxShadow>,
+    pub(super) padding: EdgeInsets,
+    pub(super) width: Option<f64>,
+    pub(super) height: Option<f64>,
+    pub(super) min_width: Option<f64>,
+    pub(super) min_height: Option<f64>,
+    pub(super) max_width: Option<f64>,
+    pub(super) max_height: Option<f64>,
+    pub(super) alignment: Option<Alignment>,
+    pub(super) cursor: Option<CursorIcon>,
+    pub(super) focusable: bool,
+    pub(super) on_click: Option<Box<dyn FnMut()>>,
+    pub(super) on_hover: Option<Box<dyn FnMut(bool)>>,
+    pub(super) on_press: Option<Box<dyn FnMut(bool)>>,
+    pub(super) on_focus: Option<Box<dyn FnMut(bool)>>,
+    pub(super) activate_on_key: bool,
+}
+
+/// Declarative box-model builder embedded by [`Container`](super::Container),
+/// [`Flex`](super::Flex), [`Stack`](super::Stack), and [`ForEach`](super::ForEach).
 #[derive(Default)]
 pub(super) struct BoxStyle {
-    background: Option<Color>,
-    rounded: f64,
-    border: Option<(f64, Color)>,
-    shadow: Option<BoxShadow>,
-    padding: EdgeInsets,
-    width: Option<f64>,
-    height: Option<f64>,
-    min_width: Option<f64>,
-    min_height: Option<f64>,
-    max_width: Option<f64>,
-    max_height: Option<f64>,
-    alignment: Option<Alignment>,
-    cursor: Option<CursorIcon>,
-    focusable: bool,
+    props: BoxProps,
+    styled: bool,
     semantics: Option<Semantics>,
-    on_click: Option<Box<dyn FnMut()>>,
-    on_hover: Option<Box<dyn FnMut(bool)>>,
-    on_press: Option<Box<dyn FnMut(bool)>>,
-    on_focus: Option<Box<dyn FnMut(bool)>>,
-    activate_on_key: bool,
     binders: Vec<PropBinder>,
 }
 
 impl BoxStyle {
-    pub(super) fn is_empty(&self) -> bool {
-        self.background.is_none()
-            && self.rounded == 0.0
-            && self.border.is_none()
-            && self.shadow.is_none()
-            && self.padding == EdgeInsets::ZERO
-            && self.width.is_none()
-            && self.height.is_none()
-            && self.min_width.is_none()
-            && self.min_height.is_none()
-            && self.max_width.is_none()
-            && self.max_height.is_none()
-            && self.alignment.is_none()
-            && self.cursor.is_none()
-            && !self.focusable
-            && self.semantics.is_none()
-            && self.on_click.is_none()
-            && self.on_hover.is_none()
-            && self.on_press.is_none()
-            && self.on_focus.is_none()
-            && !self.activate_on_key
-            && self.binders.is_empty()
-    }
-
     pub(super) fn set_background(&mut self, color: impl IntoProp<Color>) {
+        self.styled = true;
         match color.into_prop() {
-            Prop::Static(c) => self.background = Some(c),
+            Prop::Static(c) => self.props.background = Some(c),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, Color>(node, getter, |w, c| {
-                        w.background = Some(c);
+                    cx.bind_paint::<BoxWidget, Color>(node, getter, |w, c| {
+                        w.props.background = Some(c);
                     });
                 }));
             }
@@ -79,12 +67,15 @@ impl BoxStyle {
     pub(super) fn set_rounded(&mut self, radius: impl IntoProp<f64>) {
         match radius.into_prop() {
             Prop::Static(r) => {
-                self.rounded = if r.is_finite() { r.max(0.0) } else { 0.0 };
+                let r = if r.is_finite() { r.max(0.0) } else { 0.0 };
+                self.props.rounded = r;
+                self.styled |= r > 0.0;
             }
             Prop::Reactive(getter) => {
+                self.styled = true;
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, f64>(node, getter, |w, r| {
-                        w.rounded = if r.is_finite() { r.max(0.0) } else { 0.0 };
+                    cx.bind_paint::<BoxWidget, f64>(node, getter, |w, r| {
+                        w.props.rounded = if r.is_finite() { r.max(0.0) } else { 0.0 };
                     });
                 }));
             }
@@ -92,13 +83,14 @@ impl BoxStyle {
     }
 
     pub(super) fn set_border(&mut self, width: f64, color: impl IntoProp<Color>) {
+        self.styled = true;
         let width = sanitize_dim(width);
         match color.into_prop() {
-            Prop::Static(c) => self.border = Some((width, c)),
+            Prop::Static(c) => self.props.border = Some((width, c)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, Color>(node, getter, move |w, c| {
-                        w.border = Some((width, c));
+                    cx.bind_paint::<BoxWidget, Color>(node, getter, move |w, c| {
+                        w.props.border = Some((width, c));
                     });
                 }));
             }
@@ -106,20 +98,22 @@ impl BoxStyle {
     }
 
     pub(super) fn set_dynamic_border(&mut self, read: impl Fn() -> Option<(f64, Color)> + 'static) {
+        self.styled = true;
         self.binders.push(Box::new(move |node, cx| {
-            cx.bind_paint::<ContainerWidget, Option<(f64, Color)>>(node, read, |w, next| {
-                w.border = next.map(|(width, color)| (sanitize_dim(width), color));
+            cx.bind_paint::<BoxWidget, Option<(f64, Color)>>(node, read, |w, next| {
+                w.props.border = next.map(|(width, color)| (sanitize_dim(width), color));
             });
         }));
     }
 
     pub(super) fn set_shadow(&mut self, shadow: impl IntoProp<BoxShadow>) {
+        self.styled = true;
         match shadow.into_prop() {
-            Prop::Static(s) => self.shadow = Some(s),
+            Prop::Static(s) => self.props.shadow = Some(s),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint::<ContainerWidget, BoxShadow>(node, getter, |w, s| {
-                        w.shadow = Some(s);
+                    cx.bind_paint::<BoxWidget, BoxShadow>(node, getter, |w, s| {
+                        w.props.shadow = Some(s);
                     });
                 }));
             }
@@ -127,16 +121,19 @@ impl BoxStyle {
     }
 
     pub(super) fn set_padding(&mut self, insets: impl Into<EdgeInsets>) {
-        self.padding = insets.into();
+        let insets = insets.into();
+        self.props.padding = insets;
+        self.styled |= insets != EdgeInsets::ZERO;
     }
 
     pub(super) fn set_width(&mut self, width: impl IntoProp<f64>) {
+        self.styled = true;
         match width.into_prop() {
-            Prop::Static(w) => self.width = Some(sanitize_dim(w)),
+            Prop::Static(w) => self.props.width = Some(sanitize_dim(w)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.width = Some(sanitize_dim(val));
+                    cx.bind_layout::<BoxWidget, f64>(node, getter, |w, val| {
+                        w.props.width = Some(sanitize_dim(val));
                     });
                 }));
             }
@@ -144,12 +141,13 @@ impl BoxStyle {
     }
 
     pub(super) fn set_height(&mut self, height: impl IntoProp<f64>) {
+        self.styled = true;
         match height.into_prop() {
-            Prop::Static(h) => self.height = Some(sanitize_dim(h)),
+            Prop::Static(h) => self.props.height = Some(sanitize_dim(h)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.height = Some(sanitize_dim(val));
+                    cx.bind_layout::<BoxWidget, f64>(node, getter, |w, val| {
+                        w.props.height = Some(sanitize_dim(val));
                     });
                 }));
             }
@@ -157,12 +155,13 @@ impl BoxStyle {
     }
 
     pub(super) fn set_min_width(&mut self, width: impl IntoProp<f64>) {
+        self.styled = true;
         match width.into_prop() {
-            Prop::Static(w) => self.min_width = Some(sanitize_finite_dim(w)),
+            Prop::Static(w) => self.props.min_width = Some(sanitize_finite_dim(w)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.min_width = Some(sanitize_finite_dim(val));
+                    cx.bind_layout::<BoxWidget, f64>(node, getter, |w, val| {
+                        w.props.min_width = Some(sanitize_finite_dim(val));
                     });
                 }));
             }
@@ -170,12 +169,13 @@ impl BoxStyle {
     }
 
     pub(super) fn set_min_height(&mut self, height: impl IntoProp<f64>) {
+        self.styled = true;
         match height.into_prop() {
-            Prop::Static(h) => self.min_height = Some(sanitize_finite_dim(h)),
+            Prop::Static(h) => self.props.min_height = Some(sanitize_finite_dim(h)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.min_height = Some(sanitize_finite_dim(val));
+                    cx.bind_layout::<BoxWidget, f64>(node, getter, |w, val| {
+                        w.props.min_height = Some(sanitize_finite_dim(val));
                     });
                 }));
             }
@@ -183,12 +183,13 @@ impl BoxStyle {
     }
 
     pub(super) fn set_max_width(&mut self, width: impl IntoProp<f64>) {
+        self.styled = true;
         match width.into_prop() {
-            Prop::Static(w) => self.max_width = Some(sanitize_dim(w)),
+            Prop::Static(w) => self.props.max_width = Some(sanitize_dim(w)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.max_width = Some(sanitize_dim(val));
+                    cx.bind_layout::<BoxWidget, f64>(node, getter, |w, val| {
+                        w.props.max_width = Some(sanitize_dim(val));
                     });
                 }));
             }
@@ -196,12 +197,13 @@ impl BoxStyle {
     }
 
     pub(super) fn set_max_height(&mut self, height: impl IntoProp<f64>) {
+        self.styled = true;
         match height.into_prop() {
-            Prop::Static(h) => self.max_height = Some(sanitize_dim(h)),
+            Prop::Static(h) => self.props.max_height = Some(sanitize_dim(h)),
             Prop::Reactive(getter) => {
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_layout::<ContainerWidget, f64>(node, getter, |w, val| {
-                        w.max_height = Some(sanitize_dim(val));
+                    cx.bind_layout::<BoxWidget, f64>(node, getter, |w, val| {
+                        w.props.max_height = Some(sanitize_dim(val));
                     });
                 }));
             }
@@ -209,66 +211,53 @@ impl BoxStyle {
     }
 
     pub(super) fn set_alignment(&mut self, alignment: Alignment) {
-        self.alignment = Some(alignment);
+        self.styled = true;
+        self.props.alignment = Some(alignment);
     }
 
     pub(super) fn set_cursor(&mut self, cursor: CursorIcon) {
-        self.cursor = Some(cursor);
+        self.styled = true;
+        self.props.cursor = Some(cursor);
     }
 
     pub(super) fn set_focusable(&mut self, focusable: bool) {
-        self.focusable = focusable;
+        self.props.focusable = focusable;
+        self.styled |= focusable;
     }
 
     pub(super) fn set_semantics(&mut self, semantics: Semantics) {
+        self.styled = true;
         self.semantics = Some(semantics);
     }
 
     pub(super) fn set_on_click(&mut self, cb: impl FnMut() + 'static) {
-        self.on_click = Some(Box::new(cb));
+        self.styled = true;
+        self.props.on_click = Some(Box::new(cb));
     }
 
     pub(super) fn set_on_hover(&mut self, cb: impl FnMut(bool) + 'static) {
-        self.on_hover = Some(Box::new(cb));
+        self.styled = true;
+        self.props.on_hover = Some(Box::new(cb));
     }
 
     pub(super) fn set_on_press(&mut self, cb: impl FnMut(bool) + 'static) {
-        self.on_press = Some(Box::new(cb));
+        self.styled = true;
+        self.props.on_press = Some(Box::new(cb));
     }
 
     pub(super) fn set_on_focus(&mut self, cb: impl FnMut(bool) + 'static) {
-        self.on_focus = Some(Box::new(cb));
+        self.styled = true;
+        self.props.on_focus = Some(Box::new(cb));
     }
 
     pub(super) fn set_activate_on_key(&mut self, enabled: bool) {
-        self.activate_on_key = enabled;
+        self.props.activate_on_key = enabled;
+        self.styled |= enabled;
     }
 
-    /// Mount a [`ContainerWidget`] with an optional single child node.
+    /// Mount a [`BoxWidget`] with an optional single child node.
     pub(super) fn mount_with_child(self, cx: &mut MountCx<'_>, child: Option<NodeId>) -> NodeId {
-        let widget = ContainerWidget {
-            background: self.background,
-            rounded: self.rounded,
-            border: self.border,
-            shadow: self.shadow,
-            padding: self.padding,
-            width: self.width,
-            height: self.height,
-            min_width: self.min_width,
-            min_height: self.min_height,
-            max_width: self.max_width,
-            max_height: self.max_height,
-            alignment: self.alignment,
-            cursor: self.cursor,
-            focusable: self.focusable,
-            on_click: self.on_click,
-            on_hover: self.on_hover,
-            on_press: self.on_press,
-            on_focus: self.on_focus,
-            activate_on_key: self.activate_on_key,
-            pressed: false,
-        };
-        let node = cx.create_node(widget);
+        let node = cx.create_node(BoxWidget::new(self.props));
         if let Some(semantics) = self.semantics {
             cx.tree_mut().set_semantics(node, semantics);
         }
@@ -281,11 +270,11 @@ impl BoxStyle {
         node
     }
 
-    /// Wrap `inner_node` in a [`ContainerWidget`] only if any box style or handler is configured.
+    /// Wrap `inner_node` in a [`BoxWidget`] only if any box style or handler is configured.
     ///
     /// Unstyled layout containers return `inner_node` directly with zero extra tree nodes.
     pub(super) fn wrap_if_styled(self, cx: &mut MountCx<'_>, inner_node: NodeId) -> NodeId {
-        if self.is_empty() {
+        if !self.styled {
             inner_node
         } else {
             self.mount_with_child(cx, Some(inner_node))

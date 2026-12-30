@@ -1,106 +1,102 @@
-//! Declarative [`Container`] box view and its retained `ContainerWidget`.
+//! Declarative [`Container`] view and the underlying retained [`BoxWidget`].
 
 use std::any::Any;
 
 use opale_core::NodeId;
 use opale_core::event::{EventPhase, UiEvent};
-use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
+use opale_core::layout::{Alignment, BoxConstraints};
 use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
 use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
-use opale_scene::{BoxShadow, Color, Point, Rect, Size};
+use opale_scene::{Color, Point, Rect, Size};
 
-use super::box_style::{BoxStyle, impl_box_style_methods, paint_rounded_box};
+use super::box_style::{BoxProps, BoxStyle, impl_box_style_methods, paint_rounded_box};
 use crate::mount::{AnyView, MountCx, View};
 
-/// Internal retained widget backing declarative [`Container`] and styled layout containers.
-pub(super) struct ContainerWidget {
-    pub(super) background: Option<Color>,
-    pub(super) rounded: f64,
-    pub(super) border: Option<(f64, Color)>,
-    pub(super) shadow: Option<BoxShadow>,
-    pub(super) padding: EdgeInsets,
-    pub(super) width: Option<f64>,
-    pub(super) height: Option<f64>,
-    pub(super) min_width: Option<f64>,
-    pub(super) min_height: Option<f64>,
-    pub(super) max_width: Option<f64>,
-    pub(super) max_height: Option<f64>,
-    pub(super) alignment: Option<Alignment>,
-    pub(super) cursor: Option<CursorIcon>,
-    pub(super) focusable: bool,
-    pub(super) on_click: Option<Box<dyn FnMut()>>,
-    pub(super) on_hover: Option<Box<dyn FnMut(bool)>>,
-    pub(super) on_press: Option<Box<dyn FnMut(bool)>>,
-    pub(super) on_focus: Option<Box<dyn FnMut(bool)>>,
-    pub(super) activate_on_key: bool,
-    pub(super) pressed: bool,
+/// Internal retained box widget backing [`Container`] and styled layout containers.
+pub(super) struct BoxWidget {
+    pub(super) props: BoxProps,
+    pressed: bool,
 }
 
-impl Widget for ContainerWidget {
+impl BoxWidget {
+    pub(super) const fn new(props: BoxProps) -> Self {
+        Self {
+            props,
+            pressed: false,
+        }
+    }
+}
+
+impl Widget for BoxWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        let p = &self.props;
         let (min_w, max_w) = resolve_axis(
             bc.min().width,
             bc.max().width,
-            self.width,
-            self.min_width,
-            self.max_width,
+            p.width,
+            p.min_width,
+            p.max_width,
         );
         let (min_h, max_h) = resolve_axis(
             bc.min().height,
             bc.max().height,
-            self.height,
-            self.min_height,
-            self.max_height,
+            p.height,
+            p.min_height,
+            p.max_height,
         );
 
         let own_bc = BoxConstraints::new(Size::new(min_w, min_h), Size::new(max_w, max_h));
-        let inner_bc = own_bc.deflate(self.padding);
-        let child_bc = if self.alignment.is_some() {
+        let inner_bc = own_bc.deflate(p.padding);
+        let child_bc = if p.alignment.is_some() {
             inner_bc.loosen()
         } else {
             inner_bc
         };
 
-        let children = cx.children();
+        let child_count = cx.child_count();
         let mut content = Size::ZERO;
-        for &child in &children {
-            let sz = cx.layout_child(child, child_bc);
-            content.width = content.width.max(sz.width);
-            content.height = content.height.max(sz.height);
+        for idx in 0..child_count {
+            if let Some(child) = cx.child_at(idx) {
+                let sz = cx.layout_child(child, child_bc);
+                content.width = content.width.max(sz.width);
+                content.height = content.height.max(sz.height);
+            }
         }
 
-        let natural = if children.is_empty() {
+        let natural = if child_count == 0 {
             own_bc.fill_or(Size::new(
-                self.width.filter(|v| v.is_finite()).unwrap_or(0.0),
-                self.height.filter(|v| v.is_finite()).unwrap_or(0.0),
+                p.width.filter(|v| v.is_finite()).unwrap_or(0.0),
+                p.height.filter(|v| v.is_finite()).unwrap_or(0.0),
             ))
-        } else if self.alignment.is_some() {
+        } else if p.alignment.is_some() {
             own_bc.fill_or(Size::new(
-                content.width + self.padding.horizontal(),
-                content.height + self.padding.vertical(),
+                content.width + p.padding.horizontal(),
+                content.height + p.padding.vertical(),
             ))
         } else {
             own_bc.constrain(Size::new(
-                content.width + self.padding.horizontal(),
-                content.height + self.padding.vertical(),
+                content.width + p.padding.horizontal(),
+                content.height + p.padding.vertical(),
             ))
         };
 
         let inner_area = Size::new(
-            (natural.width - self.padding.horizontal()).max(0.0),
-            (natural.height - self.padding.vertical()).max(0.0),
+            (natural.width - p.padding.horizontal()).max(0.0),
+            (natural.height - p.padding.vertical()).max(0.0),
         );
 
-        for child in children {
-            let child_size = cx.child_size(child);
-            let offset = self
-                .alignment
-                .map_or(Point::ZERO, |align| align.position(inner_area, child_size));
-            cx.place_child(
-                child,
-                Point::new(self.padding.left + offset.x, self.padding.top + offset.y),
-            );
+        for idx in 0..child_count {
+            if let Some(child) = cx.child_at(idx) {
+                let child_size = cx.child_size(child);
+                let offset = p
+                    .alignment
+                    .map_or(Point::ZERO, |align| align.position(inner_area, child_size));
+                cx.place_child(
+                    child,
+                    Point::new(p.padding.left + offset.x, p.padding.top + offset.y),
+                );
+            }
         }
 
         natural
@@ -111,29 +107,30 @@ impl Widget for ContainerWidget {
         paint_rounded_box(
             cx.scene(),
             bounds,
-            self.rounded,
-            self.shadow,
-            self.background,
-            self.border,
+            self.props.rounded,
+            self.props.shadow,
+            self.props.background,
+            self.props.border,
         );
     }
 
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {
-        let interactive = self.on_click.is_some()
-            || self.on_hover.is_some()
-            || self.on_press.is_some()
-            || self.cursor.is_some()
-            || self.background.is_some()
-            || self.border.is_some();
+        let p = &self.props;
+        let interactive = p.on_click.is_some()
+            || p.on_hover.is_some()
+            || p.on_press.is_some()
+            || p.cursor.is_some()
+            || p.background.is_some()
+            || p.border.is_some();
         interactive && bounds.contains(point)
     }
 
     fn focusable(&self) -> bool {
-        self.focusable
+        self.props.focusable
     }
 
     fn cursor(&self) -> Option<CursorIcon> {
-        self.cursor
+        self.props.cursor
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
@@ -142,12 +139,12 @@ impl Widget for ContainerWidget {
         }
         match event {
             UiEvent::PointerEnter { .. } => {
-                if let Some(cb) = self.on_hover.as_mut() {
+                if let Some(cb) = self.props.on_hover.as_mut() {
                     cb(true);
                 }
             }
             UiEvent::PointerLeave { .. } => {
-                if let Some(cb) = self.on_hover.as_mut() {
+                if let Some(cb) = self.props.on_hover.as_mut() {
                     cb(false);
                 }
             }
@@ -156,13 +153,13 @@ impl Widget for ContainerWidget {
                 button: PointerButton::Left,
                 ..
             } => {
-                if self.on_click.is_some() || self.on_press.is_some() {
+                if self.props.on_click.is_some() || self.props.on_press.is_some() {
                     self.pressed = true;
                     cx.capture_pointer(*pointer);
-                    if self.focusable {
+                    if self.props.focusable {
                         cx.request_focus();
                     }
-                    if let Some(cb) = self.on_press.as_mut() {
+                    if let Some(cb) = self.props.on_press.as_mut() {
                         cb(true);
                     }
                     cx.stop_propagation();
@@ -174,11 +171,11 @@ impl Widget for ContainerWidget {
                 ..
             } if self.pressed => {
                 self.pressed = false;
-                if let Some(cb) = self.on_press.as_mut() {
+                if let Some(cb) = self.props.on_press.as_mut() {
                     cb(false);
                 }
                 if cx.bounds().contains(*position)
-                    && let Some(cb) = self.on_click.as_mut()
+                    && let Some(cb) = self.props.on_click.as_mut()
                 {
                     cb();
                 }
@@ -187,42 +184,42 @@ impl Widget for ContainerWidget {
             UiEvent::WindowFocused(false) if self.pressed => {
                 // 窗口失焦时重置按下态, 防止 Alt-Tab 切换后按钮停留在按压样式.
                 self.pressed = false;
-                if let Some(cb) = self.on_press.as_mut() {
+                if let Some(cb) = self.props.on_press.as_mut() {
                     cb(false);
                 }
             }
             UiEvent::FocusIn => {
-                if let Some(cb) = self.on_focus.as_mut() {
+                if let Some(cb) = self.props.on_focus.as_mut() {
                     cb(true);
                 }
             }
             UiEvent::FocusOut => {
                 if self.pressed {
                     self.pressed = false;
-                    if let Some(cb) = self.on_press.as_mut() {
+                    if let Some(cb) = self.props.on_press.as_mut() {
                         cb(false);
                     }
                 }
-                if let Some(cb) = self.on_focus.as_mut() {
+                if let Some(cb) = self.props.on_focus.as_mut() {
                     cb(false);
                 }
             }
             UiEvent::KeyInput(key)
-                if self.activate_on_key
+                if self.props.activate_on_key
                     && !key.modifiers.control
                     && !key.modifiers.alt
                     && !key.modifiers.meta =>
             {
                 match (&key.logical_key, key.state) {
                     (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
-                        if let Some(cb) = self.on_click.as_mut() {
+                        if let Some(cb) = self.props.on_click.as_mut() {
                             cb();
                         }
                         cx.stop_propagation();
                     }
                     (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
                         self.pressed = true;
-                        if let Some(cb) = self.on_press.as_mut() {
+                        if let Some(cb) = self.props.on_press.as_mut() {
                             cb(true);
                         }
                         cx.stop_propagation();
@@ -231,10 +228,10 @@ impl Widget for ContainerWidget {
                         if self.pressed =>
                     {
                         self.pressed = false;
-                        if let Some(cb) = self.on_press.as_mut() {
+                        if let Some(cb) = self.props.on_press.as_mut() {
                             cb(false);
                         }
-                        if let Some(cb) = self.on_click.as_mut() {
+                        if let Some(cb) = self.props.on_click.as_mut() {
                             cb();
                         }
                         cx.stop_propagation();
