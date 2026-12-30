@@ -37,7 +37,8 @@ pub struct TextSystem {
     font_blobs: HashMap<u64, Arc<[u8]>>,
     next_font_id: u64,
     registered_fonts: Vec<(FontId, FontData)>,
-    pending_fonts: Vec<(FontId, FontData)>,
+    // registered_fonts 中已通过 drain_pending_fonts 同步给渲染器的前缀长度.
+    synced_fonts: usize,
 }
 
 impl TextSystem {
@@ -70,7 +71,7 @@ impl TextSystem {
             font_blobs: HashMap::new(),
             next_font_id: 1,
             registered_fonts: Vec::new(),
-            pending_fonts: Vec::new(),
+            synced_fonts: 0,
         }
     }
 
@@ -195,7 +196,9 @@ impl TextSystem {
 
     /// Drain font resources newly discovered during layout that need uploading to a renderer.
     pub fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)> {
-        std::mem::take(&mut self.pending_fonts)
+        let start = self.synced_fonts;
+        self.synced_fonts = self.registered_fonts.len();
+        self.registered_fonts[start..].to_vec()
     }
 
     /// Return all font faces assigned a [`FontId`] so far, in assignment order.
@@ -208,7 +211,7 @@ impl TextSystem {
 
     /// Whether there are newly used font faces awaiting renderer upload.
     pub fn has_pending_fonts(&self) -> bool {
-        !self.pending_fonts.is_empty()
+        self.synced_fonts < self.registered_fonts.len()
     }
 
     /// Number of unique font faces that have been assigned a [`FontId`] so far.
@@ -233,8 +236,7 @@ impl TextSystem {
                 .or_insert_with(|| Arc::from(font.data.as_ref())),
         );
         if let Some(font_data) = FontData::new(bytes, font.index) {
-            self.registered_fonts.push((id, font_data.clone()));
-            self.pending_fonts.push((id, font_data));
+            self.registered_fonts.push((id, font_data));
         }
 
         id
@@ -246,7 +248,10 @@ impl fmt::Debug for TextSystem {
         f.debug_struct("TextSystem")
             .field("font_count", &self.font_ids.len())
             .field("cached_blobs", &self.font_blobs.len())
-            .field("pending_fonts", &self.pending_fonts.len())
+            .field(
+                "pending_fonts",
+                &(self.registered_fonts.len() - self.synced_fonts),
+            )
             .finish()
     }
 }

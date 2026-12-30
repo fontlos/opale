@@ -32,8 +32,7 @@ pub struct CpuRenderer {
     images: HashMap<ImageId, Arc<Pixmap>>,
     // 字体以零拷贝 Blob 引用共享字节缓冲区, 与 Resources 内的 glyph cache 配合复用.
     fonts: HashMap<FontId, VelloFontData>,
-    next_surface_id: u64,
-    next_offscreen_id: u64,
+    next_id: u64,
     settings: RenderSettings,
 }
 
@@ -51,16 +50,20 @@ impl CpuRenderer {
             offscreens: HashMap::new(),
             images: HashMap::new(),
             fonts: HashMap::new(),
-            next_surface_id: 1,
-            next_offscreen_id: 1,
+            next_id: 1,
             settings,
         }
     }
 
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
     #[cfg(test)]
     pub(crate) fn create_windowless_surface(&mut self, size: SurfaceSize) -> SurfaceId {
-        let id = SurfaceId::new(self.next_surface_id);
-        self.next_surface_id += 1;
+        let id = SurfaceId::new(self.alloc_id());
         self.surfaces
             .insert(id, CpuSurface::new(size, self.settings));
         id
@@ -91,8 +94,7 @@ impl Renderer for CpuRenderer {
         size: SurfaceSize,
     ) -> Result<SurfaceId, RenderError> {
         let surface = CpuSurface::with_window(window, size, self.settings)?;
-        let id = SurfaceId::new(self.next_surface_id);
-        self.next_surface_id += 1;
+        let id = SurfaceId::new(self.alloc_id());
         self.surfaces.insert(id, surface);
         Ok(id)
     }
@@ -111,8 +113,7 @@ impl Renderer for CpuRenderer {
     }
 
     fn create_offscreen(&mut self, size: SurfaceSize) -> Result<OffscreenId, RenderError> {
-        let id = OffscreenId::new(self.next_offscreen_id);
-        self.next_offscreen_id += 1;
+        let id = OffscreenId::new(self.alloc_id());
         self.offscreens
             .insert(id, CpuSurface::new(size, self.settings));
         Ok(id)
