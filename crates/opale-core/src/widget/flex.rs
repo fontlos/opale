@@ -36,11 +36,13 @@ impl Widget for Expanded {
         // Flex 已将主轴钳紧到分配份额, 交叉轴保留父级约束 (可能是无界 inf),
         // 原样透传 bc 避免交叉轴无界时把子控件高度/宽度错误压扁为 0.
         let mut max_size = Size::ZERO;
-        for child in cx.children() {
-            let size = cx.layout_child(child, bc);
-            cx.place_child(child, Point::ZERO);
-            max_size.width = max_size.width.max(size.width);
-            max_size.height = max_size.height.max(size.height);
+        for idx in 0..cx.child_count() {
+            if let Some(child) = cx.child_at(idx) {
+                let size = cx.layout_child(child, bc);
+                cx.place_child(child, Point::ZERO);
+                max_size.width = max_size.width.max(size.width);
+                max_size.height = max_size.height.max(size.height);
+            }
         }
         bc.constrain(max_size)
     }

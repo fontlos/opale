@@ -646,8 +646,14 @@ impl UiTree {
             node.widget = Some(widget);
         }
 
-        if let Some(cursor) = outcome.cursor_override {
+        if let Some(cursor) = outcome.cursor_override
+            && cursor != self.active_cursor
+        {
             self.active_cursor = cursor;
+            commands.push(HostCommand::SetCursor {
+                window: window_id,
+                cursor,
+            });
         }
 
         if !outcome.dirty.is_empty() {

@@ -31,18 +31,22 @@ impl Stack {
 impl Widget for Stack {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         let child_bc = bc.loosen();
-        let children = cx.children();
+        let count = cx.child_count();
         let mut max_size = Size::ZERO;
-        for &child in &children {
-            let size = cx.layout_child(child, child_bc);
-            max_size.width = max_size.width.max(size.width);
-            max_size.height = max_size.height.max(size.height);
+        for idx in 0..count {
+            if let Some(child) = cx.child_at(idx) {
+                let size = cx.layout_child(child, child_bc);
+                max_size.width = max_size.width.max(size.width);
+                max_size.height = max_size.height.max(size.height);
+            }
         }
 
         let container = bc.constrain(max_size);
-        for child in children {
-            let size = cx.child_size(child);
-            cx.place_child(child, self.alignment.position(container, size));
+        for idx in 0..count {
+            if let Some(child) = cx.child_at(idx) {
+                let size = cx.child_size(child);
+                cx.place_child(child, self.alignment.position(container, size));
+            }
         }
         container
     }

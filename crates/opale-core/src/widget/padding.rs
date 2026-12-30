@@ -41,11 +41,13 @@ impl Widget for Padding {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         let child_bc = bc.deflate(self.insets);
         let mut content = Size::ZERO;
-        for child in cx.children() {
-            let child_size = cx.layout_child(child, child_bc);
-            cx.place_child(child, Point::new(self.insets.left, self.insets.top));
-            content.width = content.width.max(child_size.width);
-            content.height = content.height.max(child_size.height);
+        for idx in 0..cx.child_count() {
+            if let Some(child) = cx.child_at(idx) {
+                let child_size = cx.layout_child(child, child_bc);
+                cx.place_child(child, Point::new(self.insets.left, self.insets.top));
+                content.width = content.width.max(child_size.width);
+                content.height = content.height.max(child_size.height);
+            }
         }
         bc.constrain(Size::new(
             content.width + self.insets.horizontal(),

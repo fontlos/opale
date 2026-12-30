@@ -28,7 +28,7 @@ impl UiTree {
     }
 
     fn paint_subtree_fragment(&mut self, id: NodeId) -> Arc<SceneFragment> {
-        let (local_bounds, mut widget, children, clip, visible, opacity) = {
+        let (local_bounds, mut widget, child_count, clip, visible, opacity) = {
             let Some(node) = self.nodes.get_mut(id) else {
                 return Arc::new(SceneFragment::default());
             };
@@ -54,8 +54,8 @@ impl UiTree {
                 .and_then(|w| w.clip_shape(local_bounds))
                 .filter(|c| !matches!(c, ClipShape::None));
             let widget = node.widget.take();
-            let children = node.children.clone();
-            (local_bounds, widget, children, clip, visible, opacity)
+            let child_count = node.children.len();
+            (local_bounds, widget, child_count, clip, visible, opacity)
         };
 
         // 不可见或组透明度为 0 时直接跳过绘制, 仍保留已有布局占位.
@@ -101,7 +101,16 @@ impl UiTree {
             None => false,
         };
 
-        for child in children {
+        // 按索引访问子节点列表, 避免绘制期每脏父节点克隆 children Vec.
+        for idx in 0..child_count {
+            let Some(child) = self
+                .nodes
+                .get(id)
+                .and_then(|n| n.children.get(idx))
+                .copied()
+            else {
+                break;
+            };
             let child_origin = self.nodes.get(child).map_or(Point::ZERO, |n| n.origin);
             let child_fragment = self.paint_subtree_fragment(child);
             if child_origin != Point::ZERO {

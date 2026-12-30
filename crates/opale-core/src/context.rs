@@ -36,6 +36,16 @@ impl<'a> LayoutCx<'a> {
         self.node_id
     }
 
+    /// Number of direct children attached to this node.
+    pub fn child_count(&self) -> usize {
+        self.tree.children(self.node_id).map_or(0, <[NodeId]>::len)
+    }
+
+    /// Return the direct child identifier at `index` in visual order without allocating.
+    pub fn child_at(&self, index: usize) -> Option<NodeId> {
+        self.tree.children(self.node_id)?.get(index).copied()
+    }
+
     /// Snapshot of this node's direct child identifiers in visual order.
     pub fn children(&self) -> Vec<NodeId> {
         self.tree
@@ -239,10 +249,6 @@ impl<'a> EventCx<'a> {
     /// Ask the host to update the window's mouse cursor icon explicitly (for example during a drag).
     pub fn set_cursor(&mut self, cursor: CursorIcon) {
         self.outcome.cursor_override = Some(cursor);
-        self.commands.push(HostCommand::SetCursor {
-            window: self.window_id,
-            cursor,
-        });
     }
 
     /// Emit an arbitrary [`HostCommand`] for the platform host to execute.

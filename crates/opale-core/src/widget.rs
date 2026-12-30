@@ -43,11 +43,13 @@ pub trait Widget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         let child_bc = bc.loosen();
         let mut max_size = Size::ZERO;
-        for child in cx.children() {
-            let size = cx.layout_child(child, child_bc);
-            cx.place_child(child, Point::ZERO);
-            max_size.width = max_size.width.max(size.width);
-            max_size.height = max_size.height.max(size.height);
+        for idx in 0..cx.child_count() {
+            if let Some(child) = cx.child_at(idx) {
+                let size = cx.layout_child(child, child_bc);
+                cx.place_child(child, Point::ZERO);
+                max_size.width = max_size.width.max(size.width);
+                max_size.height = max_size.height.max(size.height);
+            }
         }
         bc.constrain(max_size)
     }
@@ -67,19 +69,10 @@ pub trait Widget {
         bounds.contains(point)
     }
 
-    /// Optional clip rectangle (in the coordinate space of `bounds`) constraining
-    /// both child painting and pointer hit-testing.
-    fn clip_rect(&self, _bounds: Rect) -> Option<Rect> {
-        None
-    }
-
     /// Optional clipping shape (in the coordinate space of `bounds`) constraining
     /// both child painting and pointer hit-testing.
-    ///
-    /// Defaults to [`clip_rect`](Self::clip_rect) wrapped in [`ClipShape::Rect`].
-    /// Override this method for rounded-rectangle or custom clipping shapes.
-    fn clip_shape(&self, bounds: Rect) -> Option<ClipShape> {
-        self.clip_rect(bounds).map(ClipShape::Rect)
+    fn clip_shape(&self, _bounds: Rect) -> Option<ClipShape> {
+        None
     }
 
     /// Whether this widget and its subtree should be painted and participate in hit-testing/focus.

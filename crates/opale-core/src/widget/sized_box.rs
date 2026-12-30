@@ -66,11 +66,13 @@ impl Widget for SizedBox {
 
         let child_bc = BoxConstraints::new(Size::new(min_w, min_h), Size::new(max_w, max_h));
         let mut content = Size::new(min_w, min_h);
-        for child in cx.children() {
-            let size = cx.layout_child(child, child_bc);
-            cx.place_child(child, Point::ZERO);
-            content.width = content.width.max(size.width);
-            content.height = content.height.max(size.height);
+        for idx in 0..cx.child_count() {
+            if let Some(child) = cx.child_at(idx) {
+                let size = cx.layout_child(child, child_bc);
+                cx.place_child(child, Point::ZERO);
+                content.width = content.width.max(size.width);
+                content.height = content.height.max(size.height);
+            }
         }
         bc.constrain(content)
     }

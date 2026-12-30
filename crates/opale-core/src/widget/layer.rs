@@ -166,14 +166,16 @@ fn sanitize_opacity(opacity: f32) -> f32 {
     }
 }
 
-// 透明包装节点原样透传 BoxConstraints, 确保 .opacity() / .visible() 不改变父子布局语义.
+// 透明包装节点原样透传 BoxConstraints, 确保 .opacity() / .visible() / .disabled() 不改变父子布局语义.
 fn passthrough_layout(cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
     let mut max_size = Size::ZERO;
-    for child in cx.children() {
-        let size = cx.layout_child(child, bc);
-        cx.place_child(child, Point::ZERO);
-        max_size.width = max_size.width.max(size.width);
-        max_size.height = max_size.height.max(size.height);
+    for idx in 0..cx.child_count() {
+        if let Some(child) = cx.child_at(idx) {
+            let size = cx.layout_child(child, bc);
+            cx.place_child(child, Point::ZERO);
+            max_size.width = max_size.width.max(size.width);
+            max_size.height = max_size.height.max(size.height);
+        }
     }
     bc.constrain(max_size)
 }
