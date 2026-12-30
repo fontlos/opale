@@ -75,10 +75,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn surface_size_converts_from_physical_size_and_ids_return_by_value() {
+    fn surface_size_converts_from_physical_size_and_reports_empty() {
         let size = SurfaceSize::from(PhysicalSize::new(640, 480));
         assert_eq!(size, SurfaceSize::new(640, 480));
+        assert!(!size.is_empty());
         assert!(SurfaceSize::default().is_empty());
+        assert!(SurfaceSize::new(0, 1).is_empty());
+        assert!(SurfaceSize::new(1, 0).is_empty());
         assert_eq!(SurfaceId::new(7).get(), 7);
         assert_eq!(OffscreenId::new(9).get(), 9);
     }

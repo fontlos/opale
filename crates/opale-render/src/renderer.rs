@@ -69,13 +69,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn surface_size_reports_empty() {
-        assert!(SurfaceSize::new(0, 1).is_empty());
-        assert!(SurfaceSize::new(1, 0).is_empty());
-        assert!(!SurfaceSize::new(1, 1).is_empty());
-    }
-
-    #[test]
     fn rgba_image_validates_length_and_indexes_pixels() {
         assert!(RgbaImage::new(2, 2, vec![0; 12]).is_none());
         let img = RgbaImage::new(2, 1, vec![10, 20, 30, 255, 40, 50, 60, 128])
@@ -101,14 +94,6 @@ mod tests {
         assert_eq!(frame.revision, scene.revision());
         assert_eq!(frame.scale_factor, 2.0);
         assert_eq!(frame.damage.map(|d| d.len()), Some(2));
-    }
-
-    #[test]
-    fn backend_error_keeps_source() {
-        let error = RenderError::backend(std::io::Error::other("boom"));
-
-        assert!(std::error::Error::source(&error).is_some());
-        assert!(error.to_string().contains("boom"));
     }
 
     #[test]

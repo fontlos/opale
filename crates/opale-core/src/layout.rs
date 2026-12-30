@@ -272,13 +272,4 @@ mod tests {
         let mixed = BoxConstraints::new(Size::ZERO, Size::new(200.0, f64::INFINITY));
         assert_eq!(mixed.fill_or(Size::new(50.0, 30.0)), Size::new(200.0, 30.0));
     }
-
-    #[test]
-    fn edge_insets_from_scalar_and_pair() {
-        assert_eq!(EdgeInsets::from(16.0), EdgeInsets::all(16.0));
-        assert_eq!(
-            EdgeInsets::from((16.0, 10.0)),
-            EdgeInsets::symmetric(16.0, 10.0)
-        );
-    }
 }

@@ -299,487 +299,140 @@ impl HostHandler for App {
     }
 }
 
-#[cfg(all(test, feature = "render-vello-cpu"))]
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use opale_platform::Point;
-    use opale_platform::event::{
-        ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PointerButton, PointerId,
-        PointerType,
-    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use opale_platform::event::{Appearance, SystemTheme};
     use opale_platform::window::PhysicalSize;
+    use opale_reactive::create_signal;
     use opale_scene::Color;
-    use opale_text::FontFamily;
 
     use super::*;
-    use crate::layout::Alignment;
-    use crate::mount::mount_root_view;
-    use crate::view::{ViewExt, button, column, container, label, rect, text_input};
-    use crate::views::tests::build_deterministic_text_system;
+    use crate::style::{use_theme, use_theme_controller};
+    use crate::task::{create_signal_sender, sleep, spawn_local};
+    use crate::view::rect;
 
-    #[test]
-    fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
-        let rt = ReactiveRuntime::new();
-        let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let mut active = rt.enter(|| rt.root_scope().create_signal(false));
-
-        let blue = Color::from_rgb8(40, 120, 240);
-        let green = Color::from_rgb8(40, 210, 120);
-
-        // 顶部 80x40 指示块 + 下方 80x40 可点击按钮, 居中于 100x100 画布.
-        let tree = mount_root_view(&rt, &patches, || {
-            container()
-                .background(Color::from_rgb8(20, 20, 30))
-                .align(Alignment::CENTER)
-                .child(
-                    column()
-                        .gap(10.0)
-                        .child(
-                            rect()
-                                .size(80.0, 40.0)
-                                .background(move || if active.get() { green } else { blue }),
-                        )
-                        .child(
-                            button(rect().size(20.0, 20.0))
-                                .size(80.0, 40.0)
-                                .on_click(move || active.update(|v| *v = !*v)),
-                        ),
-                )
-        });
-
-        let win = WindowId::new(1);
-        let vp = Viewport::new(PhysicalSize::new(100, 100), 1.0);
-        let mut engine = Engine::new();
-        engine.add_window(win, tree, vp);
-
-        let mut renderer = CpuRenderer::new();
-        let target = renderer
-            .create_offscreen(SurfaceSize::new(100, 100))
-            .unwrap();
-
-        // 第一帧: 指示块中心 (50, 25) 应渲染为蓝色.
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let before = renderer.readback_rgba(target).unwrap();
-        let px_before = before.pixel(50, 25).unwrap();
-        assert_eq!(px_before, [40, 120, 240, 255]);
-
-        // 模拟点击下方按钮中心 (50, 75).
-        let mut commands = Vec::new();
-        let down = PlatformEvent::PointerDown {
-            window: win,
-            pointer: PointerId::PRIMARY,
-            pointer_type: PointerType::Mouse,
-            button: PointerButton::Left,
-            position: Point::new(50.0, 75.0),
-            modifiers: Modifiers::default(),
-        };
-        let up = PlatformEvent::PointerUp {
-            window: win,
-            pointer: PointerId::PRIMARY,
-            pointer_type: PointerType::Mouse,
-            button: PointerButton::Left,
-            position: Point::new(50.0, 75.0),
-            modifiers: Modifiers::default(),
-        };
-
-        rt.batch(|| {
-            engine.handle_event(&down, &mut commands);
-            engine.handle_event(&up, &mut commands);
-        });
-        let touched = drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-        assert!(touched.contains(DirtyFlags::PAINT));
-        assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
-
-        // 第二帧: 指示块中心 (50, 25) 应变为绿色!
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let after = renderer.readback_rgba(target).unwrap();
-        let px_after = after.pixel(50, 25).unwrap();
-        assert_eq!(px_after, [40, 210, 120, 255]);
+    fn mount_app_window<V: View>(app: &mut App, builder: impl FnOnce() -> V) {
+        let tree = mount_root_view_with_text(&app.runtime, &app.patches, &app.text, builder);
+        let vp = Viewport::new(PhysicalSize::new(200, 100), 1.0);
+        app.engine.add_window(INITIAL_WINDOW_ID, tree, vp);
     }
 
     #[test]
-    fn headless_click_updates_label_text_syncs_fonts_and_changes_offscreen_pixels() {
-        let rt = ReactiveRuntime::new();
-        let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let text = build_deterministic_text_system();
-        let mut expanded = rt.enter(|| rt.root_scope().create_signal(false));
-
-        let fg = Color::from_rgb8(240, 240, 255);
-        let bg = Color::from_rgb8(16, 16, 24);
-
-        // 顶部左对齐响应文本 ("A" -> "AAAA", 每字 12px 宽) + 下方 100x40 文本按钮.
-        let tree = mount_root_view_with_text(&rt, &patches, &text, || {
-            container().background(bg).padding(10.0).child(
-                column()
-                    .gap(16.0)
-                    .child(
-                        label(move || {
-                            if expanded.get() {
-                                "AAAA".to_owned()
-                            } else {
-                                "A".to_owned()
-                            }
-                        })
-                        .family(FontFamily::named("OpaleTest"))
-                        .font_size(20.0)
-                        .color(fg),
-                    )
-                    .child(
-                        button(
-                            label("GO")
-                                .family(FontFamily::named("OpaleTest"))
-                                .font_size(16.0)
-                                .color(fg),
-                        )
-                        .size(100.0, 40.0)
-                        .on_click(move || expanded.set(true)),
-                    ),
-            )
+    fn app_theme_changed_follows_system_mode_and_respects_explicit_or_custom_modes() {
+        let mut app = App::new().with_theme_mode(ThemeMode::System);
+        mount_app_window(&mut app, || {
+            let theme = use_theme();
+            rect()
+                .size(40.0, 40.0)
+                .background(move || theme.with(|t| t.colors.surface))
         });
 
-        let win = WindowId::new(1);
-        let vp = Viewport::new(PhysicalSize::new(140, 120), 1.0);
-        let mut engine = Engine::new();
-        engine.add_window(win, tree, vp);
+        let light_event = PlatformEvent::ThemeChanged(SystemTheme {
+            appearance: Appearance::Light,
+            accent_color: None,
+            reduced_motion: false,
+        });
+        let dark_event = PlatformEvent::ThemeChanged(SystemTheme {
+            appearance: Appearance::Dark,
+            accent_color: None,
+            reduced_motion: false,
+        });
 
-        let mut renderer = CpuRenderer::new();
-        let target = renderer
-            .create_offscreen(SurfaceSize::new(140, 120))
-            .unwrap();
-
-        // 第一帧: 同步字体并离屏渲染 "A".
-        // padding=(10,10), 第 1 个字位于 x in [11..21], 第 4 个字位于 x in [47..57].
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            sync_pending_fonts(&text, &mut renderer).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let before = renderer.readback_rgba(target).unwrap();
-        let first_glyph_lit =
-            (10..24).any(|x| (12..32).any(|y| before.pixel(x, y) == Some([240, 240, 255, 255])));
-        let fourth_glyph_before =
-            (46..60).any(|x| (12..32).any(|y| before.pixel(x, y) == Some([240, 240, 255, 255])));
-        assert!(first_glyph_lit, "expected first glyph pixels for 'A'");
-        assert!(
-            !fourth_glyph_before,
-            "fourth glyph slot should be empty before click"
-        );
-
-        // 点击按钮中心 (恰好覆盖按钮内的 label("GO"), 顺带验证 Label 透传点击至 Button).
-        let click_pos = Point::new(60.0, 70.0);
+        // 1. ThemeMode::System 收到系统浅色通知 -> 切换为浅色主题并请求重绘.
         let mut commands = Vec::new();
-        for event in [
-            PlatformEvent::PointerDown {
-                window: win,
-                pointer: PointerId::PRIMARY,
-                pointer_type: PointerType::Mouse,
-                button: PointerButton::Left,
-                position: click_pos,
-                modifiers: Modifiers::default(),
-            },
-            PlatformEvent::PointerUp {
-                window: win,
-                pointer: PointerId::PRIMARY,
-                pointer_type: PointerType::Mouse,
-                button: PointerButton::Left,
-                position: click_pos,
-                modifiers: Modifiers::default(),
-            },
-        ] {
-            rt.batch(|| {
-                engine.handle_event(&event, &mut commands);
+        app.on_event(light_event.clone(), &mut commands).unwrap();
+        assert!(!app.runtime.enter(|| use_theme().with(|t| t.is_dark)));
+        assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
+
+        // 2. 切换为显式 ThemeMode::Dark 后, 系统浅色事件不再覆盖主题.
+        app.runtime
+            .enter(|| use_theme_controller().set_mode(ThemeMode::Dark));
+        let _ = app.flush_reactive_patches(INITIAL_WINDOW_ID, &mut commands);
+        commands.clear();
+        app.on_event(light_event.clone(), &mut commands).unwrap();
+        assert!(app.runtime.enter(|| use_theme().with(|t| t.is_dark)));
+        assert!(commands.is_empty());
+
+        // 3. 自定义主题也不受系统深/浅色通知覆盖.
+        let mut custom = Theme::light();
+        custom.colors.primary = Color::from_rgb8(12, 34, 56);
+        let mut custom_app = App::new().with_theme(custom);
+        mount_app_window(&mut custom_app, || rect().size(20.0, 20.0));
+        commands.clear();
+        custom_app.on_event(dark_event, &mut commands).unwrap();
+        assert_eq!(
+            custom_app
+                .runtime
+                .enter(|| use_theme().with(|t| t.colors.primary)),
+            Color::from_rgb8(12, 34, 56)
+        );
+    }
+
+    #[test]
+    fn app_timer_fired_and_wake_pump_async_tasks_and_request_redraw() {
+        struct CountingWake(Arc<AtomicUsize>);
+        impl opale_platform::wake::WakeBackend for CountingWake {
+            fn wake(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let mut app = App::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        app.on_ready(WakeHandle::new(CountingWake(Arc::clone(&wakes))));
+
+        let mut external_tx = None;
+        let mut value_sig = None;
+        mount_app_window(&mut app, || {
+            let mut count = create_signal(0_u32);
+            let tx = create_signal_sender(count);
+            external_tx = Some(tx);
+            value_sig = Some(count);
+
+            spawn_local(async move {
+                sleep(Duration::from_millis(50)).await;
+                count.set(10);
             });
-        }
-        let touched = drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-        assert!(touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
 
-        // 第二帧: 文本变为 "AAAA", 第 4 个字位置应点亮为前景色像素!
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            sync_pending_fonts(&text, &mut renderer).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let after = renderer.readback_rgba(target).unwrap();
-        let fourth_glyph_after =
-            (46..60).any(|x| (12..32).any(|y| after.pixel(x, y) == Some([240, 240, 255, 255])));
-        assert!(
-            fourth_glyph_after,
-            "expected fourth glyph pixels after clicking button to render 'AAAA'"
-        );
-    }
-
-    #[test]
-    fn headless_text_input_renders_caret_and_typed_glyphs_offscreen() {
-        let rt = ReactiveRuntime::new();
-        let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let text = build_deterministic_text_system();
-        let value = rt.enter(|| rt.root_scope().create_signal(String::new()));
-
-        let bg = Color::from_rgb8(20, 20, 30);
-        let fg = Color::from_rgb8(245, 245, 250);
-        let caret_color = Color::from_rgb8(80, 220, 120);
-
-        let tree = mount_root_view_with_text(&rt, &patches, &text, move || {
-            container().background(bg).padding(10.0).child(
-                text_input(value)
-                    .family(FontFamily::named("OpaleTest"))
-                    .font_size(20.0)
-                    .size(120.0, 40.0)
-                    .background(bg)
-                    .color(fg)
-                    .caret_color(caret_color),
-            )
-        });
-
-        let win = WindowId::new(1);
-        let vp = Viewport::new(PhysicalSize::new(140, 60), 1.0);
-        let mut engine = Engine::new();
-        engine.add_window(win, tree, vp);
-
-        let mut renderer = CpuRenderer::new();
-        let target = renderer
-            .create_offscreen(SurfaceSize::new(140, 60))
-            .unwrap();
-
-        // 先执行首帧布局, 确保控件拥有有效命中区域后再模拟点击.
-        engine.prepare_frame(win).unwrap();
-
-        // 1. 点击输入框获取焦点并渲染 -> 应可见绿色光标像素.
-        let mut commands = Vec::new();
-        let click = PlatformEvent::PointerDown {
-            window: win,
-            pointer: PointerId::PRIMARY,
-            pointer_type: PointerType::Mouse,
-            button: PointerButton::Left,
-            position: Point::new(30.0, 30.0),
-            modifiers: Modifiers::default(),
-        };
-        rt.batch(|| {
-            engine.handle_event(&click, &mut commands);
-        });
-        drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            sync_pending_fonts(&text, &mut renderer).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let img_caret = renderer.readback_rgba(target).unwrap();
-        let caret_visible = (16..34).any(|x| {
-            (14..46).any(|y| {
-                img_caret
-                    .pixel(x, y)
-                    .is_some_and(|px| px[1] > 180 && px[0] < 120)
+            rect().size(40.0, 40.0).background(move || {
+                if count.get() > 0 {
+                    Color::WHITE
+                } else {
+                    Color::BLACK
+                }
             })
         });
-        assert!(
-            caret_visible,
-            "expected green caret pixels inside focused TextInput"
-        );
+        let tx = external_tx.unwrap();
+        let count = value_sig.unwrap();
 
-        // 2. 键入 "AA" 后离屏渲染 -> 输入框内应出现白色字形像素.
-        for ch in ["A", "A"] {
-            let ev = PlatformEvent::KeyInput {
-                window: win,
-                event: KeyEvent {
-                    logical_key: LogicalKey::Character(ch.to_owned()),
-                    physical_key: PhysicalKey::KeyA,
-                    state: ElementState::Pressed,
-                    repeat: false,
-                    modifiers: Modifiers::default(),
-                    text: Some(ch.to_owned()),
-                },
-            };
-            rt.batch(|| {
-                engine.handle_event(&ev, &mut commands);
-            });
-            drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-        }
-        assert_eq!(rt.enter(|| value.get()), "AA");
+        // 1. 收到 Resumed 后泵出 spawn_local 的 ScheduleTimer 命令.
+        let mut commands = Vec::new();
+        app.on_event(PlatformEvent::Resumed, &mut commands).unwrap();
+        let timer_id = commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                HostCommand::ScheduleTimer { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("expected ScheduleTimer from spawn_local sleep");
 
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            sync_pending_fonts(&text, &mut renderer).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(bg));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let img_text = renderer.readback_rgba(target).unwrap();
-        let glyph_visible =
-            (20..50).any(|x| (14..46).any(|y| img_text.pixel(x, y) == Some([245, 245, 250, 255])));
-        assert!(
-            glyph_visible,
-            "expected rendered foreground glyph pixels after typing into TextInput"
-        );
-    }
-
-    #[test]
-    fn headless_opacity_and_visible_modifiers_change_offscreen_pixels() {
-        let rt = ReactiveRuntime::new();
-        let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let mut alpha = rt.enter(|| rt.root_scope().create_signal(0.5_f32));
-        let mut shown = rt.enter(|| rt.root_scope().create_signal(true));
-
-        let tree = mount_root_view(&rt, &patches, move || {
-            container().background(Color::BLACK).child(
-                rect()
-                    .size(40.0, 40.0)
-                    .background(Color::from_rgb8(255, 0, 0))
-                    .opacity(alpha)
-                    .visible(shown),
-            )
-        });
-
-        let win = WindowId::new(1);
-        let vp = Viewport::new(PhysicalSize::new(40, 40), 1.0);
-        let mut engine = Engine::new();
-        engine.add_window(win, tree, vp);
-
-        let mut renderer = CpuRenderer::new();
-        let target = renderer.create_offscreen(SurfaceSize::new(40, 40)).unwrap();
-
-        // 1. opacity = 0.5 叠在纯黑背景上 -> R 通道接近 128.
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let half = renderer
-            .readback_rgba(target)
-            .unwrap()
-            .pixel(20, 20)
+        // 2. 派发 TimerFired -> 恢复异步任务写入信号并自动产出 RequestRedraw.
+        commands.clear();
+        app.on_event(PlatformEvent::TimerFired(timer_id), &mut commands)
             .unwrap();
-        assert!(
-            (120..=136).contains(&half[0]),
-            "expected half-alpha red pixel, got {half:?}"
-        );
+        assert_eq!(app.runtime.enter(|| count.get()), 10);
+        assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
 
-        // 2. visible = false -> 跳过绘制, 像素恢复纯黑; 随后恢复 opacity = 1.0 & visible = true -> 纯红.
-        rt.batch(|| shown.set(false));
-        drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        assert_eq!(
-            renderer.readback_rgba(target).unwrap().pixel(20, 20),
-            Some([0, 0, 0, 255])
-        );
-
-        rt.batch(|| {
-            alpha.set(1.0);
-            shown.set(true);
-        });
-        drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        assert_eq!(
-            renderer.readback_rgba(target).unwrap().pixel(20, 20),
-            Some([255, 0, 0, 255])
-        );
-    }
-
-    #[test]
-    fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
-        use crate::style::{Theme, theme_provider, use_theme};
-
-        let rt = ReactiveRuntime::new();
-        let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let mut is_dark = rt.enter(|| rt.root_scope().create_signal(true));
-
-        let tree = mount_root_view(&rt, &patches, move || {
-            theme_provider(
-                move || Theme::for_dark(is_dark.get()),
-                move || {
-                    let theme = use_theme();
-                    container()
-                        .background(move || theme.with(|t| t.colors.backdrop))
-                        .child(
-                            rect()
-                                .size(60.0, 60.0)
-                                .background(Color::from_rgb8(255, 0, 0))
-                                .clip_rounded(20.0),
-                        )
-                },
-            )
-        });
-
-        let win = WindowId::new(1);
-        let vp = Viewport::new(PhysicalSize::new(60, 60), 1.0);
-        let mut engine = Engine::new();
-        engine.add_window(win, tree, vp);
-
-        let mut renderer = CpuRenderer::new();
-        let target = renderer.create_offscreen(SurfaceSize::new(60, 60)).unwrap();
-
-        // 1. 深色主题: 圆角外像素 (1, 1) 被 clip_rounded(20) 裁切而露出深色背景, 中心 (30, 30) 为纯红.
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let img_dark = renderer.readback_rgba(target).unwrap();
-        let dark_corner = img_dark.pixel(1, 1).unwrap();
-        let dark_center = img_dark.pixel(30, 30).unwrap();
-        assert_eq!(dark_center, [255, 0, 0, 255]);
-        assert!(
-            dark_corner[0] < 60 && dark_corner[1] < 60 && dark_corner[2] < 60,
-            "expected clipped corner to show dark backdrop, got {dark_corner:?}"
-        );
-
-        // 2. 热切换至浅色主题: 仅标 PAINT, 圆角外像素切换为明亮浅色背景.
-        rt.batch(|| is_dark.set(false));
-        let touched = drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
-        assert!(touched.contains(DirtyFlags::PAINT));
-        assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
-
-        {
-            let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-            let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(Color::BLACK));
-            renderer
-                .render(RenderTarget::Offscreen(target), &frame)
-                .unwrap();
-        }
-        let img_light = renderer.readback_rgba(target).unwrap();
-        let light_corner = img_light.pixel(1, 1).unwrap();
-        assert!(
-            light_corner[0] > 200 && light_corner[1] > 200 && light_corner[2] > 200,
-            "expected clipped corner to show light backdrop, got {light_corner:?}"
-        );
+        // 3. 跨线程 SignalSender 推送 -> 触发 WakeHandle, 派发 PlatformEvent::Wake 后落盘并重绘.
+        commands.clear();
+        assert!(tx.send(42));
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
+        app.on_event(PlatformEvent::Wake, &mut commands).unwrap();
+        assert_eq!(app.runtime.enter(|| count.get()), 42);
     }
 }

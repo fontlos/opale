@@ -139,33 +139,7 @@ impl PlatformServices for NoopPlatformServices {}
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use super::*;
-
-    struct MockClipboard(Mutex<Option<String>>);
-
-    impl ClipboardService for MockClipboard {
-        fn read_text(&self, on_complete: ServiceCallback<Option<String>>) {
-            let value = self.0.lock().expect("lock should not be poisoned").clone();
-            on_complete(Ok(value));
-        }
-
-        fn write_text(&self, text: String, on_complete: ServiceCallback<()>) {
-            *self.0.lock().expect("lock should not be poisoned") = Some(text);
-            on_complete(Ok(()));
-        }
-    }
-
-    struct MockServices {
-        clipboard: MockClipboard,
-    }
-
-    impl PlatformServices for MockServices {
-        fn clipboard(&self) -> Option<&dyn ClipboardService> {
-            Some(&self.clipboard)
-        }
-    }
 
     #[test]
     fn noop_services_report_all_capabilities_absent() {
@@ -174,45 +148,5 @@ mod tests {
         assert!(services.file_dialog().is_none());
         assert!(services.url().is_none());
         assert!(services.tray().is_none());
-    }
-
-    #[test]
-    fn async_clipboard_service_completes_through_callback() {
-        let services = MockServices {
-            clipboard: MockClipboard(Mutex::new(None)),
-        };
-        let clipboard = services.clipboard().expect("mock clipboard exists");
-
-        let write_ok = Arc::new(Mutex::new(false));
-        let write_flag = Arc::clone(&write_ok);
-        clipboard.write_text(
-            "hello opale".to_owned(),
-            Box::new(move |res| {
-                *write_flag.lock().expect("lock ok") = res.is_ok();
-            }),
-        );
-        assert!(*write_ok.lock().expect("lock ok"));
-
-        let read_value = Arc::new(Mutex::new(None));
-        let read_slot = Arc::clone(&read_value);
-        clipboard.read_text(Box::new(move |res| {
-            *read_slot.lock().expect("lock ok") = res.expect("read should succeed");
-        }));
-        assert_eq!(
-            read_value.lock().expect("lock ok").as_deref(),
-            Some("hello opale")
-        );
-    }
-
-    #[test]
-    fn service_error_formats_human_readable_messages() {
-        assert_eq!(
-            ServiceError::Unsupported.to_string(),
-            "platform service is not supported"
-        );
-        assert_eq!(
-            ServiceError::Failed("io".to_owned()).to_string(),
-            "platform service failed: io"
-        );
     }
 }

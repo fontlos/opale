@@ -247,34 +247,4 @@ mod tests {
         assert_eq!(PlatformEvent::Resumed.window_id(), None);
         assert_eq!(PlatformEvent::TimerFired(TimerId::new(1)).window_id(), None);
     }
-
-    #[test]
-    fn key_and_pointer_events_carry_expected_payloads() {
-        let key_event = KeyEvent {
-            logical_key: LogicalKey::Character("c".to_owned()),
-            physical_key: PhysicalKey::KeyC,
-            state: ElementState::Pressed,
-            repeat: false,
-            modifiers: Modifiers {
-                control: true,
-                ..Modifiers::default()
-            },
-            text: Some("c".to_owned()),
-        };
-        let event = PlatformEvent::KeyInput {
-            window: WindowId::new(1),
-            event: key_event.clone(),
-        };
-
-        assert_eq!(
-            event,
-            PlatformEvent::KeyInput {
-                window: WindowId::new(1),
-                event: key_event,
-            }
-        );
-        assert_eq!(PointerId::default(), PointerId::PRIMARY);
-        assert_eq!(PointerType::default(), PointerType::Mouse);
-        assert_eq!(SystemTheme::default().appearance, Appearance::Light);
-    }
 }

@@ -300,23 +300,73 @@ mod tests {
     fn maps_pointer_coordinates_and_tracks_last_position_for_clicks() {
         let win = WindowId::new(1);
         let mut state = input_state(2.0);
-        state.cursor_position = Point::new(15.0, 25.0);
 
-        // 直接校验缩放后的滚轮和手势事件沿用缓存的光标位置.
+        // 1. CursorMoved 按 2x DPI 缩放为逻辑坐标 (15, 25) 并缓存在 state.cursor_position.
+        let moved = WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: PhysicalPosition::new(30.0, 50.0),
+        };
+        assert_eq!(
+            map_window_event(win, &moved, &mut state),
+            Some(PlatformEvent::PointerMove {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                position: Point::new(15.0, 25.0),
+                modifiers: Modifiers::default(),
+            })
+        );
+        assert_eq!(state.cursor_position, Point::new(15.0, 25.0));
+
+        // 2. MouseInput 按下/抬起复用最新缓存逻辑坐标 (15, 25).
+        let press = WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: WinitElementState::Pressed,
+            button: MouseButton::Left,
+        };
+        assert_eq!(
+            map_window_event(win, &press, &mut state),
+            Some(PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(15.0, 25.0),
+                modifiers: Modifiers::default(),
+            })
+        );
+
+        let release = WindowEvent::MouseInput {
+            device_id: winit::event::DeviceId::dummy(),
+            state: WinitElementState::Released,
+            button: MouseButton::Left,
+        };
+        assert_eq!(
+            map_window_event(win, &release, &mut state),
+            Some(PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(15.0, 25.0),
+                modifiers: Modifiers::default(),
+            })
+        );
+
+        // 3. MouseWheel 按缩放因子归一化像素增量并沿用缓存坐标.
         let scroll = WindowEvent::MouseWheel {
             device_id: winit::event::DeviceId::dummy(),
             delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(20.0, -40.0)),
             phase: TouchPhase::Moved,
         };
-        let mapped = map_window_event(win, &scroll, &mut state).expect("scroll should map");
         assert_eq!(
-            mapped,
-            PlatformEvent::Scroll {
+            map_window_event(win, &scroll, &mut state),
+            Some(PlatformEvent::Scroll {
                 window: win,
                 position: Point::new(15.0, 25.0),
                 delta: ScrollDelta::Pixels { x: 10.0, y: -20.0 },
                 modifiers: Modifiers::default(),
-            }
+            })
         );
     }
 

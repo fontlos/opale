@@ -57,3 +57,18 @@ impl Error for RenderError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_error_is_send_sync_and_preserves_backend_source() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<RenderError>();
+
+        let error = RenderError::backend(std::io::Error::other("boom"));
+        assert!(Error::source(&error).is_some());
+        assert!(error.to_string().contains("boom"));
+    }
+}

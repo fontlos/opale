@@ -160,6 +160,16 @@ impl Widget for Recorder {
                     .borrow_mut()
                     .push(format!("{}:win_blur", self.name));
             }
+            UiEvent::Scroll { .. } => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:{phase}:scroll", self.name));
+            }
+            UiEvent::PinchZoom { .. } => {
+                self.log
+                    .borrow_mut()
+                    .push(format!("{}:{phase}:pinch", self.name));
+            }
             _ => {}
         }
     }
@@ -521,6 +531,19 @@ fn opacity_wraps_child_fragment_in_layer_and_skips_zero() {
             DrawOp::PopLayer
         ] if (layer.opacity - 0.5).abs() < 1e-6
     ));
+
+    // opacity = 0.0 时完全跳过子节点与图层录制.
+    let mut zero_tree = UiTree::new(Opacity::new(0.0));
+    let _child = zero_tree
+        .add_child(
+            zero_tree.root_id(),
+            Rectangle::new(Color::WHITE).size(20.0, 20.0),
+        )
+        .expect("root exists");
+    zero_tree.layout(viewport(40, 40));
+    let mut zero_scene = Scene::new();
+    zero_tree.paint(&mut zero_scene);
+    assert!(zero_scene.is_empty());
 }
 
 #[test]
@@ -1130,5 +1153,165 @@ fn cached_layout_hit_preserves_world_origins_without_relayout() {
     assert_eq!(
         tree.rect(leaf),
         Some(kurbo::Rect::new(25.0, 10.0, 55.0, 30.0))
+    );
+}
+
+#[test]
+fn shift_tab_traverses_focus_in_reverse_order() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Flex::row());
+    let first = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("first", Rc::clone(&log))
+                .with_size(30.0, 20.0)
+                .focusable(),
+        )
+        .expect("root exists");
+    let second = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("second", Rc::clone(&log))
+                .with_size(30.0, 20.0)
+                .focusable(),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+    let shift_tab = PlatformEvent::KeyInput {
+        window: win(),
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Tab),
+            physical_key: PhysicalKey::Tab,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            text: None,
+        },
+    };
+
+    // 无焦点时按 Shift+Tab 应回绕聚焦最后一个可聚焦节点, 再按一次回到第一个.
+    assert!(tree.dispatch_event(win(), vp, &shift_tab, &mut commands));
+    assert_eq!(tree.focused(), Some(second));
+    assert!(tree.dispatch_event(win(), vp, &shift_tab, &mut commands));
+    assert_eq!(tree.focused(), Some(first));
+    assert!(tree.dispatch_event(win(), vp, &shift_tab, &mut commands));
+    assert_eq!(tree.focused(), Some(second));
+}
+
+#[test]
+fn remove_subtree_clears_focus_capture_and_hover_references() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Stack::new());
+    let branch = tree
+        .add_child(tree.root_id(), Stack::new())
+        .expect("root exists");
+    let leaf = tree
+        .add_child(
+            branch,
+            Recorder::new("leaf", Rc::clone(&log))
+                .with_size(40.0, 40.0)
+                .focusable()
+                .capture_on_down(),
+        )
+        .expect("branch exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerMove {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PointerDown {
+            window: win(),
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(10.0, 10.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    tree.set_focus(win(), &vp, Some(leaf), &mut commands);
+    assert_eq!(tree.focused(), Some(leaf));
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), Some(leaf));
+    assert!(tree.hovered_path().contains(&leaf));
+
+    // 移除祖先分支应彻底清理焦点, 指针捕获与悬停路径中的悬空 NodeId.
+    assert!(tree.remove_subtree(branch));
+    assert_eq!(tree.focused(), None);
+    assert_eq!(tree.pointer_capture(PointerId::PRIMARY), None);
+    assert!(!tree.hovered_path().contains(&leaf));
+    assert!(!tree.hovered_path().contains(&branch));
+}
+
+#[test]
+fn scroll_and_pinch_zoom_route_to_hit_target_and_bubble() {
+    use opale_platform::event::ScrollDelta;
+
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut tree = UiTree::new(Recorder::new("root", Rc::clone(&log)));
+    let _leaf = tree
+        .add_child(
+            tree.root_id(),
+            Recorder::new("leaf", Rc::clone(&log)).with_size(40.0, 40.0),
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut commands = Vec::new();
+
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::Scroll {
+            window: win(),
+            position: Point::new(10.0, 10.0),
+            delta: ScrollDelta::Pixels { x: 0.0, y: -16.0 },
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    tree.dispatch_event(
+        win(),
+        vp,
+        &PlatformEvent::PinchZoom {
+            window: win(),
+            position: Point::new(10.0, 10.0),
+            delta: 0.25,
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+
+    assert_eq!(
+        *log.borrow(),
+        vec![
+            "root:cap:scroll",
+            "leaf:tgt:scroll",
+            "root:bub:scroll",
+            "root:cap:pinch",
+            "leaf:tgt:pinch",
+            "root:bub:pinch",
+        ]
     );
 }

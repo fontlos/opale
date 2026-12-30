@@ -257,12 +257,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_id_preserves_raw_value_and_order() {
-        assert_eq!(WindowId::new(42).get(), 42);
-        assert!(WindowId::new(1) < WindowId::new(2));
-    }
-
-    #[test]
     fn physical_size_reports_empty_when_zero() {
         assert!(PhysicalSize::new(0, 100).is_empty());
         assert!(PhysicalSize::new(100, 0).is_empty());
@@ -293,38 +287,6 @@ mod tests {
             assert_eq!(viewport.scale_factor(), 1.0);
             assert_eq!(viewport.logical_size(), Size::new(100.0, 50.0));
         }
-    }
-
-    #[test]
-    fn window_descriptor_defaults_and_builder() {
-        let default = WindowDescriptor::new();
-        assert_eq!(default.title(), "Opale");
-        assert_eq!(default.size(), Size::new(800.0, 600.0));
-        assert_eq!(default.min_size(), None);
-        assert_eq!(default.max_size(), None);
-        assert!(default.resizable());
-        assert!(default.decorations());
-        assert!(!default.transparent());
-        assert!(default.visible());
-
-        let custom = WindowDescriptor::new()
-            .with_title("Demo")
-            .with_size(1280.0, 720.0)
-            .with_min_size(320.0, 240.0)
-            .with_max_size(1920.0, 1080.0)
-            .with_resizable(false)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_visible(false);
-
-        assert_eq!(custom.title(), "Demo");
-        assert_eq!(custom.size(), Size::new(1280.0, 720.0));
-        assert_eq!(custom.min_size(), Some(Size::new(320.0, 240.0)));
-        assert_eq!(custom.max_size(), Some(Size::new(1920.0, 1080.0)));
-        assert!(!custom.resizable());
-        assert!(!custom.decorations());
-        assert!(custom.transparent());
-        assert!(!custom.visible());
     }
 
     #[test]

@@ -20,9 +20,8 @@ use crate::mount::{
     mount_root_view_with_text,
 };
 
-// 构造纯内存确定性 ASCII TrueType 字体 ("OpaleTest", 1000 UPEM, 可见字符 600 宽),
-// 供 views::tests 与 app::tests 共享, 无 OS 系统字体依赖.
-pub(crate) fn build_deterministic_text_system() -> SharedTextSystem {
+// 构造纯内存确定性 ASCII TrueType 字体 ("OpaleTest", 1000 UPEM, 可见字符 600 宽), 无 OS 系统字体依赖.
+fn build_deterministic_text_system() -> SharedTextSystem {
     const NUM_GLYPHS: u16 = 96;
 
     let mut head = Vec::with_capacity(54);
@@ -1727,4 +1726,203 @@ fn reactive_shadow_updates_paint_only_on_theme_switch() {
         _ => None,
     });
     assert_eq!(light_shadow, Some(Theme::light().colors.shadow));
+}
+
+#[test]
+fn button_drag_outside_cancels_click_repeat_keys_ignored_and_foreground_propagates() {
+    use opale_scene::{Brush, DrawOp, Scene};
+
+    use crate::style::Theme;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let clicks = Rc::new(Cell::new(0_usize));
+    let clicks_cb = Rc::clone(&clicks);
+    let mut disabled = rt.enter(|| create_signal(false));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        container()
+            .align(opale_core::layout::Alignment::TOP_LEFT)
+            .child(
+                button(
+                    label("Save")
+                        .family(FontFamily::named("OpaleTest"))
+                        .font_size(14.0),
+                )
+                .primary()
+                .size(100.0, 40.0)
+                .on_click(move || clicks_cb.set(clicks_cb.get() + 1))
+                .disabled(disabled),
+            )
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let mut commands = Vec::new();
+
+    // 1. Primary 按钮内部未显式着色的 Label 应自动继承 on_primary 前景色.
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    let mut ops = Vec::new();
+    collect_leaf_draw_ops(scene.ops(), &mut ops);
+    let glyph_color = ops.iter().find_map(|op| match op {
+        DrawOp::DrawGlyphRun {
+            brush: Brush::Solid(c),
+            ..
+        } => Some(*c),
+        _ => None,
+    });
+    assert_eq!(glyph_color, Some(Theme::dark().colors.on_primary));
+
+    // 2. 按钮内按下后拖出外部松开 -> 不触发 on_click, 但按钮仍获得了焦点.
+    let down_inside = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(20.0, 20.0),
+        modifiers: Modifiers::default(),
+    };
+    let up_outside = PlatformEvent::PointerUp {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(180.0, 80.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| {
+        tree.dispatch_event(win, vp(), &down_inside, &mut commands);
+        tree.dispatch_event(win, vp(), &up_outside, &mut commands);
+    });
+    assert_eq!(clicks.get(), 0);
+    assert!(tree.focused().is_some());
+
+    // 3. 长按重复触发的 Enter / Space (repeat = true) 不得重复触发 on_click.
+    for (logical, physical) in [
+        (LogicalKey::Named(NamedKey::Enter), PhysicalKey::Enter),
+        (LogicalKey::Named(NamedKey::Space), PhysicalKey::Space),
+    ] {
+        let repeat_key = PlatformEvent::KeyInput {
+            window: win,
+            event: KeyEvent {
+                logical_key: logical,
+                physical_key: physical,
+                state: ElementState::Pressed,
+                repeat: true,
+                modifiers: Modifiers::default(),
+                text: None,
+            },
+        };
+        rt.batch(|| tree.dispatch_event(win, vp(), &repeat_key, &mut commands));
+    }
+    assert_eq!(clicks.get(), 0);
+
+    // 4. 禁用后子 Label 前景色切换为 text_disabled.
+    rt.batch(|| disabled.set(true));
+    drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    let mut disabled_scene = Scene::new();
+    tree.paint(&mut disabled_scene);
+    let mut disabled_ops = Vec::new();
+    collect_leaf_draw_ops(disabled_scene.ops(), &mut disabled_ops);
+    let disabled_glyph_color = disabled_ops.iter().find_map(|op| match op {
+        DrawOp::DrawGlyphRun {
+            brush: Brush::Solid(c),
+            ..
+        } => Some(*c),
+        _ => None,
+    });
+    assert_eq!(
+        disabled_glyph_color,
+        Some(Theme::dark().colors.text_disabled)
+    );
+}
+
+#[test]
+fn text_input_horizontal_scroll_and_multibyte_utf8_navigation() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let value = rt.enter(|| create_signal("a你😀b".to_owned()));
+
+    // 窄输入框 (60px 宽, 内宽 36px) 触发水平滚动; 同时验证多字节 UTF-8 字符边界导航.
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        container()
+            .align(opale_core::layout::Alignment::TOP_LEFT)
+            .child(
+                text_input(value)
+                    .family(FontFamily::named("OpaleTest"))
+                    .font_size(16.0)
+                    .size(60.0, 34.0),
+            )
+    });
+
+    let win = WindowId::new(1);
+    tree.layout(vp());
+    let mut commands = Vec::new();
+
+    // 点击聚焦并移动至末尾 (End), 再依次左移跨过 'b' / '😀' / '你', 删除 '😀'.
+    let click = PlatformEvent::PointerDown {
+        window: win,
+        pointer: PointerId::PRIMARY,
+        pointer_type: PointerType::Mouse,
+        button: PointerButton::Left,
+        position: Point::new(50.0, 17.0),
+        modifiers: Modifiers::default(),
+    };
+    rt.batch(|| tree.dispatch_event(win, vp(), &click, &mut commands));
+
+    let press_named = |named: NamedKey| PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(named),
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+
+    for ev in [
+        press_named(NamedKey::End),
+        press_named(NamedKey::ArrowLeft),
+        press_named(NamedKey::Backspace),
+        press_named(NamedKey::Home),
+        press_named(NamedKey::Delete),
+    ] {
+        rt.batch(|| tree.dispatch_event(win, vp(), &ev, &mut commands));
+        drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    }
+    assert_eq!(rt.enter(|| value.get()), "你b");
+
+    // 连续追加超出可视宽度的 ASCII 文本, 验证 IME 区域坐标始终被夹紧在输入框可视范围内 (触发水平滚动).
+    commands.clear();
+    for _ in 0..10 {
+        let ev = PlatformEvent::KeyInput {
+            window: win,
+            event: KeyEvent {
+                logical_key: LogicalKey::Character("W".to_owned()),
+                physical_key: PhysicalKey::KeyW,
+                state: ElementState::Pressed,
+                repeat: false,
+                modifiers: Modifiers::default(),
+                text: Some("W".to_owned()),
+            },
+        };
+        rt.batch(|| tree.dispatch_event(win, vp(), &ev, &mut commands));
+    }
+    let last_ime_area = commands
+        .iter()
+        .rev()
+        .find_map(|cmd| match cmd {
+            HostCommand::SetImeArea { area, .. } => Some(*area),
+            _ => None,
+        })
+        .expect("expected SetImeArea after typing");
+    assert!(
+        last_ime_area.x0 >= 12.0 && last_ime_area.x0 <= 48.0,
+        "expected scrolled caret x to stay inside [12..48], got {last_ime_area:?}"
+    );
 }

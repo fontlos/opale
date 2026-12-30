@@ -293,18 +293,6 @@ fn unknown_targets_are_reported() {
     ));
 }
 
-#[test]
-fn render_error_is_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<RenderError>();
-}
-
-#[test]
-fn renderer_error_source_is_preserved() {
-    let error = RenderError::backend(std::io::Error::other("boom"));
-    assert!(std::error::Error::source(&error).is_some());
-}
-
 // 构造最小合法 TrueType 字体 (1000 UPEM):
 // - glyph 0 (.notdef): 空轮廓
 // - glyph 1: 实心矩形 [100..900, 0..800] (Y 向上)

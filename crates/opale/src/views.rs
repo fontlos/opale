@@ -12,7 +12,7 @@ mod layout;
 mod text_input;
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 pub use button::{Button, ButtonVariant, button};
 pub use container::{Container, container, rect};

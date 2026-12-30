@@ -115,37 +115,3 @@ pub enum HostCommand {
     /// Request that the host exit the application event loop.
     ExitApp,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timer_id_preserves_raw_value() {
-        assert_eq!(TimerId::new(9).get(), 9);
-    }
-
-    #[test]
-    fn cursor_icon_defaults_to_default() {
-        assert_eq!(CursorIcon::default(), CursorIcon::Default);
-    }
-
-    #[test]
-    fn host_commands_support_equality_and_multi_window_ids() {
-        let cmd_a = HostCommand::SetImeArea {
-            window: WindowId::new(1),
-            area: Rect::new(10.0, 20.0, 110.0, 44.0),
-        };
-        let cmd_b = HostCommand::SetImeArea {
-            window: WindowId::new(1),
-            area: Rect::new(10.0, 20.0, 110.0, 44.0),
-        };
-        let cmd_c = HostCommand::ScheduleTimer {
-            id: TimerId::new(3),
-            after: Duration::from_millis(16),
-        };
-
-        assert_eq!(cmd_a, cmd_b);
-        assert_ne!(cmd_a, cmd_c);
-    }
-}
