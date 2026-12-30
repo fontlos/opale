@@ -10,6 +10,7 @@ mod blocking;
 mod executor;
 mod queue;
 mod resource;
+mod runner;
 mod runtime;
 mod sender;
 mod timer;

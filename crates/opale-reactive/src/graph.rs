@@ -78,12 +78,14 @@ pub(crate) struct MemoNode {
     pub(crate) compute: Rc<RefCell<dyn MemoCompute>>,
 }
 
+pub(crate) type EffectCallback = Rc<RefCell<dyn FnMut()>>;
+
 pub(crate) struct EffectNode {
     pub(crate) owner_scope: SlotKey,
     pub(crate) order: u64,
     pub(crate) state: NodeState,
     pub(crate) dependencies: Vec<(SourceKey, u64)>,
-    pub(crate) callback: Rc<RefCell<dyn FnMut()>>,
+    pub(crate) callback: EffectCallback,
 }
 
 /// Dependency edges, memo/effect arenas, and micro-queue scheduling state.
@@ -127,7 +129,7 @@ impl DepGraph {
     pub(crate) fn insert_effect(
         &mut self,
         owner_scope: SlotKey,
-        callback: Rc<RefCell<dyn FnMut()>>,
+        callback: EffectCallback,
     ) -> SlotKey {
         let order = self.next_effect_order;
         self.next_effect_order = self.next_effect_order.wrapping_add(1);
@@ -195,51 +197,59 @@ impl DepGraph {
     /// Push phase: mark direct dependents `Dirty`, transitive dependents `Check`,
     /// and enqueue reached effects without running any user code yet.
     pub(crate) fn propagate_dirty(&mut self, source: SourceKey) {
-        let Some(direct_subs) = self.subscribers.get(&source).cloned() else {
+        let Some(direct_subs) = self.subscribers.get(&source) else {
             return;
         };
-
-        for sub in direct_subs {
-            self.mark_observer(sub, NodeState::Dirty);
+        if direct_subs.is_empty() {
+            return;
         }
+        let mut worklist: Vec<(ObserverKey, NodeState)> = direct_subs
+            .iter()
+            .copied()
+            .map(|sub| (sub, NodeState::Dirty))
+            .collect();
+        self.mark_worklist(&mut worklist);
     }
 
-    pub(crate) fn mark_observer(&mut self, observer: ObserverKey, target_state: NodeState) {
-        match observer {
-            ObserverKey::Memo(key) => {
-                let Some(memo) = self.memos.get_mut(key) else {
-                    return;
-                };
-                // 只允许 Clean -> Check -> Dirty 单向升级, 不降级已标 Dirty 的节点.
-                let upgraded = match (memo.state, target_state) {
-                    (NodeState::Dirty, _) => false,
-                    (NodeState::Check, NodeState::Check) => false,
-                    (NodeState::Clean, _) | (NodeState::Check, NodeState::Dirty) => {
-                        memo.state = target_state;
-                        true
-                    }
-                    (_, NodeState::Clean) => false,
-                };
-                if upgraded
-                    && let Some(downstream) = self.subscribers.get(&SourceKey::Memo(key)).cloned()
-                {
-                    for next in downstream {
-                        self.mark_observer(next, NodeState::Check);
+    pub(crate) fn mark_worklist(&mut self, worklist: &mut Vec<(ObserverKey, NodeState)>) {
+        // 显式栈迭代传播脏位, 避免深层派生图递归爆栈并减少每跳堆分配.
+        while let Some((observer, target_state)) = worklist.pop() {
+            match observer {
+                ObserverKey::Memo(key) => {
+                    let Some(memo) = self.memos.get_mut(key) else {
+                        continue;
+                    };
+                    // 只允许 Clean -> Check -> Dirty 单向升级, 不降级已标 Dirty 的节点.
+                    let upgraded = match (memo.state, target_state) {
+                        (NodeState::Dirty, _) => false,
+                        (NodeState::Check, NodeState::Check) => false,
+                        (NodeState::Clean, _) | (NodeState::Check, NodeState::Dirty) => {
+                            memo.state = target_state;
+                            true
+                        }
+                        (_, NodeState::Clean) => false,
+                    };
+                    if upgraded
+                        && let Some(downstream) = self.subscribers.get(&SourceKey::Memo(key))
+                    {
+                        for &next in downstream {
+                            worklist.push((next, NodeState::Check));
+                        }
                     }
                 }
-            }
-            ObserverKey::Effect(key) => {
-                let Some(effect) = self.effects.get_mut(key) else {
-                    return;
-                };
-                match (effect.state, target_state) {
-                    (NodeState::Dirty, _) => {}
-                    (NodeState::Clean, _) | (NodeState::Check, NodeState::Dirty) => {
-                        effect.state = target_state;
+                ObserverKey::Effect(key) => {
+                    let Some(effect) = self.effects.get_mut(key) else {
+                        continue;
+                    };
+                    match (effect.state, target_state) {
+                        (NodeState::Dirty, _) => {}
+                        (NodeState::Clean, _) | (NodeState::Check, NodeState::Dirty) => {
+                            effect.state = target_state;
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                    self.enqueue_effect(key);
                 }
-                self.enqueue_effect(key);
             }
         }
     }
@@ -256,10 +266,12 @@ impl DepGraph {
         self.memos.remove(key).map(|node| node.compute)
     }
 
-    pub(crate) fn remove_effect(&mut self, key: SlotKey) -> Option<Rc<RefCell<dyn FnMut()>>> {
+    pub(crate) fn remove_effect(&mut self, key: SlotKey) -> Option<(SlotKey, EffectCallback)> {
         self.clear_observer_dependencies(ObserverKey::Effect(key));
         self.pending_effects.retain(|&pending| pending != key);
-        self.effects.remove(key).map(|node| node.callback)
+        self.effects
+            .remove(key)
+            .map(|node| (node.owner_scope, node.callback))
     }
 
     pub(crate) fn remove_signal_subscribers(&mut self, key: SlotKey) {

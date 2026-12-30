@@ -35,6 +35,7 @@ struct Node {
     size: Size,
     origin: Point,
     world_origin: Point,
+    needs_world_sync: bool,
     semantics: Semantics,
     cached_fragment: Option<Arc<SceneFragment>>,
 }
@@ -50,6 +51,7 @@ impl Node {
             size: Size::ZERO,
             origin: Point::ZERO,
             world_origin: Point::ZERO,
+            needs_world_sync: true,
             semantics: Semantics::default(),
             cached_fragment: None,
         }
@@ -207,16 +209,26 @@ impl UiTree {
 
     /// Replace `parent`'s ordered children with `children`, updating parent links and dirty flags.
     ///
-    /// Existing nodes omitted from `children` are detached (call [`remove_subtree`](Self::remove_subtree)
-    /// to free dropped branches). Returns `false` if `parent` is not live.
+    /// Duplicate IDs, self-references, the root node, and ancestors of `parent` (which would form
+    /// cycles) are silently filtered out. Existing nodes omitted from `children` are detached
+    /// (call [`remove_subtree`](Self::remove_subtree) to free dropped branches). Returns `false` if
+    /// `parent` is not live.
     pub fn set_children(&mut self, parent: NodeId, children: Vec<NodeId>) -> bool {
         if !self.nodes.contains(parent) {
             return false;
         }
-        let valid_children: Vec<NodeId> = children
-            .into_iter()
-            .filter(|&id| id != parent && id != self.root && self.nodes.contains(id))
-            .collect();
+        let mut valid_children = Vec::with_capacity(children.len());
+        for id in children {
+            if id == parent
+                || id == self.root
+                || !self.nodes.contains(id)
+                || valid_children.contains(&id)
+                || self.is_ancestor(id, parent)
+            {
+                continue;
+            }
+            valid_children.push(id);
+        }
 
         // 先解除旧子节点的 parent 指向, 再写入新子节点列表并建立新 parent 指向.
         let old_children = self
@@ -232,20 +244,33 @@ impl UiTree {
             }
         }
 
+        let mut stolen_parents = Vec::new();
         for &child in &valid_children {
             if let Some(prev_parent) = self.nodes.get(child).and_then(|n| n.parent)
                 && prev_parent != parent
                 && let Some(prev_node) = self.nodes.get_mut(prev_parent)
             {
                 prev_node.children.retain(|&c| c != child);
+                if !stolen_parents.contains(&prev_parent) {
+                    stolen_parents.push(prev_parent);
+                }
             }
             if let Some(child_node) = self.nodes.get_mut(child) {
                 child_node.parent = Some(parent);
+                child_node.needs_world_sync = true;
             }
+        }
+
+        for prev_parent in stolen_parents {
+            self.mark_dirty(
+                prev_parent,
+                DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+            );
         }
 
         if let Some(parent_node) = self.nodes.get_mut(parent) {
             parent_node.children = valid_children;
+            parent_node.needs_world_sync = true;
         }
         self.mark_dirty(
             parent,
@@ -302,22 +327,6 @@ impl UiTree {
                         touched |= DirtyFlags::A11Y;
                     }
                 }
-                TreePatch::ReplaceChildren { parent, children } => {
-                    if self.set_children(parent, children) {
-                        touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
-                    }
-                }
-                TreePatch::RemoveSubtree { node } => {
-                    if self.remove_subtree(node) {
-                        touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
-                    }
-                }
-                TreePatch::MarkDirty { node, flags } => {
-                    if self.nodes.contains(node) {
-                        self.mark_dirty(node, flags);
-                        touched |= flags;
-                    }
-                }
                 TreePatch::MutateTree(mutator) => {
                     mutator(self);
                     touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
@@ -325,15 +334,7 @@ impl UiTree {
             }
         }
         if !touched.is_empty() {
-            // 释放指向已隐藏或已禁用节点的指针捕获, 防止控件卡死指针输入.
-            let stale: Vec<PointerId> = self
-                .pointer_captures
-                .iter()
-                .filter_map(|(&ptr, &target)| (!self.is_node_interactive(target)).then_some(ptr))
-                .collect();
-            for ptr in stale {
-                self.pointer_captures.remove(&ptr);
-            }
+            self.prune_stale_captures();
         }
         touched
     }

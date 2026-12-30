@@ -14,6 +14,6 @@ mod target;
 pub use error::RenderError;
 pub use frame::{Capabilities, Frame};
 pub use image::RgbaImage;
-pub use opale_platform::NativeWindow;
+pub use opale_platform::{NativeWindow, PhysicalSize};
 pub use renderer::Renderer;
-pub use target::{OffscreenId, RenderTarget, SurfaceId, SurfaceSize};
+pub use target::{OffscreenId, RenderTarget, SurfaceId};

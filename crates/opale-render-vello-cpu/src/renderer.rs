@@ -8,9 +8,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use opale_render::{
-    Capabilities, Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId,
-    SurfaceSize,
+    Capabilities, Frame, OffscreenId, PhysicalSize, RenderError, RenderTarget, Renderer, RgbaImage,
+    SurfaceId,
 };
+use opale_scene::Color;
 use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
 use vello_cpu::peniko::{Blob, FontData as VelloFontData};
 use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
@@ -62,10 +63,10 @@ impl CpuRenderer {
     }
 
     #[cfg(test)]
-    pub(crate) fn create_windowless_surface(&mut self, size: SurfaceSize) -> SurfaceId {
+    pub(crate) fn create_windowless_surface(&mut self, size: PhysicalSize) -> SurfaceId {
         let id = SurfaceId::new(self.alloc_id());
-        self.surfaces
-            .insert(id, CpuSurface::new(size, self.settings));
+        let surface = CpuSurface::new(size, self.settings).expect("test surface size valid");
+        self.surfaces.insert(id, surface);
         id
     }
 }
@@ -91,7 +92,7 @@ impl Renderer for CpuRenderer {
     fn create_surface(
         &mut self,
         window: WindowHandle,
-        size: SurfaceSize,
+        size: PhysicalSize,
     ) -> Result<SurfaceId, RenderError> {
         let surface = CpuSurface::with_window(window, size, self.settings)?;
         let id = SurfaceId::new(self.alloc_id());
@@ -99,7 +100,7 @@ impl Renderer for CpuRenderer {
         Ok(id)
     }
 
-    fn resize_surface(&mut self, id: SurfaceId, size: SurfaceSize) -> Result<(), RenderError> {
+    fn resize_surface(&mut self, id: SurfaceId, size: PhysicalSize) -> Result<(), RenderError> {
         let surface = self
             .surfaces
             .get_mut(&id)
@@ -112,14 +113,14 @@ impl Renderer for CpuRenderer {
         self.surfaces.remove(&id);
     }
 
-    fn create_offscreen(&mut self, size: SurfaceSize) -> Result<OffscreenId, RenderError> {
+    fn create_offscreen(&mut self, size: PhysicalSize) -> Result<OffscreenId, RenderError> {
+        let surface = CpuSurface::new(size, self.settings)?;
         let id = OffscreenId::new(self.alloc_id());
-        self.offscreens
-            .insert(id, CpuSurface::new(size, self.settings));
+        self.offscreens.insert(id, surface);
         Ok(id)
     }
 
-    fn resize_offscreen(&mut self, id: OffscreenId, size: SurfaceSize) -> Result<(), RenderError> {
+    fn resize_offscreen(&mut self, id: OffscreenId, size: PhysicalSize) -> Result<(), RenderError> {
         let target = self
             .offscreens
             .get_mut(&id)
@@ -151,16 +152,16 @@ impl Renderer for CpuRenderer {
     }
 
     fn upload_image(&mut self, id: ImageId, image: &ImageData) -> Result<(), RenderError> {
-        let size = SurfaceSize::new(image.width(), image.height());
+        let size = PhysicalSize::new(image.width(), image.height());
         if size.is_empty()
-            || size.width > MAX_SURFACE_DIMENSION
-            || size.height > MAX_SURFACE_DIMENSION
+            || size.width() > MAX_SURFACE_DIMENSION
+            || size.height() > MAX_SURFACE_DIMENSION
         {
-            return Err(RenderError::InvalidSurfaceSize(size));
+            return Err(RenderError::InvalidImageSize(size));
         }
 
         let pixmap =
-            premul_pixmap_from_rgba8(size.width as u16, size.height as u16, image.pixels());
+            premul_pixmap_from_rgba8(size.width() as u16, size.height() as u16, image.pixels());
         self.images.insert(id, Arc::new(pixmap));
         Ok(())
     }
@@ -173,8 +174,8 @@ impl Renderer for CpuRenderer {
         if !is_valid_sfnt_or_ttc(font.as_slice(), font.index()) {
             return Err(RenderError::InvalidFontData(id));
         }
-        // 通过薄包装让 Arc<[u8]> 满足 Blob 所需的 Sized AsRef<[u8]>, 零字节拷贝.
-        let blob = Blob::new(Arc::new(SharedFontBytes(Arc::clone(font.bytes()))));
+        // 直接复用 FontData 内部共享字节句柄构造 Blob, 零拷贝.
+        let blob = Blob::new(font.shared_bytes());
         self.fonts
             .insert(id, VelloFontData::new(blob, font.index()));
         Ok(())
@@ -201,10 +202,11 @@ impl Renderer for CpuRenderer {
             return Ok(());
         };
 
-        // 先清屏再重放; 清屏自己完成, 所以 RasterizerSettings 用 SrcOver.
-        if let Some(color) = frame.clear {
-            clear_pixmap(&mut surface.pixmap, color);
-        }
+        // 全帧光栅化前统一清屏 (未指定 clear 时清为透明黑), 杜绝非全屏不透明场景残留上一帧像素.
+        clear_pixmap(
+            &mut surface.pixmap,
+            frame.clear.unwrap_or(Color::TRANSPARENT),
+        );
 
         context.reset();
         replay_scene(
@@ -265,19 +267,11 @@ impl Renderer for CpuRenderer {
             partial_damage: false,
             offscreen_readback: true,
             hardware_accelerated: false,
-            max_surface_size: Some(SurfaceSize::new(
+            max_surface_size: Some(PhysicalSize::new(
                 MAX_SURFACE_DIMENSION,
                 MAX_SURFACE_DIMENSION,
             )),
         }
-    }
-}
-
-struct SharedFontBytes(Arc<[u8]>);
-
-impl AsRef<[u8]> for SharedFontBytes {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
     }
 }
 

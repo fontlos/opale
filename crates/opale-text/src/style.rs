@@ -75,7 +75,7 @@ impl FontStyle {
         match self {
             Self::Normal => ParleyFontStyle::Normal,
             Self::Italic => ParleyFontStyle::Italic,
-            Self::Oblique(angle) => ParleyFontStyle::Oblique(angle),
+            Self::Oblique(angle) => ParleyFontStyle::Oblique(angle.filter(|a| a.is_finite())),
         }
     }
 }
@@ -159,40 +159,28 @@ impl Default for LineHeight {
 }
 
 impl LineHeight {
-    pub(crate) fn to_parley(self) -> ParleyLineHeight {
+    fn sanitized(self) -> Self {
         match self {
-            Self::Multiple(factor) => {
-                let safe = if factor.is_finite() {
-                    factor.max(0.1)
-                } else {
-                    1.25
-                };
-                ParleyLineHeight::FontSizeRelative(safe)
-            }
-            Self::Px(px) => {
-                let safe = if px.is_finite() { px.max(1.0) } else { 16.0 };
-                ParleyLineHeight::Absolute(safe)
-            }
+            Self::Multiple(factor) => Self::Multiple(if factor.is_finite() {
+                factor.max(0.1)
+            } else {
+                1.25
+            }),
+            Self::Px(px) => Self::Px(if px.is_finite() { px.max(1.0) } else { 16.0 }),
+        }
+    }
+
+    pub(crate) fn to_parley(self) -> ParleyLineHeight {
+        match self.sanitized() {
+            Self::Multiple(factor) => ParleyLineHeight::FontSizeRelative(factor),
+            Self::Px(px) => ParleyLineHeight::Absolute(px),
         }
     }
 
     pub(crate) fn resolve_fallback(self, font_size: f32) -> f32 {
-        match self {
-            Self::Multiple(factor) => {
-                let safe = if factor.is_finite() {
-                    factor.max(0.1)
-                } else {
-                    1.25
-                };
-                (font_size * safe).max(1.0)
-            }
-            Self::Px(px) => {
-                if px.is_finite() {
-                    px.max(1.0)
-                } else {
-                    font_size.max(1.0)
-                }
-            }
+        match self.sanitized() {
+            Self::Multiple(factor) => (font_size * factor).max(1.0),
+            Self::Px(px) => px,
         }
     }
 }

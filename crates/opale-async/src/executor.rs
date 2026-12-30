@@ -20,6 +20,8 @@ struct TaskSlot {
     future: Pin<Box<dyn Future<Output = ()>>>,
     alive: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
+    // 在 spawn 时一次性构造并缓存 Waker, 让 SignalChanged / Sleep 的 Waker::will_wake() 真正命中.
+    waker: Waker,
 }
 
 struct TaskWaker {
@@ -98,6 +100,9 @@ impl Eq for TaskHandle {}
 
 pub(crate) struct LocalExecutor {
     tasks: RefCell<HashMap<TaskId, TaskSlot>>,
+    // 按 ScopeId 聚合活跃任务, 每个作用域至多注册一条 on_cleanup 闭包, 彻底杜绝长生命周期作用域泄漏.
+    scope_tasks: RefCell<HashMap<ScopeId, Vec<TaskId>>>,
+    registered_scopes: RefCell<HashSet<ScopeId>>,
     next_id: Cell<u64>,
 }
 
@@ -105,6 +110,8 @@ impl LocalExecutor {
     pub(crate) fn new() -> Self {
         Self {
             tasks: RefCell::new(HashMap::new()),
+            scope_tasks: RefCell::new(HashMap::new()),
+            registered_scopes: RefCell::new(HashSet::new()),
             next_id: Cell::new(1),
         }
     }
@@ -115,13 +122,12 @@ impl LocalExecutor {
         queue: &WakeQueue,
         future: impl Future<Output = ()> + 'static,
     ) -> TaskHandle {
-        self.spawn_in_scope(current_scope(), true, runtime_weak, queue, future)
+        self.spawn_in_scope(current_scope(), runtime_weak, queue, future)
     }
 
     pub(crate) fn spawn_in_scope(
         &self,
         owner_scope: ScopeId,
-        register_cleanup: bool,
         runtime_weak: Weak<AsyncRuntimeInner>,
         queue: &WakeQueue,
         future: impl Future<Output = ()> + 'static,
@@ -131,37 +137,84 @@ impl LocalExecutor {
 
         let alive = Arc::new(AtomicBool::new(true));
         let finished = Arc::new(AtomicBool::new(false));
+        let waker: Waker = Arc::new(TaskWaker {
+            id,
+            alive: Arc::clone(&alive),
+            queue: queue.clone(),
+        })
+        .into();
+
         let slot = TaskSlot {
             owner_scope,
             future: Box::pin(future),
             alive: Arc::clone(&alive),
             finished: Arc::clone(&finished),
+            waker,
         };
 
         self.tasks.borrow_mut().insert(id, slot);
+        self.scope_tasks
+            .borrow_mut()
+            .entry(owner_scope)
+            .or_default()
+            .push(id);
+
+        if self.registered_scopes.borrow_mut().insert(owner_scope) {
+            let cleanup_rt = Weak::clone(&runtime_weak);
+            owner_scope.on_cleanup(move || {
+                if let Some(rt) = cleanup_rt.upgrade() {
+                    rt.executor.cancel_scope(owner_scope);
+                }
+            });
+        }
+
         queue.push_ready_task(id);
 
-        let handle = TaskHandle {
+        TaskHandle {
             id,
             alive,
             finished,
             runtime: runtime_weak,
-        };
-
-        if register_cleanup {
-            let cleanup_handle = handle.clone();
-            owner_scope.on_cleanup(move || {
-                cleanup_handle.cancel();
-            });
         }
+    }
 
-        handle
+    fn untrack_scope_task(&self, owner_scope: ScopeId, id: TaskId) {
+        let mut scope_tasks = self.scope_tasks.borrow_mut();
+        if let Some(list) = scope_tasks.get_mut(&owner_scope) {
+            list.retain(|&task_id| task_id != id);
+            if list.is_empty() {
+                scope_tasks.remove(&owner_scope);
+            }
+        }
+    }
+
+    fn cancel_scope(&self, scope: ScopeId) {
+        self.registered_scopes.borrow_mut().remove(&scope);
+        let task_ids = self.scope_tasks.borrow_mut().remove(&scope);
+        let Some(task_ids) = task_ids else {
+            return;
+        };
+        let removed: Vec<TaskSlot> = {
+            let mut tasks = self.tasks.borrow_mut();
+            task_ids
+                .into_iter()
+                .filter_map(|id| {
+                    let slot = tasks.remove(&id)?;
+                    slot.alive.store(false, Ordering::Release);
+                    Some(slot)
+                })
+                .collect()
+        };
+        drop(removed);
     }
 
     pub(crate) fn remove_task(&self, id: TaskId) {
         // 取出后再 drop Future, 避免 Future::drop 内部重入访问 executor 产生 RefCell 冲突.
         let removed = self.tasks.borrow_mut().remove(&id);
-        drop(removed);
+        if let Some(slot) = removed {
+            self.untrack_scope_task(slot.owner_scope, id);
+            drop(slot);
+        }
     }
 
     pub(crate) fn poll_ready(&self, queue: &WakeQueue) -> bool {
@@ -181,17 +234,12 @@ impl LocalExecutor {
                 continue;
             };
             if !slot.alive.load(Ordering::Acquire) || !slot.owner_scope.is_alive() {
+                self.untrack_scope_task(slot.owner_scope, id);
                 drop(slot);
                 continue;
             }
 
-            let waker: Waker = Arc::new(TaskWaker {
-                id,
-                alive: Arc::clone(&slot.alive),
-                queue: queue.clone(),
-            })
-            .into();
-            let mut cx = Context::from_waker(&waker);
+            let mut cx = Context::from_waker(&slot.waker);
 
             polled_any = true;
             // 在任务原始所属 ScopeId 内轮询, 保证任务内嵌套 spawn_local/use_context 继承原作用域.
@@ -200,12 +248,14 @@ impl LocalExecutor {
                 Poll::Ready(()) => {
                     slot.finished.store(true, Ordering::Release);
                     slot.alive.store(false, Ordering::Release);
+                    self.untrack_scope_task(slot.owner_scope, id);
                     drop(slot);
                 }
                 Poll::Pending => {
                     if slot.alive.load(Ordering::Acquire) {
                         self.tasks.borrow_mut().insert(id, slot);
                     } else {
+                        self.untrack_scope_task(slot.owner_scope, id);
                         drop(slot);
                     }
                 }

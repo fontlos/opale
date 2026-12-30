@@ -29,7 +29,7 @@ impl Modifiers {
     }
 
     /// Evaluate the primary shortcut modifier for an explicit macOS flag.
-    pub const fn is_primary_for_macos(self, is_macos: bool) -> bool {
+    pub(crate) const fn is_primary_for_macos(self, is_macos: bool) -> bool {
         if is_macos { self.meta } else { self.control }
     }
 }
@@ -170,6 +170,10 @@ pub enum PhysicalKey {
     Escape,
     /// Physical Backspace key.
     Backspace,
+    /// Physical Delete key.
+    Delete,
+    /// Physical Insert key.
+    Insert,
     /// Physical Tab key.
     Tab,
     /// Physical Space key.
@@ -182,6 +186,78 @@ pub enum PhysicalKey {
     ArrowUp,
     /// Physical Down arrow key.
     ArrowDown,
+    /// Physical Home key.
+    Home,
+    /// Physical End key.
+    End,
+    /// Physical PageUp key.
+    PageUp,
+    /// Physical PageDown key.
+    PageDown,
+    /// Physical Left Shift key.
+    ShiftLeft,
+    /// Physical Right Shift key.
+    ShiftRight,
+    /// Physical Left Control key.
+    ControlLeft,
+    /// Physical Right Control key.
+    ControlRight,
+    /// Physical Left Alt / Option key.
+    AltLeft,
+    /// Physical Right Alt / Option key.
+    AltRight,
+    /// Physical Left Meta / Command / Super key.
+    MetaLeft,
+    /// Physical Right Meta / Command / Super key.
+    MetaRight,
+    /// Physical CapsLock key.
+    CapsLock,
+    /// Physical Minus (`-`) key.
+    Minus,
+    /// Physical Equal (`=`) key.
+    Equal,
+    /// Physical Left Bracket (`[`) key.
+    BracketLeft,
+    /// Physical Right Bracket (`]`) key.
+    BracketRight,
+    /// Physical Backslash (`\`) key.
+    Backslash,
+    /// Physical Semicolon (`;`) key.
+    Semicolon,
+    /// Physical Quote (`'`) key.
+    Quote,
+    /// Physical Backquote (`` ` ``) key.
+    Backquote,
+    /// Physical Comma (`,`) key.
+    Comma,
+    /// Physical Period (`.`) key.
+    Period,
+    /// Physical Slash (`/`) key.
+    Slash,
+    /// Physical F1 key.
+    F1,
+    /// Physical F2 key.
+    F2,
+    /// Physical F3 key.
+    F3,
+    /// Physical F4 key.
+    F4,
+    /// Physical F5 key.
+    F5,
+    /// Physical F6 key.
+    F6,
+    /// Physical F7 key.
+    F7,
+    /// Physical F8 key.
+    F8,
+    /// Physical F9 key.
+    F9,
+    /// Physical F10 key.
+    F10,
+    /// Physical F11 key.
+    F11,
+    /// Physical F12 key.
+    F12,
     /// A host-provided raw scancode that did not map to a known key.
     Unidentified(u32),
 }

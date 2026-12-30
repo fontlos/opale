@@ -53,6 +53,13 @@ impl Engine {
         self.windows.len()
     }
 
+    /// Snapshot of all currently registered window identifiers in deterministic order.
+    pub fn window_ids(&self) -> Vec<WindowId> {
+        let mut ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     /// Borrow a window's retained [`UiTree`].
     pub fn tree(&self, id: WindowId) -> Option<&UiTree> {
         self.windows.get(&id).map(|state| &state.tree)
@@ -70,44 +77,43 @@ impl Engine {
 
     /// Apply a batch of deferred [`PatchQueue`] mutations to `window_id`.
     ///
-    /// Automatically appends [`HostCommand::RequestRedraw`] if any visual or
-    /// layout facet was invalidated.
+    /// Automatically reconciles interaction state and appends [`HostCommand::RequestRedraw`]
+    /// if any visual, layout, or transform facet was invalidated.
     pub fn apply_patches(
         &mut self,
         window_id: WindowId,
         queue: &mut PatchQueue,
         commands: &mut Vec<HostCommand>,
     ) -> DirtyFlags {
-        let Some(state) = self.windows.get_mut(&window_id) else {
+        if !self.windows.contains_key(&window_id) {
             let _ = queue.take_all();
             return DirtyFlags::NONE;
-        };
-
-        let touched = state.tree.apply_patches(queue);
-        if !touched.is_empty() {
-            state
-                .tree
-                .reconcile_interaction(window_id, &state.viewport, commands);
         }
-        if touched.intersects(
-            DirtyFlags::LAYOUT
-                | DirtyFlags::SUBTREE_LAYOUT
-                | DirtyFlags::PAINT
-                | DirtyFlags::SUBTREE_PAINT
-                | DirtyFlags::TRANSFORM,
-        ) {
+        self.flush_window_with(window_id, commands, |tree, viewport, cmds| {
+            let touched = tree.apply_patches(queue);
+            if !touched.is_empty() {
+                tree.reconcile_interaction(window_id, viewport, cmds);
+            }
+            touched
+        })
+    }
+
+    /// Execute a custom patch/reconcile pass against `window_id` and automatically emit
+    /// [`HostCommand::RequestRedraw`] when the returned [`DirtyFlags`] require a redraw.
+    pub fn flush_window_with(
+        &mut self,
+        window_id: WindowId,
+        commands: &mut Vec<HostCommand>,
+        f: impl FnOnce(&mut UiTree, &Viewport, &mut Vec<HostCommand>) -> DirtyFlags,
+    ) -> DirtyFlags {
+        let Some(state) = self.windows.get_mut(&window_id) else {
+            return DirtyFlags::NONE;
+        };
+        let touched = f(&mut state.tree, &state.viewport, commands);
+        if touched.needs_redraw() {
             commands.push(HostCommand::RequestRedraw(window_id));
         }
         touched
-    }
-
-    /// Reconcile focus, hover path, and cursor for `window_id` after direct tree patches.
-    pub fn reconcile_window(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
-        if let Some(state) = self.windows.get_mut(&window_id) {
-            state
-                .tree
-                .reconcile_interaction(window_id, &state.viewport, commands);
-        }
     }
 
     /// Process a normalized [`PlatformEvent`] and emit resulting [`HostCommand`]s.
@@ -115,14 +121,8 @@ impl Engine {
     /// Returns `true` if a widget handled the event.
     pub fn handle_event(&mut self, event: &PlatformEvent, commands: &mut Vec<HostCommand>) -> bool {
         match event {
-            PlatformEvent::WindowCreated { window, viewport } => {
-                if let Some(state) = self.windows.get_mut(window) {
-                    state.viewport = *viewport;
-                    commands.push(HostCommand::RequestRedraw(*window));
-                }
-                false
-            }
-            PlatformEvent::WindowResized { window, viewport }
+            PlatformEvent::WindowCreated { window, viewport }
+            | PlatformEvent::WindowResized { window, viewport }
             | PlatformEvent::WindowScaleChanged { window, viewport } => {
                 if let Some(state) = self.windows.get_mut(window) {
                     state.viewport = *viewport;
@@ -161,11 +161,16 @@ impl Engine {
 
     /// Run incremental layout and cached scene recording for `window_id`,
     /// returning the prepared [`Scene`] and [`Viewport`].
+    ///
+    /// Clean frames skip re-recording so [`Scene::revision`](opale_scene::Scene::revision)
+    /// stays stable until visual state actually changes.
     pub fn prepare_frame(&mut self, window_id: WindowId) -> Option<(&Scene, Viewport)> {
         let state = self.windows.get_mut(&window_id)?;
         state.tree.layout(state.viewport);
-        state.scene.clear();
-        state.tree.paint(&mut state.scene);
+        if state.tree.needs_paint() || state.scene.is_empty() {
+            state.scene.clear();
+            state.tree.paint(&mut state.scene);
+        }
         Some((&state.scene, state.viewport))
     }
 }
@@ -180,7 +185,7 @@ mod tests {
 
     use super::*;
     use crate::layout::BoxConstraints;
-    use crate::widget::{Flex, LayoutCx, PaintCx, Rectangle, Widget};
+    use crate::widget::{Flex, LayoutCx, PaintCx, Widget};
 
     fn vp(w: u32, h: u32) -> Viewport {
         Viewport::new(PhysicalSize::new(w, h), 1.0)
@@ -243,11 +248,7 @@ mod tests {
 
         let mut engine = Engine::new();
         engine.add_window(win1, tree, vp(200, 100));
-        engine.add_window(
-            win2,
-            UiTree::new(Rectangle::new(Color::BLACK)),
-            vp(100, 100),
-        );
+        engine.add_window(win2, UiTree::new(Flex::row()), vp(100, 100));
 
         // 首次帧绘制: 左右节点各 layout 1 次, paint 1 次.
         assert!(engine.prepare_frame(win1).is_some());

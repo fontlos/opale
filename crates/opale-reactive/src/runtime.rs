@@ -173,15 +173,17 @@ impl RuntimeInner {
         ScopeId::new(self.id, key)
     }
 
-    pub(crate) fn run_in_scope<R>(self: &Rc<Self>, scope_key: SlotKey, f: impl FnOnce() -> R) -> R {
+    pub(crate) fn run_in_scope<R>(&self, scope_key: SlotKey, f: impl FnOnce() -> R) -> R {
         if !self.scopes.borrow().contains(scope_key) {
             panic!("cannot run inside a disposed ScopeId");
         }
-        self.owners.borrow_mut().push(scope_key);
-        let _guard = OwnerGuard {
-            runtime: Rc::clone(self),
-        };
+        let _guard = self.push_owner_scope(scope_key);
         f()
+    }
+
+    pub(crate) fn push_owner_scope(&self, scope_key: SlotKey) -> OwnerScopeGuard<'_> {
+        self.owners.borrow_mut().push(scope_key);
+        OwnerScopeGuard(self)
     }
 
     pub(crate) fn create_signal<T: 'static>(&self, scope: SlotKey, value: T) -> SlotKey {
@@ -239,13 +241,11 @@ impl Drop for EnterGuard {
     }
 }
 
-struct OwnerGuard {
-    runtime: Rc<RuntimeInner>,
-}
+pub(crate) struct OwnerScopeGuard<'a>(&'a RuntimeInner);
 
-impl Drop for OwnerGuard {
+impl Drop for OwnerScopeGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.runtime.owners.borrow_mut().pop();
+        let _ = self.0.owners.borrow_mut().pop();
     }
 }
 

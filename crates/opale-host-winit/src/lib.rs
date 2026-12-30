@@ -8,21 +8,36 @@
 mod event;
 mod host;
 mod keymap;
-mod wake;
 
 use std::error::Error;
 use std::sync::Arc;
 
+use opale_platform::wake::WakeBackend;
 use opale_platform::{
     HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
 };
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
 
 use host::WinitHost;
-use wake::{UserEvent, WinitWakeBackend};
 
 /// Default identifier assigned to the initial window created on startup.
 pub const INITIAL_WINDOW_ID: WindowId = WindowId::new(1);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum UserEvent {
+    Wake,
+}
+
+struct WinitWakeBackend {
+    proxy: EventLoopProxy<UserEvent>,
+}
+
+impl WakeBackend for WinitWakeBackend {
+    fn wake(&self) {
+        // 事件循环退出后发送失败属于正常现象, 忽略即可.
+        let _ = self.proxy.send_event(UserEvent::Wake);
+    }
+}
 
 /// Application callbacks invoked by the winit host.
 ///

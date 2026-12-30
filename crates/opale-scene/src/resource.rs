@@ -1,8 +1,17 @@
 //! Resource handles, image pixel buffers, and shaped glyph records for `opale-scene`.
 
+use std::fmt;
 use std::sync::Arc;
 
 use kurbo::Affine;
+
+struct SharedBytes(Arc<[u8]>);
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 /// An index referencing a [`BezPath`](kurbo::BezPath) stored in a scene's path pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -99,13 +108,15 @@ impl FontId {
     }
 }
 
-/// Immutable font binary payload shared across threads.
+/// Immutable font binary payload shared across threads with zero byte copies.
 ///
 /// Wraps raw OpenType/TrueType bytes (`ttf`, `otf`, `ttc`, `otc`) together with
-/// a zero-based face `index` for font collections.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// a zero-based face `index` for font collections. Backed by a shared byte owner
+/// so text engines (e.g. `parley::fontique::Blob`) and renderers (`peniko::Blob`)
+/// share the exact same underlying buffer without copying multi-megabyte font files.
+#[derive(Clone)]
 pub struct FontData {
-    bytes: Arc<[u8]>,
+    bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
     index: u32,
 }
 
@@ -118,22 +129,52 @@ impl FontData {
         if bytes.is_empty() {
             return None;
         }
+        Some(Self {
+            bytes: Arc::new(SharedBytes(bytes)),
+            index,
+        })
+    }
+
+    /// Create validated font data from any thread-safe shared byte buffer without copying.
+    ///
+    /// Returns `None` if the underlying byte slice is empty.
+    pub fn from_shared(bytes: Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> Option<Self> {
+        if bytes.as_ref().as_ref().is_empty() {
+            return None;
+        }
         Some(Self { bytes, index })
     }
 
-    /// Shared immutable font bytes suitable for zero-copy backend wrappers.
-    pub fn bytes(&self) -> &Arc<[u8]> {
-        &self.bytes
+    /// Clone the underlying shared byte owner for zero-copy backend wrappers (such as `peniko::Blob`).
+    pub fn shared_bytes(&self) -> Arc<dyn AsRef<[u8]> + Send + Sync> {
+        Arc::clone(&self.bytes)
     }
 
     /// Borrow the raw font byte slice.
     pub fn as_slice(&self) -> &[u8] {
-        &self.bytes
+        self.bytes.as_ref().as_ref()
     }
 
     /// Zero-based face index inside a TrueType/OpenType font collection.
     pub const fn index(&self) -> u32 {
         self.index
+    }
+}
+
+impl PartialEq for FontData {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index && self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for FontData {}
+
+impl fmt::Debug for FontData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FontData")
+            .field("len", &self.as_slice().len())
+            .field("index", &self.index)
+            .finish()
     }
 }
 

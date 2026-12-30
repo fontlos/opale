@@ -1,14 +1,19 @@
 //! Interactive declarative [`Button`] view with [`Theme`](crate::style::Theme) variants,
 //! [`ControlState`] transitions, focus ring, and keyboard `Enter`/`Space` activation.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use opale_core::NodeId;
 use opale_core::a11y::{Role, Semantics};
 use opale_core::layout::{Alignment, EdgeInsets};
 use opale_platform::command::CursorIcon;
+use opale_platform::event::{ElementState, LogicalKey, NamedKey};
 use opale_reactive::create_signal;
 use opale_scene::{BoxShadow, Color};
 
 use super::container;
+use super::styled::{Interactive, Styled, sanitize_non_negative};
 use crate::mount::{AnyView, MountCx, View};
 use crate::prop::{IntoProp, Prop};
 use crate::theme::{ControlState, ForegroundContext, Theme, use_disabled, use_theme};
@@ -178,12 +183,16 @@ impl View for Button {
             self.child
         };
 
+        let on_click = self.on_click.map(|cb| Rc::new(RefCell::new(cb)));
+        let on_click_for_key = on_click.clone();
+        let space_pressed = Rc::new(Cell::new(false));
+        let space_pressed_for_focus = Rc::clone(&space_pressed);
+
         let mut view = container()
             .padding(self.padding)
             .align(Alignment::CENTER)
             .cursor(CursorIcon::Pointer)
             .focusable(true)
-            .activate_on_key(true)
             .semantics(semantics)
             .background(move || {
                 let is_disabled = disabled.is_some_and(|d| d.get());
@@ -228,7 +237,41 @@ impl View for Button {
             })
             .on_hover(move |is_hovered| hovered.set(is_hovered))
             .on_press(move |is_pressed| pressed.set(is_pressed))
-            .on_focus(move |is_focused| focused.set(is_focused))
+            .on_focus(move |is_focused| {
+                if !is_focused && space_pressed_for_focus.replace(false) {
+                    pressed.set(false);
+                }
+                focused.set(is_focused);
+            })
+            .on_key(move |event_cx, key| {
+                // Button 自身的 Enter (按下) / Space (松开) 键盘激活逻辑, 不污染通用 BoxWidget.
+                if key.modifiers.control || key.modifiers.alt || key.modifiers.meta {
+                    return;
+                }
+                match (&key.logical_key, key.state) {
+                    (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
+                        if let Some(cb) = &on_click_for_key {
+                            (cb.borrow_mut())();
+                        }
+                        event_cx.stop_propagation();
+                    }
+                    (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
+                        space_pressed.set(true);
+                        pressed.set(true);
+                        event_cx.stop_propagation();
+                    }
+                    (LogicalKey::Named(NamedKey::Space), ElementState::Released)
+                        if space_pressed.replace(false) =>
+                    {
+                        pressed.set(false);
+                        if let Some(cb) = &on_click_for_key {
+                            (cb.borrow_mut())();
+                        }
+                        event_cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            })
             .child(child_view);
 
         if let Some(radius) = self.rounded {
@@ -237,8 +280,10 @@ impl View for Button {
             view = view.rounded(move || theme.with(|t| t.radii.lg));
         }
 
-        if let Some(on_click) = self.on_click {
-            view = view.on_click(on_click);
+        if let Some(cb) = on_click {
+            view = view.on_click(move || {
+                (cb.borrow_mut())();
+            });
         }
         if let Some(shadow) = self.shadow {
             view = view.shadow(shadow);
@@ -309,13 +354,5 @@ fn resolve_fill(
             ControlState::Hover => c.surface_hover,
             ControlState::Focus | ControlState::Normal => Color::TRANSPARENT,
         },
-    }
-}
-
-fn sanitize_non_negative(value: f64) -> f64 {
-    if value.is_finite() {
-        value.max(0.0)
-    } else {
-        0.0
     }
 }

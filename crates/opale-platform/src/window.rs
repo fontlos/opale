@@ -139,19 +139,25 @@ impl WindowDescriptor {
 
     /// Set the minimum inner size in logical pixels.
     pub fn with_min_size(mut self, width: f64, height: f64) -> Self {
-        self.min_size = Some(Size::new(
-            sanitize_dimension(width),
-            sanitize_dimension(height),
-        ));
+        let min = Size::new(sanitize_dimension(width), sanitize_dimension(height));
+        self.min_size = Some(min);
+        if let Some(max) = self.max_size {
+            self.max_size = Some(Size::new(
+                max.width.max(min.width),
+                max.height.max(min.height),
+            ));
+        }
         self
     }
 
     /// Set the maximum inner size in logical pixels.
     pub fn with_max_size(mut self, width: f64, height: f64) -> Self {
-        self.max_size = Some(Size::new(
-            sanitize_dimension(width),
-            sanitize_dimension(height),
-        ));
+        let mut max = Size::new(sanitize_dimension(width), sanitize_dimension(height));
+        if let Some(min) = self.min_size {
+            max.width = max.width.max(min.width);
+            max.height = max.height.max(min.height);
+        }
+        self.max_size = Some(max);
         self
     }
 

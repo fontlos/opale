@@ -18,8 +18,7 @@ use winit::window::Window;
 
 use crate::event::{WindowInputState, map_theme, map_window_event};
 use crate::keymap::map_cursor;
-use crate::wake::UserEvent;
-use crate::{HostHandler, INITIAL_WINDOW_ID};
+use crate::{HostHandler, INITIAL_WINDOW_ID, UserEvent};
 
 struct WindowEntry {
     window: Arc<Window>,
@@ -81,6 +80,7 @@ pub(crate) struct WinitHost<H> {
     winit_to_opale: HashMap<winit::window::WindowId, WindowId>,
     timers: TimerQueue,
     commands: Vec<HostCommand>,
+    exiting: bool,
     error: Option<Box<dyn Error>>,
 }
 
@@ -93,12 +93,34 @@ impl<H: HostHandler> WinitHost<H> {
             winit_to_opale: HashMap::new(),
             timers: TimerQueue::default(),
             commands: Vec::new(),
+            exiting: false,
             error: None,
         }
     }
 
     pub(crate) fn take_error(&mut self) -> Option<Box<dyn Error>> {
         self.error.take()
+    }
+
+    fn should_stop(&self) -> bool {
+        self.exiting || self.error.is_some()
+    }
+
+    fn destroy_all_windows(&mut self) {
+        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            self.handler.on_window_surface_destroyed(id);
+        }
+        self.windows.clear();
+        self.winit_to_opale.clear();
+    }
+
+    fn request_exit(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.exiting {
+            self.exiting = true;
+            self.destroy_all_windows();
+            event_loop.exit();
+        }
     }
 
     fn open_window(
@@ -142,7 +164,6 @@ impl<H: HostHandler> WinitHost<H> {
 
         let initial_theme = window.theme().map(map_theme);
         let winit_id = window.id();
-        window.request_redraw();
 
         self.winit_to_opale.insert(winit_id, id);
         self.windows.insert(
@@ -160,7 +181,7 @@ impl<H: HostHandler> WinitHost<H> {
                 viewport,
             },
         );
-        if self.error.is_none()
+        if !self.should_stop()
             && let Some(theme) = initial_theme
         {
             self.dispatch_event(event_loop, PlatformEvent::ThemeChanged(theme));
@@ -180,6 +201,9 @@ impl<H: HostHandler> WinitHost<H> {
     }
 
     fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
+        if self.should_stop() {
+            return;
+        }
         self.commands.clear();
         if let Err(error) = self.handler.on_event(event, &mut self.commands) {
             self.fail(event_loop, error);
@@ -189,9 +213,12 @@ impl<H: HostHandler> WinitHost<H> {
     }
 
     fn execute_commands(&mut self, event_loop: &ActiveEventLoop) {
-        // 取出本批命令, 避免命令执行期间再派发事件引发借用冲突.
-        let commands = std::mem::take(&mut self.commands);
-        for command in commands {
+        // 取出本批命令并在结束时回收容量, 避免命令执行期间重入引发借用冲突与反复堆分配.
+        let mut commands = std::mem::take(&mut self.commands);
+        for command in commands.drain(..) {
+            if self.should_stop() {
+                break;
+            }
             match command {
                 HostCommand::RequestRedraw(id) => {
                     if let Some(entry) = self.windows.get(&id) {
@@ -224,17 +251,11 @@ impl<H: HostHandler> WinitHost<H> {
                 HostCommand::OpenWindow { window, descriptor } => {
                     if let Err(error) = self.open_window(event_loop, window, &descriptor) {
                         self.fail(event_loop, error);
-                        return;
-                    }
-                    if self.error.is_some() {
-                        return;
+                        break;
                     }
                 }
                 HostCommand::CloseWindow(id) => {
                     self.close_window(event_loop, id);
-                    if self.error.is_some() {
-                        return;
-                    }
                 }
                 HostCommand::ScheduleTimer { id, after } => {
                     self.timers.schedule(id, Instant::now(), after);
@@ -243,11 +264,14 @@ impl<H: HostHandler> WinitHost<H> {
                     self.timers.cancel(id);
                 }
                 HostCommand::ExitApp => {
-                    event_loop.exit();
-                    return;
+                    self.request_exit(event_loop);
+                    break;
                 }
                 _ => {}
             }
+        }
+        if commands.capacity() > self.commands.capacity() {
+            self.commands = commands;
         }
     }
 
@@ -255,14 +279,14 @@ impl<H: HostHandler> WinitHost<H> {
         if self.error.is_none() {
             self.error = Some(error);
         }
-        event_loop.exit();
+        self.request_exit(event_loop);
     }
 }
 
 impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch_event(event_loop, PlatformEvent::Resumed);
-        if self.error.is_some() {
+        if self.should_stop() {
             return;
         }
 
@@ -280,9 +304,22 @@ impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
         winit_window_id: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        if self.should_stop() {
+            return;
+        }
         let Some(&window_id) = self.winit_to_opale.get(&winit_window_id) else {
             return;
         };
+
+        if matches!(event, WindowEvent::RedrawRequested) {
+            if let Some(entry) = self.windows.get(&window_id) {
+                let viewport = entry.input.viewport;
+                if let Err(error) = self.handler.on_redraw(window_id, viewport) {
+                    self.fail(event_loop, error);
+                }
+            }
+            return;
+        }
 
         let mapped = {
             let Some(entry) = self.windows.get_mut(&window_id) else {
@@ -291,30 +328,24 @@ impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
             map_window_event(window_id, &event, &mut entry.input)
         };
 
-        let is_redraw = matches!(event, WindowEvent::RedrawRequested);
-
         if let Some(platform_event) = mapped {
             self.dispatch_event(event_loop, platform_event);
-            if self.error.is_some() {
-                return;
-            }
-        }
-
-        if is_redraw && let Some(entry) = self.windows.get(&window_id) {
-            let viewport = entry.input.viewport;
-            if let Err(error) = self.handler.on_redraw(window_id, viewport) {
-                self.fail(event_loop, error);
-            }
         }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        if self.should_stop() {
+            return;
+        }
         match event {
             UserEvent::Wake => self.dispatch_event(event_loop, PlatformEvent::Wake),
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.should_stop() {
+            return;
+        }
         let now = Instant::now();
         let expired = self.timers.due_candidates(now);
 
@@ -324,7 +355,7 @@ impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
                 continue;
             }
             self.dispatch_event(event_loop, PlatformEvent::TimerFired(id));
-            if self.error.is_some() {
+            if self.should_stop() {
                 return;
             }
         }
@@ -338,12 +369,7 @@ impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         // 挂起时先销毁全部渲染 surface 再释放窗口句柄, 兼容 Android/iOS 生命周期.
-        let ids: Vec<WindowId> = self.windows.keys().copied().collect();
-        for id in ids {
-            self.handler.on_window_surface_destroyed(id);
-        }
-        self.windows.clear();
-        self.winit_to_opale.clear();
+        self.destroy_all_windows();
         self.dispatch_event(event_loop, PlatformEvent::Suspended);
     }
 }

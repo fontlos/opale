@@ -432,14 +432,14 @@ fn font_bytes_are_zero_copy_shared_and_registered_snapshot_survives_drain() {
 
     let pending = system.drain_pending_fonts();
     assert_eq!(pending.len(), 1);
-    assert!(Arc::ptr_eq(pending[0].1.bytes(), &raw));
+    assert!(std::ptr::eq(pending[0].1.as_slice().as_ptr(), raw.as_ptr()));
     assert!(!system.has_pending_fonts());
 
     // drain 之后仍可通过 registered_fonts() 重建/重传字体表.
     let all = system.registered_fonts();
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].0, pending[0].0);
-    assert!(Arc::ptr_eq(all[0].1.bytes(), &raw));
+    assert!(std::ptr::eq(all[0].1.as_slice().as_ptr(), raw.as_ptr()));
 }
 
 #[test]

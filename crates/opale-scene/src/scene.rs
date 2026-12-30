@@ -55,11 +55,8 @@ impl SceneFragment {
 /// A mutable display list builder for recording one frame or subtree fragment.
 #[derive(Clone, Debug)]
 pub struct Scene {
-    ops: Vec<DrawOp>,
-    // 路径, 字形与可变字体轴坐标存入侧缓冲区, 保持 DrawOp 紧凑并减少热点原语的堆分配.
-    paths: Vec<BezPath>,
-    glyphs: Vec<PositionedGlyph>,
-    normalized_coords: Vec<i16>,
+    // 复用于 SceneFragment 的底层缓冲池, 让后端统一按 &SceneFragment 重放而无需桥接 trait.
+    data: SceneFragment,
     // revision 仅在内容变更 (含 clear) 时单调递增, 用于后端缓存键.
     revision: u64,
     transform: Affine,
@@ -70,10 +67,7 @@ pub struct Scene {
 impl Default for Scene {
     fn default() -> Self {
         Self {
-            ops: Vec::new(),
-            paths: Vec::new(),
-            glyphs: Vec::new(),
-            normalized_coords: Vec::new(),
+            data: SceneFragment::default(),
             revision: 0,
             transform: Affine::IDENTITY,
             transform_stack: Vec::new(),
@@ -85,10 +79,7 @@ impl Default for Scene {
 impl PartialEq for Scene {
     fn eq(&self, other: &Self) -> bool {
         // revision 只服务于缓存, 不参与语义内容相等比较.
-        self.ops == other.ops
-            && self.paths == other.paths
-            && self.glyphs == other.glyphs
-            && self.normalized_coords == other.normalized_coords
+        self.data == other.data
             && self.transform == other.transform
             && self.transform_stack == other.transform_stack
             && self.layer_depth == other.layer_depth
@@ -106,35 +97,39 @@ impl Scene {
         self.revision
     }
 
+    /// Borrow the recorded display-list buffers as a [`SceneFragment`].
+    pub const fn as_fragment(&self) -> &SceneFragment {
+        &self.data
+    }
+
     /// Recorded drawing operations in replay order.
     pub fn ops(&self) -> &[DrawOp] {
-        &self.ops
+        self.data.ops()
     }
 
     /// Look up a path stored in this scene's path pool.
     pub fn path(&self, id: PathId) -> Option<&BezPath> {
-        self.paths.get(id.index())
+        self.data.path(id)
     }
 
     /// Look up a glyph slice stored in this scene's glyph pool.
     pub fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
-        self.glyphs.get(range.start as usize..range.end as usize)
+        self.data.glyphs(range)
     }
 
     /// Look up normalized variable-font coordinates stored in this scene's pool.
     pub fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
-        self.normalized_coords
-            .get(range.start as usize..range.end as usize)
+        self.data.normalized_coords(range)
     }
 
     /// Number of recorded drawing operations.
     pub fn len(&self) -> usize {
-        self.ops.len()
+        self.data.len()
     }
 
     /// Whether the scene has no operations.
     pub fn is_empty(&self) -> bool {
-        self.ops.is_empty()
+        self.data.is_empty()
     }
 
     /// The current active transform.
@@ -186,7 +181,15 @@ impl Scene {
     }
 
     /// Record a box shadow around `rrect`.
-    pub fn box_shadow(&mut self, rrect: RoundedRect, shadow: BoxShadow) {
+    pub fn box_shadow(&mut self, rrect: RoundedRect, mut shadow: BoxShadow) {
+        shadow.blur_radius = if shadow.blur_radius.is_finite() {
+            shadow.blur_radius.max(0.0)
+        } else {
+            0.0
+        };
+        if !shadow.spread_radius.is_finite() {
+            shadow.spread_radius = 0.0;
+        }
         self.push(DrawOp::BoxShadow {
             rrect,
             shadow,
@@ -259,17 +262,18 @@ impl Scene {
         if glyphs.is_empty() {
             return;
         }
-        let start = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
-        self.glyphs.extend_from_slice(glyphs);
-        let end = u32::try_from(self.glyphs.len()).unwrap_or(u32::MAX);
+        let start = u32::try_from(self.data.glyphs.len()).unwrap_or(u32::MAX);
+        self.data.glyphs.extend_from_slice(glyphs);
+        let end = u32::try_from(self.data.glyphs.len()).unwrap_or(u32::MAX);
 
         let normalized_coords = if options.normalized_coords.is_empty() {
             0..0
         } else {
-            let coords_start = u32::try_from(self.normalized_coords.len()).unwrap_or(u32::MAX);
-            self.normalized_coords
+            let coords_start = u32::try_from(self.data.normalized_coords.len()).unwrap_or(u32::MAX);
+            self.data
+                .normalized_coords
                 .extend_from_slice(options.normalized_coords);
-            let coords_end = u32::try_from(self.normalized_coords.len()).unwrap_or(u32::MAX);
+            let coords_end = u32::try_from(self.data.normalized_coords.len()).unwrap_or(u32::MAX);
             coords_start..coords_end
         };
 
@@ -292,7 +296,12 @@ impl Scene {
     }
 
     /// Push a compositing layer (`clip`, `opacity`, `blend_mode`).
-    pub fn push_layer(&mut self, layer: Layer) {
+    pub fn push_layer(&mut self, mut layer: Layer) {
+        layer.opacity = if layer.opacity.is_finite() {
+            layer.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self.push(DrawOp::PushLayer {
             layer,
             transform: self.transform,
@@ -359,21 +368,21 @@ impl Scene {
     }
 
     /// Consume this scene and produce an immutable [`SceneFragment`] for subtree caching.
-    pub fn into_fragment(self) -> Arc<SceneFragment> {
-        Arc::new(SceneFragment {
-            ops: self.ops,
-            paths: self.paths,
-            glyphs: self.glyphs,
-            normalized_coords: self.normalized_coords,
-        })
+    ///
+    /// Automatically closes any remaining open layers so cached fragments are always balanced.
+    pub fn into_fragment(mut self) -> Arc<SceneFragment> {
+        while self.layer_depth > 0 {
+            self.pop_layer();
+        }
+        Arc::new(self.data)
     }
 
     /// Clear all recorded operations and reset builder stacks, advancing `revision`.
     pub fn clear(&mut self) {
-        self.ops.clear();
-        self.paths.clear();
-        self.glyphs.clear();
-        self.normalized_coords.clear();
+        self.data.ops.clear();
+        self.data.paths.clear();
+        self.data.glyphs.clear();
+        self.data.normalized_coords.clear();
         self.transform = Affine::IDENTITY;
         self.transform_stack.clear();
         self.layer_depth = 0;
@@ -381,13 +390,13 @@ impl Scene {
     }
 
     fn intern_path(&mut self, path: BezPath) -> PathId {
-        let index = u32::try_from(self.paths.len()).unwrap_or(u32::MAX);
-        self.paths.push(path);
+        let index = u32::try_from(self.data.paths.len()).unwrap_or(u32::MAX);
+        self.data.paths.push(path);
         PathId::new(index)
     }
 
     fn push(&mut self, op: DrawOp) {
-        self.ops.push(op);
+        self.data.ops.push(op);
         self.revision = self.revision.wrapping_add(1);
     }
 }

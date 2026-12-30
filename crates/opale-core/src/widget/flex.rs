@@ -1,7 +1,5 @@
 //! Linear 1D flex layout container (`Flex`) and proportional `Expanded` wrapper.
 
-use std::any::Any;
-
 use kurbo::{Point, Rect, Size};
 
 use crate::layout::BoxConstraints;
@@ -35,16 +33,7 @@ impl Widget for Expanded {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         // Flex 已将主轴钳紧到分配份额, 交叉轴保留父级约束 (可能是无界 inf),
         // 原样透传 bc 避免交叉轴无界时把子控件高度/宽度错误压扁为 0.
-        let mut max_size = Size::ZERO;
-        for idx in 0..cx.child_count() {
-            if let Some(child) = cx.child_at(idx) {
-                let size = cx.layout_child(child, bc);
-                cx.place_child(child, Point::ZERO);
-                max_size.width = max_size.width.max(size.width);
-                max_size.height = max_size.height.max(size.height);
-            }
-        }
-        bc.constrain(max_size)
+        cx.layout_passthrough(bc)
     }
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
@@ -53,10 +42,6 @@ impl Widget for Expanded {
 
     fn flex_factor(&self) -> f64 {
         self.flex
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
     }
 }
 
@@ -130,6 +115,12 @@ impl Flex {
         }
     }
 
+    /// Set the primary layout axis (`Horizontal` or `Vertical`).
+    pub const fn axis(mut self, axis: Axis) -> Self {
+        self.axis = axis;
+        self
+    }
+
     /// Set spacing between consecutive children along the main axis.
     pub fn gap(mut self, gap: f64) -> Self {
         self.gap = if gap.is_finite() { gap.max(0.0) } else { 0.0 };
@@ -179,14 +170,14 @@ impl Flex {
 
 impl Widget for Flex {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        let children = cx.children();
-        if children.is_empty() {
+        let count = cx.child_count();
+        if count == 0 {
             return bc.constrain(Size::ZERO);
         }
 
         let max_main = self.main_of(bc.max());
         let max_cross = self.cross_of(bc.max());
-        let total_gap = self.gap * (children.len().saturating_sub(1) as f64);
+        let total_gap = self.gap * (count.saturating_sub(1) as f64);
 
         let stretch = self.align == AlignItems::Stretch && max_cross.is_finite();
         let min_cross = if stretch { max_cross } else { 0.0 };
@@ -195,8 +186,11 @@ impl Widget for Flex {
         let mut used_main = 0.0;
         let mut max_child_cross: f64 = 0.0;
 
-        // 第一遍: 先测量所有固定 (非 flex) 子节点.
-        for &child in &children {
+        // 第一遍: 按索引零分配测量所有固定 (非 flex) 子节点.
+        for idx in 0..count {
+            let Some(child) = cx.child_at(idx) else {
+                continue;
+            };
             let flex = cx.child_flex(child);
             if flex > 0.0 {
                 total_flex += flex;
@@ -219,7 +213,10 @@ impl Widget for Flex {
                 0.0
             };
 
-            for &child in &children {
+            for idx in 0..count {
+                let Some(child) = cx.child_at(idx) else {
+                    continue;
+                };
                 let flex = cx.child_flex(child);
                 if flex <= 0.0 {
                     continue;
@@ -253,19 +250,22 @@ impl Widget for Flex {
             Justify::Center => (free_space * 0.5, 0.0),
             Justify::End => (free_space, 0.0),
             Justify::SpaceBetween => {
-                if children.len() > 1 {
-                    (0.0, free_space / ((children.len() - 1) as f64))
+                if count > 1 {
+                    (0.0, free_space / ((count - 1) as f64))
                 } else {
                     (0.0, 0.0)
                 }
             }
             Justify::SpaceEvenly => {
-                let step = free_space / ((children.len() + 1) as f64);
+                let step = free_space / ((count + 1) as f64);
                 (step, step)
             }
         };
 
-        for child in children {
+        for idx in 0..count {
+            let Some(child) = cx.child_at(idx) else {
+                continue;
+            };
             let size = cx.child_size(child);
             let child_cross = self.cross_of(size);
             let cross_pos = match self.align {
@@ -283,9 +283,5 @@ impl Widget for Flex {
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
     }
 }

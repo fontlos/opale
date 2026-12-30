@@ -73,6 +73,22 @@ impl<'a> LayoutCx<'a> {
     pub fn child_size(&self, child: NodeId) -> Size {
         self.tree.node_size(child)
     }
+
+    /// Lay out all direct children with `bc` unchanged at `Point::ZERO` and return the constrained bounding size.
+    ///
+    /// Used by layout-transparent single-child wrappers (`Opacity`, `Visibility`, `Disabled`, `Clip`, `Expanded`, `Show`/`Match`).
+    pub fn layout_passthrough(&mut self, bc: BoxConstraints) -> Size {
+        let mut max_size = Size::ZERO;
+        for idx in 0..self.child_count() {
+            if let Some(child) = self.child_at(idx) {
+                let size = self.layout_child(child, bc);
+                self.place_child(child, Point::ZERO);
+                max_size.width = max_size.width.max(size.width);
+                max_size.height = max_size.height.max(size.height);
+            }
+        }
+        bc.constrain(max_size)
+    }
 }
 
 /// Context available while a widget records drawing operations into a [`Scene`].
@@ -101,52 +117,49 @@ impl<'a> PaintCx<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusRequest {
+    Acquire(NodeId),
+    ReleaseIfOwned(NodeId),
+}
+
+pub(crate) struct EventDeliveryMeta {
+    pub(crate) window_id: WindowId,
+    pub(crate) node_id: NodeId,
+    pub(crate) target: NodeId,
+    pub(crate) phase: EventPhase,
+    pub(crate) bounds: Rect,
+    pub(crate) is_focused: bool,
+    pub(crate) is_hovered: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct EventOutcome {
     pub(crate) handled: bool,
     pub(crate) stop_propagation: bool,
     pub(crate) dirty: DirtyFlags,
-    pub(crate) focus_request: Option<Option<NodeId>>,
+    pub(crate) focus_request: Option<FocusRequest>,
     pub(crate) capture_requests: Vec<(PointerId, Option<NodeId>)>,
     pub(crate) cursor_override: Option<CursorIcon>,
 }
 
 /// Context available while a widget handles a routed [`UiEvent`](crate::UiEvent).
 pub struct EventCx<'a> {
-    window_id: WindowId,
     viewport: &'a Viewport,
-    node_id: NodeId,
-    target: NodeId,
-    phase: EventPhase,
-    bounds: Rect,
-    is_focused: bool,
-    is_hovered: bool,
+    meta: EventDeliveryMeta,
     commands: &'a mut Vec<HostCommand>,
     outcome: EventOutcome,
 }
 
 impl<'a> EventCx<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        window_id: WindowId,
         viewport: &'a Viewport,
-        node_id: NodeId,
-        target: NodeId,
-        phase: EventPhase,
-        bounds: Rect,
-        is_focused: bool,
-        is_hovered: bool,
+        meta: EventDeliveryMeta,
         commands: &'a mut Vec<HostCommand>,
     ) -> Self {
         Self {
-            window_id,
             viewport,
-            node_id,
-            target,
-            phase,
-            bounds,
-            is_focused,
-            is_hovered,
+            meta,
             commands,
             outcome: EventOutcome::default(),
         }
@@ -158,7 +171,7 @@ impl<'a> EventCx<'a> {
 
     /// The window receiving this event.
     pub const fn window_id(&self) -> WindowId {
-        self.window_id
+        self.meta.window_id
     }
 
     /// The current window viewport.
@@ -168,40 +181,40 @@ impl<'a> EventCx<'a> {
 
     /// The node currently executing `Widget::event`.
     pub const fn node_id(&self) -> NodeId {
-        self.node_id
+        self.meta.node_id
     }
 
     /// The deepest hit-tested or focused target node for this event.
     pub const fn target(&self) -> NodeId {
-        self.target
+        self.meta.target
     }
 
     /// The current propagation phase (`Capture`, `Target`, or `Bubble`).
     pub const fn phase(&self) -> EventPhase {
-        self.phase
+        self.meta.phase
     }
 
     /// This node's rectangle in logical window coordinates.
     pub const fn bounds(&self) -> Rect {
-        self.bounds
+        self.meta.bounds
     }
 
     /// Convert a window-space point into this node's local coordinate space.
     pub fn to_local(&self, window_point: Point) -> Point {
         Point::new(
-            window_point.x - self.bounds.x0,
-            window_point.y - self.bounds.y0,
+            window_point.x - self.meta.bounds.x0,
+            window_point.y - self.meta.bounds.y0,
         )
     }
 
     /// Whether this node currently holds keyboard focus.
     pub const fn is_focused(&self) -> bool {
-        self.is_focused
+        self.meta.is_focused
     }
 
     /// Whether this node is currently on the primary pointer's hover path.
     pub const fn is_hovered(&self) -> bool {
-        self.is_hovered
+        self.meta.is_hovered
     }
 
     /// Mark the event as handled without stopping further propagation.
@@ -215,30 +228,30 @@ impl<'a> EventCx<'a> {
         self.outcome.stop_propagation = true;
     }
 
-    /// Mark this node dirty; layout or paint dirtiness also queues a window redraw.
+    /// Mark this node dirty; layout, paint, or transform dirtiness also queues a window redraw.
     pub fn mark_dirty(&mut self, flags: DirtyFlags) {
         self.outcome.dirty.insert(flags);
-        if flags.intersects(DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::TRANSFORM) {
+        if flags.needs_redraw() {
             self.commands
-                .push(HostCommand::RequestRedraw(self.window_id));
+                .push(HostCommand::RequestRedraw(self.meta.window_id));
         }
     }
 
     /// Request keyboard focus for this node.
     pub fn request_focus(&mut self) {
-        self.outcome.focus_request = Some(Some(self.node_id));
+        self.outcome.focus_request = Some(FocusRequest::Acquire(self.meta.node_id));
     }
 
     /// Clear keyboard focus if held by this node.
     pub fn release_focus(&mut self) {
-        self.outcome.focus_request = Some(None);
+        self.outcome.focus_request = Some(FocusRequest::ReleaseIfOwned(self.meta.node_id));
     }
 
     /// Capture subsequent events from `pointer` until release or pointer-up.
     pub fn capture_pointer(&mut self, pointer: PointerId) {
         self.outcome
             .capture_requests
-            .push((pointer, Some(self.node_id)));
+            .push((pointer, Some(self.meta.node_id)));
     }
 
     /// Release an active capture for `pointer`.

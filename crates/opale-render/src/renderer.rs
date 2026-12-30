@@ -2,12 +2,10 @@
 
 use std::sync::Arc;
 
-use opale_platform::NativeWindow;
+use opale_platform::{NativeWindow, PhysicalSize};
 use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
 
-use crate::{
-    Capabilities, Frame, OffscreenId, RenderError, RenderTarget, RgbaImage, SurfaceId, SurfaceSize,
-};
+use crate::{Capabilities, Frame, OffscreenId, RenderError, RenderTarget, RgbaImage, SurfaceId};
 
 /// An object-safe rendering backend contract.
 ///
@@ -19,20 +17,20 @@ pub trait Renderer {
     fn create_surface(
         &mut self,
         window: Arc<dyn NativeWindow>,
-        size: SurfaceSize,
+        size: PhysicalSize,
     ) -> Result<SurfaceId, RenderError>;
 
     /// Resize an existing window surface.
-    fn resize_surface(&mut self, id: SurfaceId, size: SurfaceSize) -> Result<(), RenderError>;
+    fn resize_surface(&mut self, id: SurfaceId, size: PhysicalSize) -> Result<(), RenderError>;
 
     /// Destroy a window surface and release its presentation resources.
     fn destroy_surface(&mut self, id: SurfaceId);
 
     /// Create a headless offscreen render target.
-    fn create_offscreen(&mut self, size: SurfaceSize) -> Result<OffscreenId, RenderError>;
+    fn create_offscreen(&mut self, size: PhysicalSize) -> Result<OffscreenId, RenderError>;
 
     /// Resize an existing offscreen render target.
-    fn resize_offscreen(&mut self, id: OffscreenId, size: SurfaceSize) -> Result<(), RenderError>;
+    fn resize_offscreen(&mut self, id: OffscreenId, size: PhysicalSize) -> Result<(), RenderError>;
 
     /// Read back rendered premultiplied RGBA8 pixels from an offscreen target.
     fn readback_rgba(&self, id: OffscreenId) -> Result<RgbaImage, RenderError>;
@@ -81,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_new_copies_scene_revision_and_multi_damage() {
+    fn frame_new_carries_scene_and_multi_damage() {
         let mut scene = Scene::new();
         scene.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
         let rects = [
@@ -91,7 +89,7 @@ mod tests {
 
         let frame = Frame::new(&scene, Some(&rects), 2.0, Some(Color::WHITE));
 
-        assert_eq!(frame.revision, scene.revision());
+        assert_eq!(frame.scene.revision(), scene.revision());
         assert_eq!(frame.scale_factor, 2.0);
         assert_eq!(frame.damage.map(|d| d.len()), Some(2));
     }
@@ -104,7 +102,7 @@ mod tests {
             fn create_surface(
                 &mut self,
                 _window: Arc<dyn NativeWindow>,
-                _size: SurfaceSize,
+                _size: PhysicalSize,
             ) -> Result<SurfaceId, RenderError> {
                 Ok(SurfaceId::new(1))
             }
@@ -112,21 +110,24 @@ mod tests {
             fn resize_surface(
                 &mut self,
                 _id: SurfaceId,
-                _size: SurfaceSize,
+                _size: PhysicalSize,
             ) -> Result<(), RenderError> {
                 Ok(())
             }
 
             fn destroy_surface(&mut self, _id: SurfaceId) {}
 
-            fn create_offscreen(&mut self, _size: SurfaceSize) -> Result<OffscreenId, RenderError> {
+            fn create_offscreen(
+                &mut self,
+                _size: PhysicalSize,
+            ) -> Result<OffscreenId, RenderError> {
                 Ok(OffscreenId::new(1))
             }
 
             fn resize_offscreen(
                 &mut self,
                 _id: OffscreenId,
-                _size: SurfaceSize,
+                _size: PhysicalSize,
             ) -> Result<(), RenderError> {
                 Ok(())
             }

@@ -17,14 +17,6 @@ impl Drop for TrackGuard<'_> {
     }
 }
 
-struct OwnerScopeGuard<'a>(&'a RuntimeInner);
-
-impl Drop for OwnerScopeGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.owners.borrow_mut().pop();
-    }
-}
-
 struct FlushGuard<'a>(&'a RuntimeInner);
 
 impl Drop for FlushGuard<'_> {
@@ -80,18 +72,20 @@ impl RuntimeInner {
 
     /// Pull phase for a memo: ensure its cached value is up-to-date and glitch-free.
     pub(crate) fn ensure_memo_fresh(&self, key: SlotKey) -> u64 {
+        // 仅在 Check 状态克隆依赖表, Clean/Dirty 热路径零堆分配.
         let (state, version, deps) = {
             let graph = self.graph.borrow();
             let Some(node) = graph.memos.get(key) else {
                 panic!("cannot access a disposed Memo");
             };
-            (node.state, node.version, node.dependencies.clone())
+            let deps = (node.state == NodeState::Check).then(|| node.dependencies.clone());
+            (node.state, node.version, deps)
         };
 
         let needs_recompute = match state {
             NodeState::Clean => return version,
             NodeState::Dirty => true,
-            NodeState::Check => self.any_dependency_changed(&deps),
+            NodeState::Check => self.any_dependency_changed(deps.as_deref().unwrap_or(&[])),
         };
 
         if !needs_recompute {
@@ -114,8 +108,7 @@ impl RuntimeInner {
         };
 
         let changed = {
-            self.owners.borrow_mut().push(owner_scope);
-            let _owner_guard = OwnerScopeGuard(self);
+            let _owner_guard = self.push_owner_scope(owner_scope);
             self.tracking
                 .borrow_mut()
                 .push(Some(ObserverKey::Memo(key)));
@@ -135,11 +128,7 @@ impl RuntimeInner {
             let new_version = node.version;
             if changed {
                 // Memo 确实变化时, 将直接下游从 Check 升级为 Dirty.
-                if let Some(subs) = graph.subscribers.get(&SourceKey::Memo(key)).cloned() {
-                    for sub in subs {
-                        graph.mark_observer(sub, NodeState::Dirty);
-                    }
-                }
+                graph.propagate_dirty(SourceKey::Memo(key));
             }
             new_version
         } else {
@@ -197,13 +186,14 @@ impl RuntimeInner {
                 // 可能已被同一轮前面执行的 Effect 销毁了所属 Scope.
                 return;
             };
-            (node.state, node.dependencies.clone())
+            let deps = (node.state == NodeState::Check).then(|| node.dependencies.clone());
+            (node.state, deps)
         };
 
         let should_run = match state {
             NodeState::Clean => false,
             NodeState::Dirty => true,
-            NodeState::Check => self.any_dependency_changed(&deps),
+            NodeState::Check => self.any_dependency_changed(deps.as_deref().unwrap_or(&[])),
         };
 
         if !should_run {
@@ -226,8 +216,7 @@ impl RuntimeInner {
         };
 
         // 切回 Effect 原始所属作用域, 保证重跑时 use_context() 与新建资源不漂移到 root_scope.
-        self.owners.borrow_mut().push(owner_scope);
-        let _owner_guard = OwnerScopeGuard(self);
+        let _owner_guard = self.push_owner_scope(owner_scope);
         self.tracking
             .borrow_mut()
             .push(Some(ObserverKey::Effect(key)));

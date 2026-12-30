@@ -59,6 +59,17 @@ impl DirtyFlags {
         self.0 &= !other.0;
     }
 
+    /// Whether any layout, paint, or transform flag requires redrawing the window.
+    pub const fn needs_redraw(self) -> bool {
+        self.intersects(Self(
+            Self::LAYOUT.0
+                | Self::SUBTREE_LAYOUT.0
+                | Self::PAINT.0
+                | Self::SUBTREE_PAINT.0
+                | Self::TRANSFORM.0,
+        ))
+    }
+
     /// Convert local dirty flags into the corresponding ancestor `SUBTREE_*` bits.
     pub const fn subtree_bubble(self) -> Self {
         let mut out = 0u8;

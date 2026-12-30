@@ -63,16 +63,7 @@ impl Clip {
 
 impl Widget for Clip {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        let mut max_size = Size::ZERO;
-        for idx in 0..cx.child_count() {
-            if let Some(child) = cx.child_at(idx) {
-                let size = cx.layout_child(child, bc);
-                cx.place_child(child, Point::ZERO);
-                max_size.width = max_size.width.max(size.width);
-                max_size.height = max_size.height.max(size.height);
-            }
-        }
-        bc.constrain(max_size)
+        cx.layout_passthrough(bc)
     }
 
     fn clip_shape(&self, bounds: Rect) -> Option<ClipShape> {

@@ -3,9 +3,10 @@
 use std::error::Error;
 use std::fmt;
 
+use opale_platform::PhysicalSize;
 use opale_scene::resource::FontId;
 
-use crate::{OffscreenId, SurfaceId, SurfaceSize};
+use crate::{OffscreenId, SurfaceId};
 
 /// Errors returned by a [`Renderer`](crate::Renderer).
 #[derive(Debug)]
@@ -15,8 +16,10 @@ pub enum RenderError {
     SurfaceNotFound(SurfaceId),
     /// The offscreen target identifier is not known to this renderer.
     OffscreenNotFound(OffscreenId),
-    /// The requested target size is invalid (zero, or above backend limit).
-    InvalidSurfaceSize(SurfaceSize),
+    /// The requested surface or offscreen target size exceeds backend limits.
+    InvalidSurfaceSize(PhysicalSize),
+    /// The uploaded image size is empty or exceeds backend limits.
+    InvalidImageSize(PhysicalSize),
     /// The uploaded font data is invalid or the collection face index is out of bounds.
     InvalidFontData(FontId),
     /// The backend does not support the requested operation.
@@ -38,7 +41,10 @@ impl fmt::Display for RenderError {
             Self::SurfaceNotFound(id) => write!(f, "surface {id:?} not found"),
             Self::OffscreenNotFound(id) => write!(f, "offscreen target {id:?} not found"),
             Self::InvalidSurfaceSize(size) => {
-                write!(f, "invalid surface size {}x{}", size.width, size.height)
+                write!(f, "invalid surface size {}x{}", size.width(), size.height())
+            }
+            Self::InvalidImageSize(size) => {
+                write!(f, "invalid image size {}x{}", size.width(), size.height())
             }
             Self::InvalidFontData(id) => write!(f, "invalid font data for {id:?}"),
             Self::Unsupported(message) => {

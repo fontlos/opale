@@ -1,7 +1,5 @@
 //! Edge-insetting layout container widget.
 
-use std::any::Any;
-
 use kurbo::{Point, Rect, Size};
 
 use crate::layout::{BoxConstraints, EdgeInsets};
@@ -57,9 +55,5 @@ impl Widget for Padding {
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
     }
 }

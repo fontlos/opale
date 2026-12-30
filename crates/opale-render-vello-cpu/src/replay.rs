@@ -1,13 +1,12 @@
 //! Display list replay from `opale-scene` onto `vello_cpu::RenderContext`.
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::sync::Arc;
 
-use opale_scene::resource::{FontId, ImageId, PathId, PositionedGlyph};
+use opale_scene::resource::{FontId, ImageId};
 use opale_scene::{
-    Affine, BezPath, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, Rect,
-    RoundedRect, RoundedRectRadii, Scene, SceneFragment, Stroke,
+    Affine, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, Rect, RoundedRect,
+    RoundedRectRadii, Scene, SceneFragment, Stroke,
 };
 use vello_cpu::kurbo::Shape;
 use vello_cpu::peniko::FontData as VelloFontData;
@@ -15,49 +14,7 @@ use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
 
 // 限制 SceneFragment 嵌套深度, 防止异常递归场景触发栈溢出.
 const MAX_FRAGMENT_DEPTH: usize = 64;
-
-pub(crate) trait OpSource {
-    fn ops(&self) -> &[DrawOp];
-    fn path(&self, id: PathId) -> Option<&BezPath>;
-    fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]>;
-    fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]>;
-}
-
-impl OpSource for Scene {
-    fn ops(&self) -> &[DrawOp] {
-        Scene::ops(self)
-    }
-
-    fn path(&self, id: PathId) -> Option<&BezPath> {
-        Scene::path(self, id)
-    }
-
-    fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
-        Scene::glyphs(self, range)
-    }
-
-    fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
-        Scene::normalized_coords(self, range)
-    }
-}
-
-impl OpSource for SceneFragment {
-    fn ops(&self) -> &[DrawOp] {
-        SceneFragment::ops(self)
-    }
-
-    fn path(&self, id: PathId) -> Option<&BezPath> {
-        SceneFragment::path(self, id)
-    }
-
-    fn glyphs(&self, range: Range<u32>) -> Option<&[PositionedGlyph]> {
-        SceneFragment::glyphs(self, range)
-    }
-
-    fn normalized_coords(&self, range: Range<u32>) -> Option<&[i16]> {
-        SceneFragment::normalized_coords(self, range)
-    }
-}
+const PATH_TOLERANCE: f64 = 0.1;
 
 pub(crate) fn replay_scene(
     context: &mut RenderContext,
@@ -73,15 +30,23 @@ pub(crate) fn replay_scene(
         1.0
     };
     let scale = Affine::scale(safe_scale);
-    replay_source(context, resources, images, fonts, scene, scale, 0);
+    replay_fragment(
+        context,
+        resources,
+        images,
+        fonts,
+        scene.as_fragment(),
+        scale,
+        0,
+    );
 }
 
-fn replay_source(
+fn replay_fragment(
     context: &mut RenderContext,
     resources: &mut Resources,
     images: &HashMap<ImageId, Arc<Pixmap>>,
     fonts: &HashMap<FontId, VelloFontData>,
-    source: &dyn OpSource,
+    source: &SceneFragment,
     outer_transform: Affine,
     depth: usize,
 ) {
@@ -112,7 +77,7 @@ fn replay_source(
                 set_brush(context, brush);
                 context.set_fill_rule(Fill::NonZero);
                 context.set_transform(outer_transform * *transform);
-                context.fill_path(&rrect.to_path(0.1));
+                context.fill_path(&rrect.to_path(PATH_TOLERANCE));
             }
             DrawOp::StrokeRoundedRect {
                 rrect,
@@ -124,7 +89,7 @@ fn replay_source(
                     set_brush(context, brush);
                     context.set_stroke(Stroke::new(*stroke_width));
                     context.set_transform(outer_transform * *transform);
-                    context.stroke_path(&rrect.to_path(0.1));
+                    context.stroke_path(&rrect.to_path(PATH_TOLERANCE));
                 }
             }
             DrawOp::BoxShadow {
@@ -216,13 +181,18 @@ fn replay_source(
             DrawOp::PushLayer { layer, transform } => {
                 let clip_path = match layer.clip {
                     ClipShape::None => None,
-                    ClipShape::Rect(rect) => Some(rect.to_path(0.1)),
-                    ClipShape::RoundedRect(rrect) => Some(rrect.to_path(0.1)),
+                    ClipShape::Rect(rect) => Some(rect.to_path(PATH_TOLERANCE)),
+                    ClipShape::RoundedRect(rrect) => Some(rrect.to_path(PATH_TOLERANCE)),
                     ClipShape::Path(id) => source.path(id).cloned(),
                     _ => None,
                 };
                 let blend = (layer.blend_mode != BlendMode::default()).then_some(layer.blend_mode);
-                let opacity = (layer.opacity < 1.0).then_some(layer.opacity);
+                let safe_opacity = if layer.opacity.is_finite() {
+                    layer.opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let opacity = (safe_opacity < 1.0).then_some(safe_opacity);
 
                 if clip_path.is_some() || blend.is_some() || opacity.is_some() {
                     context.set_transform(outer_transform * *transform);
@@ -241,7 +211,7 @@ fn replay_source(
                 fragment,
                 transform,
             } => {
-                replay_source(
+                replay_fragment(
                     context,
                     resources,
                     images,
@@ -356,12 +326,12 @@ fn render_box_shadow(
         );
         context.set_paint(shadow.color);
         context.set_fill_rule(Fill::NonZero);
-        context.fill_path(&shadow_rrect.to_path(0.1));
+        context.fill_path(&shadow_rrect.to_path(PATH_TOLERANCE));
     }
 }
 
 fn render_inset_shadow(context: &mut RenderContext, rrect: RoundedRect, shadow: BoxShadow) {
-    let clip_path = rrect.to_path(0.1);
+    let clip_path = rrect.to_path(PATH_TOLERANCE);
     let spread = shadow.spread_radius;
     let base = rrect.rect();
     let inner = Rect::new(
@@ -404,8 +374,8 @@ fn render_inset_shadow(context: &mut RenderContext, rrect: RoundedRect, shadow: 
                 (radii.bottom_left - spread).max(0.0),
             ),
         );
-        let mut ring = outer.to_path(0.1);
-        ring.extend(inner_rrect.to_path(0.1));
+        let mut ring = outer.to_path(PATH_TOLERANCE);
+        ring.extend(inner_rrect.to_path(PATH_TOLERANCE));
         context.set_fill_rule(Fill::EvenOdd);
         context.fill_path(&ring);
     }

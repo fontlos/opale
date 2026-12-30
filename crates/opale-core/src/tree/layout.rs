@@ -78,6 +78,7 @@ impl UiTree {
             node.widget = Some(widget);
             node.last_constraints = Some(bc);
             node.size = clamped;
+            node.needs_world_sync = true;
             node.dirty
                 .remove(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT);
             if size_changed {
@@ -90,8 +91,20 @@ impl UiTree {
     }
 
     pub(crate) fn set_relative_origin(&mut self, id: NodeId, origin: Point) {
-        if let Some(node) = self.nodes.get_mut(id) {
+        let parent = {
+            let Some(node) = self.nodes.get_mut(id) else {
+                return;
+            };
+            if node.origin == origin {
+                return;
+            }
             node.origin = origin;
+            node.needs_world_sync = true;
+            node.parent
+        };
+        // 子节点位置变化时, 父节点缓存的 SceneFragment 中烘焙了旧平移量, 需标 SUBTREE_PAINT 重组父片段 (子片段仍可 O(1) 复用).
+        if let Some(parent_id) = parent {
+            self.mark_dirty(parent_id, DirtyFlags::SUBTREE_PAINT);
         }
     }
 
@@ -122,9 +135,9 @@ impl UiTree {
     }
 
     fn sync_world_origins(&mut self, root: NodeId) {
-        // 单栈迭代同步世界坐标, 消除每节点递归调用与 children Vec 克隆.
-        let mut stack = vec![(root, Point::ZERO)];
-        while let Some((id, parent_world)) = stack.pop() {
+        // 单栈迭代增量同步世界坐标: 跳过未重排且继承原点未变的干净子树, 避免局部布局退化为全树 O(N) 遍历.
+        let mut stack = vec![(root, Point::ZERO, false)];
+        while let Some((id, parent_world, force_descendants)) = stack.pop() {
             let Some(node) = self.nodes.get_mut(id) else {
                 continue;
             };
@@ -132,9 +145,16 @@ impl UiTree {
                 parent_world.x + node.origin.x,
                 parent_world.y + node.origin.y,
             );
+            let moved = node.world_origin != world;
+            let was_dirty = node.needs_world_sync;
+            if !force_descendants && !moved && !was_dirty {
+                continue;
+            }
             node.world_origin = world;
+            node.needs_world_sync = false;
+            let propagate = force_descendants || moved;
             for &child in node.children.iter().rev() {
-                stack.push((child, world));
+                stack.push((child, world, propagate));
             }
         }
     }

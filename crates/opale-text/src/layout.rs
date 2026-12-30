@@ -20,12 +20,6 @@ pub struct ShapedRun {
     pub normalized_coords: Vec<i16>,
     /// Optional per-glyph transform (such as synthetic oblique skew).
     pub glyph_transform: Option<Affine>,
-    /// Line baseline Y coordinate in logical pixels.
-    pub baseline: f32,
-    /// Run start X coordinate in logical pixels.
-    pub offset: f32,
-    /// Horizontal advance of this run in logical pixels.
-    pub advance: f32,
 }
 
 /// Metrics for a single laid-out line inside a [`TextLayout`].

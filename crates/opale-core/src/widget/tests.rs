@@ -6,6 +6,7 @@ use opale_platform::Viewport;
 use opale_platform::window::PhysicalSize;
 use opale_scene::{Color, DrawOp, Scene};
 
+use super::test_widgets::{TestRect as Rectangle, TestSizedBox as SizedBox};
 use super::*;
 use crate::layout::{AlignItems, Alignment, BoxConstraints, Justify};
 use crate::tree::{DirtyFlags, UiTree};

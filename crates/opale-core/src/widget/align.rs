@@ -1,7 +1,5 @@
 //! 2D alignment value and single-child alignment container widget.
 
-use std::any::Any;
-
 use kurbo::{Point, Rect, Size};
 
 use crate::layout::BoxConstraints;
@@ -96,9 +94,5 @@ impl Widget for Align {
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
     }
 }

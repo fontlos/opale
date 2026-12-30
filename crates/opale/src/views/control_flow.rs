@@ -21,16 +21,7 @@ struct SlotWidget;
 impl Widget for SlotWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         // 原样透传父级约束, 使 Show/Match 内部的 Expanded 等受紧约束控件正常生效.
-        let mut max_size = Size::ZERO;
-        for idx in 0..cx.child_count() {
-            if let Some(child) = cx.child_at(idx) {
-                let size = cx.layout_child(child, bc);
-                cx.place_child(child, Point::ZERO);
-                max_size.width = max_size.width.max(size.width);
-                max_size.height = max_size.height.max(size.height);
-            }
-        }
-        bc.constrain(max_size)
+        cx.layout_passthrough(bc)
     }
 
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {

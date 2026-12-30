@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
 use opale_render::{
-    Frame, OffscreenId, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId, SurfaceSize,
+    Frame, OffscreenId, PhysicalSize, RenderError, RenderTarget, Renderer, RgbaImage, SurfaceId,
 };
 use opale_scene::resource::{
     FontData, FontId, GlyphRunOptions, ImageData, ImageId, PositionedGlyph,
@@ -47,7 +47,7 @@ fn render_offscreen(
     scene: &Scene,
 ) -> RgbaImage {
     let id = renderer
-        .create_offscreen(SurfaceSize::new(width, height))
+        .create_offscreen(PhysicalSize::new(width, height))
         .unwrap();
     let frame = Frame::new(scene, None, scale, Some(clear));
     renderer
@@ -85,10 +85,12 @@ fn transparent_clear_zeroes_offscreen_target() {
 #[test]
 fn resize_offscreen_reallocates_target() {
     let mut renderer = test_renderer();
-    let id = renderer.create_offscreen(SurfaceSize::new(10, 10)).unwrap();
+    let id = renderer
+        .create_offscreen(PhysicalSize::new(10, 10))
+        .unwrap();
 
     renderer
-        .resize_offscreen(id, SurfaceSize::new(20, 30))
+        .resize_offscreen(id, PhysicalSize::new(20, 30))
         .unwrap();
 
     let image = renderer.readback_rgba(id).unwrap();
@@ -97,15 +99,45 @@ fn resize_offscreen_reallocates_target() {
 }
 
 #[test]
-fn oversized_offscreen_is_clamped() {
+fn oversized_offscreen_is_rejected_consistently_with_capabilities() {
+    let mut renderer = test_renderer();
+    let oversized = PhysicalSize::new(MAX_SURFACE_DIMENSION + 1, 1);
+    assert!(matches!(
+        renderer.create_offscreen(oversized),
+        Err(RenderError::InvalidSurfaceSize(sz)) if sz == oversized
+    ));
+}
+
+#[test]
+fn render_without_clear_does_not_ghost_previous_frame_pixels() {
     let mut renderer = test_renderer();
     let id = renderer
-        .create_offscreen(SurfaceSize::new(u32::MAX, 1))
+        .create_offscreen(PhysicalSize::new(20, 20))
+        .unwrap();
+
+    let mut first = Scene::new();
+    first.fill_rect(Rect::new(0.0, 0.0, 20.0, 20.0), red());
+    renderer
+        .render(
+            RenderTarget::Offscreen(id),
+            &Frame::new(&first, None, 1.0, None),
+        )
+        .unwrap();
+
+    // 第二帧缩小绘制区域且 clear = None, 区域外必须清零为透明黑而非残留上一帧红色像素.
+    let mut second = Scene::new();
+    second.fill_rect(Rect::new(0.0, 0.0, 8.0, 8.0), blue());
+    renderer
+        .render(
+            RenderTarget::Offscreen(id),
+            &Frame::new(&second, None, 1.0, None),
+        )
         .unwrap();
 
     let image = renderer.readback_rgba(id).unwrap();
-    assert_eq!(image.width(), MAX_SURFACE_DIMENSION);
-    assert_eq!(image.height(), 1);
+    assert_eq!(image.pixel(4, 4), Some(expected_rgba(blue())));
+    assert_eq!(image.pixel(15, 15), Some([0, 0, 0, 0]));
+    renderer.destroy_offscreen(id);
 }
 
 #[test]
@@ -116,7 +148,7 @@ fn upload_image_rejects_dimensions_above_max_surface_limit() {
 
     assert!(matches!(
         renderer.upload_image(ImageId::new(1), &img),
-        Err(RenderError::InvalidSurfaceSize(sz)) if sz == SurfaceSize::new(too_wide, 1)
+        Err(RenderError::InvalidImageSize(sz)) if sz == PhysicalSize::new(too_wide, 1)
     ));
 }
 
@@ -285,7 +317,7 @@ fn pixel_pack_is_0rgb() {
 #[test]
 fn present_reports_missing_softbuffer() {
     let mut renderer = test_renderer();
-    let id = renderer.create_windowless_surface(SurfaceSize::new(1, 1));
+    let id = renderer.create_windowless_surface(PhysicalSize::new(1, 1));
 
     let error = renderer.present(id).unwrap_err();
     assert!(matches!(error, RenderError::Unsupported(_)));
@@ -296,7 +328,7 @@ fn unknown_targets_are_reported() {
     let mut renderer = test_renderer();
 
     assert!(matches!(
-        renderer.resize_surface(SurfaceId::new(999), SurfaceSize::new(1, 1)),
+        renderer.resize_surface(SurfaceId::new(999), PhysicalSize::new(1, 1)),
         Err(RenderError::SurfaceNotFound(_))
     ));
     assert!(matches!(

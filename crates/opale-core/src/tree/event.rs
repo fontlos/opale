@@ -7,9 +7,15 @@ use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 use opale_scene::ClipShape;
 
 use super::UiTree;
-use crate::context::EventCx;
+use crate::context::{EventCx, EventDeliveryMeta, FocusRequest};
 use crate::event::{EventPhase, UiEvent};
 use crate::{NodeId, Widget};
+
+struct DispatchCx<'a> {
+    window_id: WindowId,
+    viewport: &'a Viewport,
+    commands: &'a mut Vec<HostCommand>,
+}
 
 impl UiTree {
     /// Find the deepest front-most node at `point` (logical window coordinates),
@@ -33,26 +39,27 @@ impl UiTree {
         let previous = self.focused;
         self.focused = next;
 
+        let mut dcx = DispatchCx {
+            window_id,
+            viewport,
+            commands,
+        };
         if let Some(old_id) = previous {
             self.deliver_single(
-                window_id,
-                viewport,
+                &mut dcx,
                 old_id,
                 old_id,
                 EventPhase::Target,
                 &UiEvent::FocusOut,
-                commands,
             );
         }
         if let Some(new_id) = next {
             self.deliver_single(
-                window_id,
-                viewport,
+                &mut dcx,
                 new_id,
                 new_id,
                 EventPhase::Target,
                 &UiEvent::FocusIn,
-                commands,
             );
         }
     }
@@ -85,8 +92,8 @@ impl UiTree {
         Some(next)
     }
 
-    /// Reconcile focus, hover path, and active cursor after patches or tree mutations
-    /// that may have hidden, disabled, or removed previously interactive nodes.
+    /// Reconcile focus, pointer captures, hover path, and active cursor after patches
+    /// or tree mutations that may have hidden, disabled, or removed interactive nodes.
     ///
     /// Synthesizes `FocusOut` / `PointerLeave` and updates `HostCommand::SetCursor`
     /// immediately so disabled or unmounted controls do not retain stale visual/IME state.
@@ -96,33 +103,36 @@ impl UiTree {
         viewport: &Viewport,
         commands: &mut Vec<HostCommand>,
     ) {
+        self.prune_stale_captures();
+
         if let Some(focused) = self.focused
             && !self.is_node_interactive(focused)
         {
             self.set_focus(window_id, viewport, None, commands);
         }
 
-        if let Some(first_invalid) = self
-            .hovered_path
-            .iter()
-            .position(|&id| !self.is_node_interactive(id))
-        {
-            let left = self.hovered_path.split_off(first_invalid);
+        // 沿 hovered_path 自顶向下 O(D) 单趟校验可见/启用态, 避免每节点回溯根的 O(D^2) 遍历.
+        let mut first_invalid = None;
+        for (idx, &id) in self.hovered_path.iter().enumerate() {
+            if !self.is_own_node_interactive(id) {
+                first_invalid = Some(idx);
+                break;
+            }
+        }
+        if let Some(idx) = first_invalid {
+            let left = self.hovered_path.split_off(idx);
             let leave_event = UiEvent::PointerLeave {
                 pointer: PointerId::PRIMARY,
                 pointer_type: PointerType::Mouse,
             };
+            let mut dcx = DispatchCx {
+                window_id,
+                viewport,
+                commands,
+            };
             for id in left.into_iter().rev() {
                 if self.nodes.contains(id) {
-                    self.deliver_single(
-                        window_id,
-                        viewport,
-                        id,
-                        id,
-                        EventPhase::Target,
-                        &leave_event,
-                        commands,
-                    );
+                    self.deliver_single(&mut dcx, id, id, EventPhase::Target, &leave_event);
                 }
             }
         }
@@ -130,6 +140,55 @@ impl UiTree {
         if !self.pointer_captures.contains_key(&PointerId::PRIMARY) {
             self.sync_cursor(window_id, commands);
         }
+    }
+
+    pub(crate) fn prune_stale_captures(&mut self) {
+        if self.pointer_captures.is_empty() {
+            return;
+        }
+        let stale: Vec<PointerId> = self
+            .pointer_captures
+            .iter()
+            .filter_map(|(&ptr, &target)| (!self.is_node_interactive(target)).then_some(ptr))
+            .collect();
+        for ptr in stale {
+            self.pointer_captures.remove(&ptr);
+        }
+    }
+
+    pub(crate) fn is_ancestor(&self, ancestor: NodeId, descendant: NodeId) -> bool {
+        let mut cursor = Some(descendant);
+        while let Some(id) = cursor {
+            if id == ancestor {
+                return true;
+            }
+            cursor = self.nodes.get(id).and_then(|node| node.parent);
+        }
+        false
+    }
+
+    fn is_own_node_interactive(&self, id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(id) else {
+            return false;
+        };
+        !node
+            .widget
+            .as_deref()
+            .is_some_and(|w| !w.is_visible() || w.is_disabled())
+    }
+
+    fn resolve_pointer_target(&self, pointer: PointerId, position: Point) -> Option<NodeId> {
+        self.pointer_captures
+            .get(&pointer)
+            .copied()
+            .filter(|&id| self.is_node_interactive(id))
+            .or_else(|| self.hit_test(position))
+    }
+
+    fn resolve_focus_target(&self) -> NodeId {
+        self.focused
+            .filter(|&id| self.is_node_interactive(id))
+            .unwrap_or(self.root)
     }
 
     /// Dispatch a normalized [`PlatformEvent`] through hit-testing, capture, focus,
@@ -154,12 +213,7 @@ impl UiTree {
                 modifiers,
                 ..
             } => {
-                let target = self
-                    .pointer_captures
-                    .get(pointer)
-                    .copied()
-                    .filter(|&id| self.is_node_interactive(id))
-                    .or_else(|| self.hit_test(*position));
+                let target = self.resolve_pointer_target(*pointer, *position);
 
                 if *pointer == PointerId::PRIMARY {
                     self.update_hover_path(
@@ -192,12 +246,7 @@ impl UiTree {
                 ..
             } => {
                 let prev_focused = self.focused;
-                let target = self
-                    .pointer_captures
-                    .get(pointer)
-                    .copied()
-                    .filter(|&id| self.is_node_interactive(id))
-                    .or_else(|| self.hit_test(*position));
+                let target = self.resolve_pointer_target(*pointer, *position);
                 let Some(target) = target else {
                     if prev_focused.is_some() {
                         self.set_focus(window_id, &viewport, None, commands);
@@ -216,7 +265,7 @@ impl UiTree {
                 // 若点击落在当前焦点节点子树之外且目标未主动接管焦点, 自动清除旧焦点 (触发 FocusOut).
                 if let Some(prev) = prev_focused
                     && self.focused == Some(prev)
-                    && !self.ancestor_path(target).contains(&prev)
+                    && !self.is_ancestor(prev, target)
                 {
                     self.set_focus(window_id, &viewport, None, commands);
                 }
@@ -230,12 +279,7 @@ impl UiTree {
                 modifiers,
                 ..
             } => {
-                let target = self
-                    .pointer_captures
-                    .get(pointer)
-                    .copied()
-                    .filter(|&id| self.is_node_interactive(id))
-                    .or_else(|| self.hit_test(*position));
+                let target = self.resolve_pointer_target(*pointer, *position);
                 let handled = if let Some(target) = target {
                     let ui_event = UiEvent::PointerUp {
                         pointer: *pointer,
@@ -317,10 +361,7 @@ impl UiTree {
             PlatformEvent::KeyInput {
                 event: key_event, ..
             } => {
-                let target = self
-                    .focused
-                    .filter(|&id| self.is_node_interactive(id))
-                    .unwrap_or(self.root);
+                let target = self.resolve_focus_target();
                 let ui_event = UiEvent::KeyInput(key_event.clone());
                 let handled =
                     self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands);
@@ -341,41 +382,37 @@ impl UiTree {
                 handled
             }
             PlatformEvent::Ime { event: ime, .. } => {
-                let target = self
-                    .focused
-                    .filter(|&id| self.is_node_interactive(id))
-                    .unwrap_or(self.root);
+                let target = self.resolve_focus_target();
                 let ui_event = UiEvent::Ime(ime.clone());
                 self.dispatch_to_target(window_id, &viewport, target, &ui_event, commands)
             }
             PlatformEvent::WindowFocused { focused, .. } => {
                 let ui_event = UiEvent::WindowFocused(*focused);
-                let target = self
-                    .focused
-                    .filter(|&id| self.is_node_interactive(id))
-                    .unwrap_or(self.root);
+                let target = self.resolve_focus_target();
                 let mut handled = false;
                 if !focused {
                     // 窗口失焦时释放全部指针捕获并通知被捕获节点 (含非可聚焦按压态控件).
-                    let target_path = self.ancestor_path(target);
                     let captured: Vec<NodeId> = std::mem::take(&mut self.pointer_captures)
                         .into_values()
                         .collect();
                     let mut notified = Vec::new();
+                    let mut dcx = DispatchCx {
+                        window_id,
+                        viewport: &viewport,
+                        commands,
+                    };
                     for cap_id in captured {
                         if self.nodes.contains(cap_id)
-                            && !target_path.contains(&cap_id)
+                            && !self.is_ancestor(cap_id, target)
                             && !notified.contains(&cap_id)
                         {
                             notified.push(cap_id);
                             let (cap_handled, _) = self.deliver_single(
-                                window_id,
-                                &viewport,
+                                &mut dcx,
                                 cap_id,
                                 cap_id,
                                 EventPhase::Target,
                                 &ui_event,
-                                commands,
                             );
                             handled |= cap_handled;
                         }
@@ -477,20 +514,17 @@ impl UiTree {
         self.hovered_path = new_path;
 
         // 离开事件按自底向上顺序派发, 进入事件按自顶向下顺序派发.
+        let mut dcx = DispatchCx {
+            window_id,
+            viewport,
+            commands,
+        };
         let leave_event = UiEvent::PointerLeave {
             pointer,
             pointer_type,
         };
         for id in left.into_iter().rev() {
-            self.deliver_single(
-                window_id,
-                viewport,
-                id,
-                id,
-                EventPhase::Target,
-                &leave_event,
-                commands,
-            );
+            self.deliver_single(&mut dcx, id, id, EventPhase::Target, &leave_event);
         }
 
         let enter_event = UiEvent::PointerEnter {
@@ -498,15 +532,7 @@ impl UiTree {
             pointer_type,
         };
         for id in entered {
-            self.deliver_single(
-                window_id,
-                viewport,
-                id,
-                id,
-                EventPhase::Target,
-                &enter_event,
-                commands,
-            );
+            self.deliver_single(&mut dcx, id, id, EventPhase::Target, &enter_event);
         }
 
         if !self.pointer_captures.contains_key(&PointerId::PRIMARY) {
@@ -515,21 +541,22 @@ impl UiTree {
     }
 
     fn resolve_hover_cursor(&self) -> CursorIcon {
-        // 沿 hovered_path 自底向上查找首个声明了自定义光标的交互节点, 否则回退 Default.
-        for &id in self.hovered_path.iter().rev() {
-            if !self.is_node_interactive(id) {
-                continue;
+        // 沿 hovered_path 自顶向下 O(D) 扫描有效交互前缀并取最深自定义光标, 否则回退 Default.
+        let mut cursor = CursorIcon::Default;
+        for &id in &self.hovered_path {
+            if !self.is_own_node_interactive(id) {
+                break;
             }
-            if let Some(cursor) = self
+            if let Some(custom) = self
                 .nodes
                 .get(id)
                 .and_then(|node| node.widget.as_deref())
                 .and_then(Widget::cursor)
             {
-                return cursor;
+                cursor = custom;
             }
         }
-        CursorIcon::Default
+        cursor
     }
 
     fn sync_cursor(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
@@ -556,20 +583,18 @@ impl UiTree {
             return false;
         }
 
+        let mut dcx = DispatchCx {
+            window_id,
+            viewport,
+            commands,
+        };
         let mut handled = false;
         let last_idx = path.len() - 1;
 
         // 阶段 1: Capture (根 -> target 父节点).
         for &node_id in &path[..last_idx] {
-            let (node_handled, stopped) = self.deliver_single(
-                window_id,
-                viewport,
-                node_id,
-                target,
-                EventPhase::Capture,
-                event,
-                commands,
-            );
+            let (node_handled, stopped) =
+                self.deliver_single(&mut dcx, node_id, target, EventPhase::Capture, event);
             handled |= node_handled;
             if stopped {
                 return handled;
@@ -577,15 +602,8 @@ impl UiTree {
         }
 
         // 阶段 2: Target.
-        let (target_handled, stopped) = self.deliver_single(
-            window_id,
-            viewport,
-            target,
-            target,
-            EventPhase::Target,
-            event,
-            commands,
-        );
+        let (target_handled, stopped) =
+            self.deliver_single(&mut dcx, target, target, EventPhase::Target, event);
         handled |= target_handled;
         if stopped {
             return handled;
@@ -593,15 +611,8 @@ impl UiTree {
 
         // 阶段 3: Bubble (target 父节点 -> 根).
         for &node_id in path[..last_idx].iter().rev() {
-            let (node_handled, stopped) = self.deliver_single(
-                window_id,
-                viewport,
-                node_id,
-                target,
-                EventPhase::Bubble,
-                event,
-                commands,
-            );
+            let (node_handled, stopped) =
+                self.deliver_single(&mut dcx, node_id, target, EventPhase::Bubble, event);
             handled |= node_handled;
             if stopped {
                 return handled;
@@ -611,16 +622,13 @@ impl UiTree {
         handled
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn deliver_single(
         &mut self,
-        window_id: WindowId,
-        viewport: &Viewport,
+        dcx: &mut DispatchCx<'_>,
         node_id: NodeId,
         target: NodeId,
         phase: EventPhase,
         event: &UiEvent,
-        commands: &mut Vec<HostCommand>,
     ) -> (bool, bool) {
         let (bounds, mut widget) = {
             let Some(node) = self.nodes.get_mut(node_id) else {
@@ -633,12 +641,17 @@ impl UiTree {
             (bounds, widget)
         };
 
-        let is_focused = self.focused == Some(node_id);
-        let is_hovered = self.hovered_path.contains(&node_id);
+        let meta = EventDeliveryMeta {
+            window_id: dcx.window_id,
+            node_id,
+            target,
+            phase,
+            bounds,
+            is_focused: self.focused == Some(node_id),
+            is_hovered: self.hovered_path.contains(&node_id),
+        };
 
-        let mut cx = EventCx::new(
-            window_id, viewport, node_id, target, phase, bounds, is_focused, is_hovered, commands,
-        );
+        let mut cx = EventCx::new(dcx.viewport, meta, dcx.commands);
         widget.event(&mut cx, event);
         let outcome = cx.into_outcome();
 
@@ -650,8 +663,8 @@ impl UiTree {
             && cursor != self.active_cursor
         {
             self.active_cursor = cursor;
-            commands.push(HostCommand::SetCursor {
-                window: window_id,
+            dcx.commands.push(HostCommand::SetCursor {
+                window: dcx.window_id,
                 cursor,
             });
         }
@@ -671,8 +684,14 @@ impl UiTree {
             }
         }
 
-        if let Some(requested_focus) = outcome.focus_request {
-            self.set_focus(window_id, viewport, requested_focus, commands);
+        match outcome.focus_request {
+            Some(FocusRequest::Acquire(id)) => {
+                self.set_focus(dcx.window_id, dcx.viewport, Some(id), dcx.commands);
+            }
+            Some(FocusRequest::ReleaseIfOwned(id)) if self.focused == Some(id) => {
+                self.set_focus(dcx.window_id, dcx.viewport, None, dcx.commands);
+            }
+            _ => {}
         }
 
         (outcome.handled, outcome.stop_propagation)

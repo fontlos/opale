@@ -109,12 +109,10 @@ impl AsyncRuntime {
     pub(crate) fn spawn_in_scope(
         &self,
         owner_scope: ScopeId,
-        register_cleanup: bool,
         future: impl Future<Output = ()> + 'static,
     ) -> TaskHandle {
         self.inner.executor.spawn_in_scope(
             owner_scope,
-            register_cleanup,
             Rc::downgrade(&self.inner),
             &self.inner.queue,
             future,

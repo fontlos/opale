@@ -10,6 +10,17 @@ use crate::context::PaintCx;
 use crate::{NodeId, Widget};
 
 impl UiTree {
+    /// Whether any node in this tree requires re-recording into the root [`Scene`].
+    pub fn needs_paint(&self) -> bool {
+        let Some(root) = self.nodes.get(self.root) else {
+            return false;
+        };
+        root.cached_fragment.is_none()
+            || root
+                .dirty
+                .intersects(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::TRANSFORM)
+    }
+
     /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s
     /// for subtrees without `PAINT`, `SUBTREE_PAINT`, or `TRANSFORM` dirty flags.
     pub fn paint(&mut self, scene: &mut Scene) {

@@ -1,252 +1,13 @@
-//! Declarative [`Container`] view and the underlying retained [`BoxWidget`].
-
-use std::any::Any;
+//! Declarative [`Container`] view built on the shared [`BoxStyle`] / [`Styled`] foundation.
 
 use opale_core::NodeId;
-use opale_core::event::{EventPhase, UiEvent};
-use opale_core::layout::{Alignment, BoxConstraints};
-use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
-use opale_platform::command::CursorIcon;
-use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
-use opale_scene::{Color, Point, Rect, Size};
+use opale_core::layout::Alignment;
+use opale_core::widget::EventCx;
+use opale_platform::event::KeyEvent;
+use opale_scene::Color;
 
-use super::box_style::{BoxProps, BoxStyle, impl_box_style_methods, paint_rounded_box};
+use super::styled::{BoxStyle, Interactive, Styled};
 use crate::mount::{AnyView, MountCx, View};
-
-/// Internal retained box widget backing [`Container`] and styled layout containers.
-pub(super) struct BoxWidget {
-    pub(super) props: BoxProps,
-    pressed: bool,
-}
-
-impl BoxWidget {
-    pub(super) const fn new(props: BoxProps) -> Self {
-        Self {
-            props,
-            pressed: false,
-        }
-    }
-}
-
-impl Widget for BoxWidget {
-    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        let p = &self.props;
-        let (min_w, max_w) = resolve_axis(
-            bc.min().width,
-            bc.max().width,
-            p.width,
-            p.min_width,
-            p.max_width,
-        );
-        let (min_h, max_h) = resolve_axis(
-            bc.min().height,
-            bc.max().height,
-            p.height,
-            p.min_height,
-            p.max_height,
-        );
-
-        let own_bc = BoxConstraints::new(Size::new(min_w, min_h), Size::new(max_w, max_h));
-        let inner_bc = own_bc.deflate(p.padding);
-        let child_bc = if p.alignment.is_some() {
-            inner_bc.loosen()
-        } else {
-            inner_bc
-        };
-
-        let child_count = cx.child_count();
-        let mut content = Size::ZERO;
-        for idx in 0..child_count {
-            if let Some(child) = cx.child_at(idx) {
-                let sz = cx.layout_child(child, child_bc);
-                content.width = content.width.max(sz.width);
-                content.height = content.height.max(sz.height);
-            }
-        }
-
-        let natural = if child_count == 0 {
-            own_bc.fill_or(Size::new(
-                p.width.filter(|v| v.is_finite()).unwrap_or(0.0),
-                p.height.filter(|v| v.is_finite()).unwrap_or(0.0),
-            ))
-        } else if p.alignment.is_some() {
-            own_bc.fill_or(Size::new(
-                content.width + p.padding.horizontal(),
-                content.height + p.padding.vertical(),
-            ))
-        } else {
-            own_bc.constrain(Size::new(
-                content.width + p.padding.horizontal(),
-                content.height + p.padding.vertical(),
-            ))
-        };
-
-        let inner_area = Size::new(
-            (natural.width - p.padding.horizontal()).max(0.0),
-            (natural.height - p.padding.vertical()).max(0.0),
-        );
-
-        for idx in 0..child_count {
-            if let Some(child) = cx.child_at(idx) {
-                let child_size = cx.child_size(child);
-                let offset = p
-                    .alignment
-                    .map_or(Point::ZERO, |align| align.position(inner_area, child_size));
-                cx.place_child(
-                    child,
-                    Point::new(p.padding.left + offset.x, p.padding.top + offset.y),
-                );
-            }
-        }
-
-        natural
-    }
-
-    fn paint(&mut self, cx: &mut PaintCx<'_>) {
-        let bounds = cx.bounds();
-        paint_rounded_box(
-            cx.scene(),
-            bounds,
-            self.props.rounded,
-            self.props.shadow,
-            self.props.background,
-            self.props.border,
-        );
-    }
-
-    fn hit_test(&self, bounds: Rect, point: Point) -> bool {
-        let p = &self.props;
-        let interactive = p.on_click.is_some()
-            || p.on_hover.is_some()
-            || p.on_press.is_some()
-            || p.cursor.is_some()
-            || p.background.is_some()
-            || p.border.is_some();
-        interactive && bounds.contains(point)
-    }
-
-    fn focusable(&self) -> bool {
-        self.props.focusable
-    }
-
-    fn cursor(&self) -> Option<CursorIcon> {
-        self.props.cursor
-    }
-
-    fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
-        if cx.phase() != EventPhase::Target {
-            return;
-        }
-        match event {
-            UiEvent::PointerEnter { .. } => {
-                if let Some(cb) = self.props.on_hover.as_mut() {
-                    cb(true);
-                }
-            }
-            UiEvent::PointerLeave { .. } => {
-                if let Some(cb) = self.props.on_hover.as_mut() {
-                    cb(false);
-                }
-            }
-            UiEvent::PointerDown {
-                pointer,
-                button: PointerButton::Left,
-                ..
-            } => {
-                if self.props.on_click.is_some() || self.props.on_press.is_some() {
-                    self.pressed = true;
-                    cx.capture_pointer(*pointer);
-                    if self.props.focusable {
-                        cx.request_focus();
-                    }
-                    if let Some(cb) = self.props.on_press.as_mut() {
-                        cb(true);
-                    }
-                    cx.stop_propagation();
-                }
-            }
-            UiEvent::PointerUp {
-                button: PointerButton::Left,
-                position,
-                ..
-            } if self.pressed => {
-                self.pressed = false;
-                if let Some(cb) = self.props.on_press.as_mut() {
-                    cb(false);
-                }
-                if cx.bounds().contains(*position)
-                    && let Some(cb) = self.props.on_click.as_mut()
-                {
-                    cb();
-                }
-                cx.stop_propagation();
-            }
-            UiEvent::WindowFocused(false) if self.pressed => {
-                // 窗口失焦时重置按下态, 防止 Alt-Tab 切换后按钮停留在按压样式.
-                self.pressed = false;
-                if let Some(cb) = self.props.on_press.as_mut() {
-                    cb(false);
-                }
-            }
-            UiEvent::FocusIn => {
-                if let Some(cb) = self.props.on_focus.as_mut() {
-                    cb(true);
-                }
-            }
-            UiEvent::FocusOut => {
-                if self.pressed {
-                    self.pressed = false;
-                    if let Some(cb) = self.props.on_press.as_mut() {
-                        cb(false);
-                    }
-                }
-                if let Some(cb) = self.props.on_focus.as_mut() {
-                    cb(false);
-                }
-            }
-            UiEvent::KeyInput(key)
-                if self.props.activate_on_key
-                    && !key.modifiers.control
-                    && !key.modifiers.alt
-                    && !key.modifiers.meta =>
-            {
-                match (&key.logical_key, key.state) {
-                    (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
-                        if let Some(cb) = self.props.on_click.as_mut() {
-                            cb();
-                        }
-                        cx.stop_propagation();
-                    }
-                    (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
-                        self.pressed = true;
-                        if let Some(cb) = self.props.on_press.as_mut() {
-                            cb(true);
-                        }
-                        cx.stop_propagation();
-                    }
-                    (LogicalKey::Named(NamedKey::Space), ElementState::Released)
-                        if self.pressed =>
-                    {
-                        self.pressed = false;
-                        if let Some(cb) = self.props.on_press.as_mut() {
-                            cb(false);
-                        }
-                        if let Some(cb) = self.props.on_click.as_mut() {
-                            cb();
-                        }
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
-        Some(self)
-    }
-}
 
 /// A versatile declarative box container supporting background, border, shadow,
 /// inner padding, sizing, child alignment, interaction callbacks, and reactive bindings.
@@ -273,24 +34,6 @@ impl Container {
         self
     }
 
-    pub(super) fn dynamic_border(
-        mut self,
-        read: impl Fn() -> Option<(f64, Color)> + 'static,
-    ) -> Self {
-        self.style.set_dynamic_border(read);
-        self
-    }
-
-    pub(super) fn on_focus(mut self, cb: impl FnMut(bool) + 'static) -> Self {
-        self.style.set_on_focus(cb);
-        self
-    }
-
-    pub(super) fn activate_on_key(mut self, enabled: bool) -> Self {
-        self.style.set_activate_on_key(enabled);
-        self
-    }
-
     /// Align the child inside this container's inner bounds.
     pub fn align(mut self, alignment: Alignment) -> Self {
         self.style.set_alignment(alignment);
@@ -302,41 +45,31 @@ impl Container {
         self.align(Alignment::CENTER)
     }
 
-    impl_box_style_methods!();
+    pub(super) fn dynamic_border(
+        mut self,
+        read: impl Fn() -> Option<(f64, Color)> + 'static,
+    ) -> Self {
+        self.style.set_dynamic_border(read);
+        self
+    }
+
+    pub(super) fn on_key(mut self, cb: impl FnMut(&mut EventCx<'_>, &KeyEvent) + 'static) -> Self {
+        self.style.set_on_key(cb);
+        self
+    }
 }
+
+impl Styled for Container {
+    fn box_style_mut(&mut self) -> &mut BoxStyle {
+        &mut self.style
+    }
+}
+
+impl Interactive for Container {}
 
 impl View for Container {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let child_id = self.child.map(|child| child.mount(cx));
         self.style.mount_with_child(cx, child_id)
     }
-}
-
-// 合并父级约束与自身 exact / min / max 覆写, 保持 lo <= hi 且永不向无界父轴输出无限 min.
-fn resolve_axis(
-    bc_min: f64,
-    bc_max: f64,
-    exact: Option<f64>,
-    min_override: Option<f64>,
-    max_override: Option<f64>,
-) -> (f64, f64) {
-    let mut lo = bc_min;
-    let mut hi = bc_max;
-    if let Some(min_v) = min_override {
-        lo = lo.max(min_v);
-    }
-    if let Some(max_v) = max_override {
-        hi = hi.min(max_v);
-    }
-    if let Some(exact_v) = exact {
-        if exact_v.is_finite() {
-            lo = exact_v;
-            hi = exact_v;
-        } else if hi.is_finite() {
-            lo = hi;
-        }
-    }
-    let clamped_hi = hi.clamp(bc_min, bc_max);
-    let clamped_lo = lo.clamp(bc_min, clamped_hi);
-    (clamped_lo, clamped_hi)
 }

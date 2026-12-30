@@ -33,8 +33,6 @@ pub struct TextSystem {
     layout_cx: LayoutContext<()>,
     // 将 parley/fontique 命中的 (blob_id, face_index) 稳定映射到 Opale 的 FontId.
     font_ids: HashMap<(u64, u32), FontId>,
-    // 按 blob_id 缓存共享字节, 避免多 face TTC 系统字体整文件重复拷贝.
-    font_blobs: HashMap<u64, Arc<[u8]>>,
     next_font_id: u64,
     registered_fonts: Vec<(FontId, FontData)>,
     // registered_fonts 中已通过 drain_pending_fonts 同步给渲染器的前缀长度.
@@ -68,7 +66,6 @@ impl TextSystem {
             font_cx,
             layout_cx: LayoutContext::new(),
             font_ids: HashMap::new(),
-            font_blobs: HashMap::new(),
             next_font_id: 1,
             registered_fonts: Vec::new(),
             synced_fonts: 0,
@@ -83,14 +80,8 @@ impl TextSystem {
         if bytes.is_empty() {
             return 0;
         }
-        let blob = Blob::new(Arc::new(SharedFontBytes(Arc::clone(&bytes))));
-        let blob_id = blob.id();
-        let registered = self.font_cx.collection.register_fonts(blob, None);
-        if !registered.is_empty() {
-            // 缓存调用方传入的 Arc<[u8]>, intern_font 命中该 blob_id 时直接零拷贝复用.
-            self.font_blobs.insert(blob_id, bytes);
-        }
-        registered.len()
+        let blob = Blob::new(Arc::new(SharedFontBytes(bytes)));
+        self.font_cx.collection.register_fonts(blob, None).len()
     }
 
     /// Shape, break lines, and align `text` under `style` and optional `max_width` (logical pixels).
@@ -126,11 +117,10 @@ impl TextSystem {
                 layout.break_all_lines(Some(width));
             }
             None => {
-                // 无界宽度时先按自然行宽断行; 若存在显式多行且要求居中/右对齐, 再按自然最大行宽对齐,
-                // 避免对齐到 f32::MAX.
+                // 无界宽度时先按自然行宽断行; 若存在显式多行且要求居中/右对齐, 以自然行宽向上 1 ULP 对齐避免浮点舍入误折行.
                 layout.break_all_lines(None);
                 if style.align != TextAlign::Start && layout.len() > 1 {
-                    let natural_width = layout.width();
+                    let natural_width = layout.width().next_up();
                     layout.set_alignment(style.align.to_parley(), AlignmentOptions::default());
                     layout.break_all_lines(Some(natural_width));
                 }
@@ -183,9 +173,6 @@ impl TextSystem {
                         .map(|coord| coord.to_bits())
                         .collect(),
                     glyph_transform,
-                    baseline: glyph_run.baseline(),
-                    offset: glyph_run.offset(),
-                    advance: glyph_run.advance(),
                 });
             }
         }
@@ -228,14 +215,10 @@ impl TextSystem {
 
         let id = FontId::new(self.next_font_id);
         self.next_font_id = self.next_font_id.saturating_add(1);
-        self.font_ids.insert(key, id);
 
-        let bytes = Arc::clone(
-            self.font_blobs
-                .entry(blob_id)
-                .or_insert_with(|| Arc::from(font.data.as_ref())),
-        );
-        if let Some(font_data) = FontData::new(bytes, font.index) {
+        // 直接零拷贝共享 fontique::Blob 底层引用计数字节, 避免拷贝整份系统字体文件 (如几十 MB 的 CJK TTC).
+        if let Some(font_data) = FontData::from_shared(Arc::new(font.data.clone()), font.index) {
+            self.font_ids.insert(key, id);
             self.registered_fonts.push((id, font_data));
         }
 
@@ -247,7 +230,6 @@ impl fmt::Debug for TextSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextSystem")
             .field("font_count", &self.font_ids.len())
-            .field("cached_blobs", &self.font_blobs.len())
             .field(
                 "pending_fonts",
                 &(self.registered_fonts.len() - self.synced_fonts),

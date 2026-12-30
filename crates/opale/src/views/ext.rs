@@ -11,10 +11,10 @@ use crate::theme::{DisabledContext, use_disabled};
 
 /// Extension trait providing outer layout, placement, and compositing modifiers on any [`View`].
 ///
-/// Unlike container-owned box styles (`padding`, `background`, `border`, `align`),
+/// Unlike container-owned box styles ([`Styled`](super::Styled) / [`Interactive`](super::Interactive)),
 /// these modifiers control how a view sits or composites inside its parent container
-/// (`margin`, `expanded`, `aligned`, `centered`, `clip`, `opacity`, `visible`) and
-/// never collide with container methods.
+/// (`margin`, `expanded`, `aligned`, `centered`, `clip`, `clip_rounded`, `disabled`,
+/// `opacity`, `visible`) and never collide with container methods.
 pub trait ViewExt: View + Sized {
     /// Add outer spacing around this view (outside any background or border).
     fn margin(self, insets: impl Into<EdgeInsets>) -> impl View {
@@ -62,8 +62,10 @@ pub trait ViewExt: View + Sized {
     ///
     /// Reactive updates invalidate only `PAINT`.
     fn clip_rounded(self, radius: impl IntoProp<f64>) -> impl View {
-        ClipRoundedView {
-            radius: radius.into_prop(),
+        ReactivePaintWrapper {
+            prop: radius.into_prop(),
+            build: Clip::rounded,
+            apply: Clip::set_radius,
             child: self,
         }
     }
@@ -85,8 +87,10 @@ pub trait ViewExt: View + Sized {
     ///
     /// Reactive updates invalidate only `PAINT` and reuse clean child fragments.
     fn opacity(self, opacity: impl IntoProp<f32>) -> impl View {
-        OpacityView {
-            opacity: opacity.into_prop(),
+        ReactivePaintWrapper {
+            prop: opacity.into_prop(),
+            build: Opacity::new,
+            apply: Opacity::set_opacity,
             child: self,
         }
     }
@@ -97,8 +101,10 @@ pub trait ViewExt: View + Sized {
     /// painting, pointer hit-testing, and Tab focus traversal skip this subtree.
     /// Reactive updates invalidate only `PAINT`.
     fn visible(self, visible: impl IntoProp<bool>) -> impl View {
-        VisibilityView {
-            visible: visible.into_prop(),
+        ReactivePaintWrapper {
+            prop: visible.into_prop(),
+            build: Visibility::new,
+            apply: Visibility::set_visible,
             child: self,
         }
     }
@@ -120,72 +126,32 @@ impl<W: Widget + 'static, V: View> View for WrapperView<W, V> {
     }
 }
 
-struct OpacityView<V> {
-    opacity: Prop<f32>,
+struct ReactivePaintWrapper<W, T, V> {
+    prop: Prop<T>,
+    build: fn(T) -> W,
+    apply: fn(&mut W, T),
     child: V,
 }
 
-impl<V: View> View for OpacityView<V> {
+impl<W, T, V> View for ReactivePaintWrapper<W, T, V>
+where
+    W: Widget + 'static,
+    T: Copy + PartialEq + 'static,
+    V: View,
+{
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let initial = match &self.opacity {
+        let initial = match &self.prop {
             Prop::Static(v) => *v,
             Prop::Reactive(getter) => untracked(getter),
         };
-        let node = cx.create_node(Opacity::new(initial));
+        let node = cx.create_node((self.build)(initial));
         let child_id = self.child.mount(cx);
         cx.tree_mut().set_children(node, vec![child_id]);
 
-        if let Prop::Reactive(getter) = self.opacity {
-            cx.bind_paint_with_initial(node, initial, getter, |w: &mut Opacity, next| {
-                w.set_opacity(next);
-            });
-        }
-        node
-    }
-}
-
-struct VisibilityView<V> {
-    visible: Prop<bool>,
-    child: V,
-}
-
-impl<V: View> View for VisibilityView<V> {
-    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let initial = match &self.visible {
-            Prop::Static(v) => *v,
-            Prop::Reactive(getter) => untracked(getter),
-        };
-        let node = cx.create_node(Visibility::new(initial));
-        let child_id = self.child.mount(cx);
-        cx.tree_mut().set_children(node, vec![child_id]);
-
-        if let Prop::Reactive(getter) = self.visible {
-            cx.bind_paint_with_initial(node, initial, getter, |w: &mut Visibility, next| {
-                w.set_visible(next);
-            });
-        }
-        node
-    }
-}
-
-struct ClipRoundedView<V> {
-    radius: Prop<f64>,
-    child: V,
-}
-
-impl<V: View> View for ClipRoundedView<V> {
-    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let initial = match &self.radius {
-            Prop::Static(r) => *r,
-            Prop::Reactive(getter) => untracked(getter),
-        };
-        let node = cx.create_node(Clip::rounded(initial));
-        let child_id = self.child.mount(cx);
-        cx.tree_mut().set_children(node, vec![child_id]);
-
-        if let Prop::Reactive(getter) = self.radius {
-            cx.bind_paint_with_initial(node, initial, getter, |w: &mut Clip, next| {
-                w.set_radius(next);
+        if let Prop::Reactive(getter) = self.prop {
+            let apply = self.apply;
+            cx.bind_paint_with_initial(node, initial, getter, move |w: &mut W, next| {
+                apply(w, next);
             });
         }
         node

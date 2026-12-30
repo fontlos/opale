@@ -1,7 +1,6 @@
 //! The application driver: host, reactive runtime, headless engine, and renderer composition.
 
 use std::cell::RefCell;
-#[cfg(feature = "render-vello-cpu")]
 use std::collections::HashMap;
 use std::error::Error;
 use std::rc::Rc;
@@ -19,7 +18,7 @@ use opale_reactive::ReactiveRuntime;
 use opale_text::TextSystem;
 
 #[cfg(feature = "render-vello-cpu")]
-use opale_render::{Frame, RenderError, RenderTarget, Renderer, SurfaceId, SurfaceSize};
+use opale_render::{Frame, RenderError, RenderTarget, Renderer, SurfaceId};
 #[cfg(feature = "render-vello-cpu")]
 use opale_render_vello_cpu::CpuRenderer;
 
@@ -53,7 +52,7 @@ pub struct App {
     runtime: ReactiveRuntime,
     async_rt: AsyncRuntime,
     theme_controller: ThemeController,
-    patches: SharedPatchQueue,
+    window_patches: HashMap<WindowId, SharedPatchQueue>,
     text: SharedTextSystem,
     initial_tree: Option<UiTree>,
     engine: Engine,
@@ -80,7 +79,7 @@ impl App {
             runtime,
             async_rt,
             theme_controller,
-            patches: Rc::new(RefCell::new(PatchQueue::new())),
+            window_patches: HashMap::new(),
             text: Rc::new(RefCell::new(TextSystem::default())),
             initial_tree: None,
             engine: Engine::new(),
@@ -127,7 +126,9 @@ impl App {
     /// `builder` runs inside the runtime's root scope so implicit reactive
     /// constructors (`create_signal`, `create_memo`, `create_effect`) bind automatically.
     pub fn run<V: View>(mut self, builder: impl FnOnce() -> V) -> Result<(), Box<dyn Error>> {
-        let tree = mount_root_view_with_text(&self.runtime, &self.patches, &self.text, builder);
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let tree = mount_root_view_with_text(&self.runtime, &patches, &self.text, builder);
+        self.window_patches.insert(INITIAL_WINDOW_ID, patches);
         self.initial_tree = Some(tree);
         let descriptor = self.window.clone();
         opale_host_winit::run_with(descriptor, self)
@@ -140,11 +141,15 @@ impl App {
         opale_host_winit::run_with(descriptor, self)
     }
 
-    fn pump_async_and_patches(&mut self, window_id: WindowId, commands: &mut Vec<HostCommand>) {
-        // 交替驱动异步任务与结构补丁直到静止: 保证 Show/ForEach 新挂载的 spawn_local/sleep 当帧生效.
+    fn pump_async_and_patches(&mut self, commands: &mut Vec<HostCommand>) {
+        // 交替驱动异步任务与各窗口独立补丁队列直到静止: 既保证 Show/ForEach 新挂载当帧生效,
+        // 也确保多窗口共享信号/主题变更时所有受影响窗口都能准确落盘并重绘.
         for _ in 0..8 {
             let did_async = self.runtime.batch(|| self.async_rt.pump(commands));
-            let touched = self.flush_reactive_patches(window_id, commands);
+            let mut touched = DirtyFlags::NONE;
+            for window_id in self.engine.window_ids() {
+                touched |= self.flush_reactive_patches(window_id, commands);
+            }
             if !did_async && touched.is_empty() {
                 break;
             }
@@ -156,30 +161,21 @@ impl App {
         window_id: WindowId,
         commands: &mut Vec<HostCommand>,
     ) -> DirtyFlags {
-        let Some(viewport) = self.engine.viewport(window_id) else {
+        let Some(patches) = self.window_patches.get(&window_id) else {
             return DirtyFlags::NONE;
         };
-        if let Some(tree) = self.engine.tree_mut(window_id) {
-            let touched = drain_patches_until_quiescent(&self.runtime, tree, &self.patches);
-            if !touched.is_empty() {
-                // 对账禁用/隐藏/移除导致的焦点, 悬停与光标状态, 同 batch 刷出衍生信号.
-                self.runtime.batch(|| {
-                    tree.reconcile_interaction(window_id, &viewport, commands);
-                });
-            }
-            if touched.intersects(
-                DirtyFlags::LAYOUT
-                    | DirtyFlags::SUBTREE_LAYOUT
-                    | DirtyFlags::PAINT
-                    | DirtyFlags::SUBTREE_PAINT
-                    | DirtyFlags::TRANSFORM,
-            ) {
-                commands.push(HostCommand::RequestRedraw(window_id));
-            }
-            touched
-        } else {
-            DirtyFlags::NONE
-        }
+        let runtime = &self.runtime;
+        self.engine
+            .flush_window_with(window_id, commands, |tree, viewport, cmds| {
+                let touched = drain_patches_until_quiescent(runtime, tree, patches);
+                if !touched.is_empty() {
+                    // 对账禁用/隐藏/移除导致的焦点, 悬停与光标状态, 同 batch 刷出衍生信号.
+                    runtime.batch(|| {
+                        tree.reconcile_interaction(window_id, viewport, cmds);
+                    });
+                }
+                touched
+            })
     }
 }
 
@@ -212,10 +208,9 @@ impl HostHandler for App {
             if let Some(previous) = self.surfaces.remove(&window_id) {
                 self.renderer.destroy_surface(previous);
             }
-            let size = viewport.physical_size();
             let surface_id = self
                 .renderer
-                .create_surface(window, SurfaceSize::new(size.width(), size.height()))?;
+                .create_surface(window, viewport.physical_size())?;
             self.surfaces.insert(window_id, surface_id);
         }
         #[cfg(not(feature = "render-vello-cpu"))]
@@ -241,9 +236,8 @@ impl HostHandler for App {
         if let PlatformEvent::WindowResized { window, viewport } = &event {
             #[cfg(feature = "render-vello-cpu")]
             if let Some(&surface) = self.surfaces.get(window) {
-                let size = viewport.physical_size();
                 self.renderer
-                    .resize_surface(surface, SurfaceSize::new(size.width(), size.height()))?;
+                    .resize_surface(surface, viewport.physical_size())?;
             }
             #[cfg(not(feature = "render-vello-cpu"))]
             let _ = (window, viewport);
@@ -251,6 +245,10 @@ impl HostHandler for App {
 
         if let PlatformEvent::TimerFired(timer_id) = &event {
             self.async_rt.fire_timer(*timer_id);
+        }
+
+        if let PlatformEvent::WindowClosed { window } = &event {
+            self.window_patches.remove(window);
         }
 
         // 将单次输入事件的全部信号写入自动合并在一次 batch flush 内.
@@ -262,8 +260,7 @@ impl HostHandler for App {
             self.engine.handle_event(&event, commands);
         });
 
-        let target_window = event.window_id().unwrap_or(INITIAL_WINDOW_ID);
-        self.pump_async_and_patches(target_window, commands);
+        self.pump_async_and_patches(commands);
 
         Ok(())
     }
@@ -311,12 +308,22 @@ mod tests {
     use super::*;
     use crate::style::{use_theme, use_theme_controller};
     use crate::task::{create_signal_sender, sleep, spawn_local};
-    use crate::view::rect;
+    use crate::view::{Styled, rect};
+
+    fn mount_app_window_with_id<V: View>(
+        app: &mut App,
+        window_id: WindowId,
+        builder: impl FnOnce() -> V,
+    ) {
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let tree = mount_root_view_with_text(&app.runtime, &patches, &app.text, builder);
+        let vp = Viewport::new(PhysicalSize::new(200, 100), 1.0);
+        app.window_patches.insert(window_id, patches);
+        app.engine.add_window(window_id, tree, vp);
+    }
 
     fn mount_app_window<V: View>(app: &mut App, builder: impl FnOnce() -> V) {
-        let tree = mount_root_view_with_text(&app.runtime, &app.patches, &app.text, builder);
-        let vp = Viewport::new(PhysicalSize::new(200, 100), 1.0);
-        app.engine.add_window(INITIAL_WINDOW_ID, tree, vp);
+        mount_app_window_with_id(app, INITIAL_WINDOW_ID, builder);
     }
 
     #[test]
@@ -431,5 +438,38 @@ mod tests {
         assert!(wakes.load(Ordering::SeqCst) >= 1);
         app.on_event(PlatformEvent::Wake, &mut commands).unwrap();
         assert_eq!(app.runtime.enter(|| count.get()), 42);
+    }
+
+    #[test]
+    fn app_window_agnostic_events_flush_patches_across_all_windows() {
+        let mut app = App::new().with_theme_mode(ThemeMode::System);
+        let second_win = WindowId::new(2);
+
+        mount_app_window_with_id(&mut app, INITIAL_WINDOW_ID, || {
+            let theme = use_theme();
+            rect()
+                .size(40.0, 40.0)
+                .background(move || theme.with(|t| t.colors.surface))
+        });
+        mount_app_window_with_id(&mut app, second_win, || {
+            let theme = use_theme();
+            rect()
+                .size(40.0, 40.0)
+                .background(move || theme.with(|t| t.colors.surface))
+        });
+
+        let mut commands = Vec::new();
+        app.on_event(
+            PlatformEvent::ThemeChanged(SystemTheme {
+                appearance: Appearance::Light,
+                accent_color: None,
+                reduced_motion: false,
+            }),
+            &mut commands,
+        )
+        .unwrap();
+
+        assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
+        assert!(commands.contains(&HostCommand::RequestRedraw(second_win)));
     }
 }

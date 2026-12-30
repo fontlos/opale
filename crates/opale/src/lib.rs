@@ -15,7 +15,7 @@ mod views;
 
 pub use app::App;
 pub use mount::{AnyView, View};
-pub use views::ViewExt;
+pub use views::{FlexLayout, Interactive, Styled, ViewExt};
 
 /// Fine-grained reactive primitives (`Signal`, `Memo`, `ScopeId`, `batch`, and implicit constructors).
 pub use opale_reactive as reactive;
@@ -30,14 +30,14 @@ pub mod task {
     pub use opale_async::{BlockingTask, spawn_blocking};
 }
 
-/// Declarative `View` protocol, unified reactive properties, and built-in views.
+/// Declarative `View` protocol, unified reactive properties, styling traits, and built-in views.
 pub mod view {
     pub use crate::mount::{AnyView, Empty, View};
     pub use crate::prop::{IntoProp, Prop};
     pub use crate::views::{
-        Button, ButtonVariant, Container, Flex, ForEach, Label, Match, Show, Stack, TextInput,
-        ViewExt, button, column, container, for_each, label, match_view, rect, row, show, spacer,
-        stack, text_input,
+        Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match,
+        Show, Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label,
+        match_view, rect, row, show, spacer, stack, text_input,
     };
 }
 
@@ -115,8 +115,8 @@ pub mod prelude {
         provide_context, use_context,
     };
     pub use crate::view::{
-        AnyView, IntoProp, Prop, View, ViewExt, button, column, container, for_each, label,
-        match_view, rect, row, show, spacer, stack, text_input,
+        AnyView, FlexLayout, Interactive, IntoProp, Prop, Styled, View, ViewExt, button, column,
+        container, for_each, label, match_view, rect, row, show, spacer, stack, text_input,
     };
     pub use crate::window::WindowDescriptor;
 }

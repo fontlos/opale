@@ -561,3 +561,30 @@ fn task_handle_implements_eq_scoped_to_runtime() {
     // 不同 AsyncRuntime 下即使 TaskId 都是 1 也不应相等.
     assert_ne!(h1, h_other_rt);
 }
+
+#[test]
+fn action_dispatch_reentrant_cancel_from_pending_effect_does_not_leak_task() {
+    let rt = ReactiveRuntime::new();
+    let async_rt = AsyncRuntime::new();
+
+    let action = rt.enter(|| {
+        provide_context(async_rt.clone());
+        let action = create_action(|_: ()| async move {
+            sleep(Duration::from_millis(50)).await;
+            42_u32
+        });
+        let action_for_effect = action.clone();
+        create_effect(move || {
+            if action_for_effect.is_pending() {
+                action_for_effect.cancel();
+            }
+        });
+        action
+    });
+
+    // 非 batch 场景下直接触发 dispatch: pending 置 true 立即同步唤醒上面的取消 Effect,
+    // 必须干净取消刚注册的任务而不留悬空 active_task.
+    rt.enter(|| action.dispatch(()));
+    assert!(!rt.enter(|| action.is_pending()));
+    assert_eq!(async_rt.active_task_count(), 0);
+}

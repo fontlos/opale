@@ -100,24 +100,12 @@ impl<T: 'static> Memo<T> {
     where
         T: Clone,
     {
-        if !self.is_alive() {
-            return None;
-        }
-        Some(self.get_untracked())
+        self.try_with(Clone::clone)
     }
 
     /// Borrow the cached derived value inside `f`, refreshing if stale and subscribing.
     pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
-        let (compute, version) = with_active_runtime(self.runtime_id, |rt| {
-            let version = rt.ensure_memo_fresh(self.key);
-            rt.track_source(SourceKey::Memo(self.key), version);
-            let graph = rt.graph.borrow();
-            let Some(node) = graph.memos.get(self.key) else {
-                panic!("cannot access a disposed Memo");
-            };
-            (Rc::clone(&node.compute), version)
-        });
-        let _ = version;
+        let compute = self.resolve_compute(true);
         let borrowed = compute.borrow();
         let Some(value) = borrowed.value_any().and_then(|v| v.downcast_ref::<T>()) else {
             unreachable!("memo slot value must be populated and match Memo<T>");
@@ -127,14 +115,7 @@ impl<T: 'static> Memo<T> {
 
     /// Borrow the cached derived value inside `f` without subscribing the active observer.
     pub fn with_untracked<R>(self, f: impl FnOnce(&T) -> R) -> R {
-        let compute = with_active_runtime(self.runtime_id, |rt| {
-            let _ = rt.ensure_memo_fresh(self.key);
-            let graph = rt.graph.borrow();
-            let Some(node) = graph.memos.get(self.key) else {
-                panic!("cannot access a disposed Memo");
-            };
-            Rc::clone(&node.compute)
-        });
+        let compute = self.resolve_compute(false);
         let borrowed = compute.borrow();
         let Some(value) = borrowed.value_any().and_then(|v| v.downcast_ref::<T>()) else {
             unreachable!("memo slot value must be populated and match Memo<T>");
@@ -144,10 +125,34 @@ impl<T: 'static> Memo<T> {
 
     /// Borrow the cached derived value if alive in the active runtime, without subscribing.
     pub fn try_with<R>(self, f: impl FnOnce(&T) -> R) -> Option<R> {
-        if !self.is_alive() {
-            return None;
-        }
-        Some(self.with_untracked(f))
+        let compute = try_with_active_runtime(self.runtime_id, |rt| {
+            if !rt.graph.borrow().memos.contains(self.key) {
+                return None;
+            }
+            let _ = rt.ensure_memo_fresh(self.key);
+            rt.graph
+                .borrow()
+                .memos
+                .get(self.key)
+                .map(|node| Rc::clone(&node.compute))
+        })?;
+        let borrowed = compute.try_borrow().ok()?;
+        let value = borrowed.value_any()?.downcast_ref::<T>()?;
+        Some(f(value))
+    }
+
+    fn resolve_compute(self, track: bool) -> Rc<std::cell::RefCell<dyn crate::graph::MemoCompute>> {
+        with_active_runtime(self.runtime_id, |rt| {
+            let version = rt.ensure_memo_fresh(self.key);
+            if track {
+                rt.track_source(SourceKey::Memo(self.key), version);
+            }
+            let graph = rt.graph.borrow();
+            let Some(node) = graph.memos.get(self.key) else {
+                panic!("cannot access a disposed Memo");
+            };
+            Rc::clone(&node.compute)
+        })
     }
 
     /// Whether this memo is still alive in the active runtime.

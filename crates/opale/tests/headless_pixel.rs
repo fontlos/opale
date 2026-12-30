@@ -22,7 +22,7 @@ use opale::reactive::ReactiveRuntime;
 use opale::style::{Theme, theme_provider, use_theme};
 use opale::text::FontFamily;
 use opale::window::{PhysicalSize, Viewport, WindowId};
-use opale_render::{Frame, OffscreenId, RenderTarget, Renderer, RgbaImage, SurfaceSize};
+use opale_render::{Frame, OffscreenId, RenderTarget, Renderer, RgbaImage};
 use opale_render_vello_cpu::CpuRenderer;
 
 fn render_frame(
@@ -310,7 +310,7 @@ fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
 
     let mut renderer = CpuRenderer::new();
     let target = renderer
-        .create_offscreen(SurfaceSize::new(100, 100))
+        .create_offscreen(PhysicalSize::new(100, 100))
         .unwrap();
 
     let before = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
@@ -375,7 +375,7 @@ fn headless_click_updates_label_text_syncs_fonts_and_changes_offscreen_pixels() 
 
     let mut renderer = CpuRenderer::new();
     let target = renderer
-        .create_offscreen(SurfaceSize::new(140, 120))
+        .create_offscreen(PhysicalSize::new(140, 120))
         .unwrap();
 
     let before = render_frame(&mut engine, win, &mut renderer, target, bg, Some(&text));
@@ -433,7 +433,7 @@ fn headless_text_input_renders_caret_and_typed_glyphs_offscreen() {
 
     let mut renderer = CpuRenderer::new();
     let target = renderer
-        .create_offscreen(SurfaceSize::new(140, 60))
+        .create_offscreen(PhysicalSize::new(140, 60))
         .unwrap();
 
     engine.prepare_frame(win).unwrap();
@@ -505,7 +505,9 @@ fn headless_opacity_and_visible_modifiers_change_offscreen_pixels() {
     engine.add_window(win, tree, Viewport::new(PhysicalSize::new(40, 40), 1.0));
 
     let mut renderer = CpuRenderer::new();
-    let target = renderer.create_offscreen(SurfaceSize::new(40, 40)).unwrap();
+    let target = renderer
+        .create_offscreen(PhysicalSize::new(40, 40))
+        .unwrap();
 
     let half = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None)
         .pixel(20, 20)
@@ -561,7 +563,9 @@ fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
     engine.add_window(win, tree, Viewport::new(PhysicalSize::new(60, 60), 1.0));
 
     let mut renderer = CpuRenderer::new();
-    let target = renderer.create_offscreen(SurfaceSize::new(60, 60)).unwrap();
+    let target = renderer
+        .create_offscreen(PhysicalSize::new(60, 60))
+        .unwrap();
 
     let img_dark = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
     let dark_corner = img_dark.pixel(1, 1).unwrap();

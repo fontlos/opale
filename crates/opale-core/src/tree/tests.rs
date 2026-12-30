@@ -14,9 +14,8 @@ use opale_scene::{Color, DrawOp, Scene};
 use super::{DirtyFlags, UiTree};
 use crate::event::{EventPhase, UiEvent};
 use crate::layout::BoxConstraints;
-use crate::widget::{
-    Clip, EventCx, Flex, LayoutCx, Opacity, Padding, Rectangle, SizedBox, Stack, Visibility, Widget,
-};
+use crate::widget::test_widgets::{TestRect as Rectangle, TestSizedBox as SizedBox};
+use crate::widget::{Clip, EventCx, Flex, LayoutCx, Opacity, Padding, Stack, Visibility, Widget};
 
 fn viewport(w: u32, h: u32) -> Viewport {
     Viewport::new(PhysicalSize::new(w, h), 1.0)
@@ -1050,7 +1049,9 @@ fn engine_apply_patches_reconciles_disabled_and_removed_interaction_immediately(
     );
 
     commands.clear();
-    queue.remove_subtree(dis);
+    queue.mutate_tree(move |t| {
+        t.remove_subtree(dis);
+    });
     engine.apply_patches(win(), &mut queue, &mut commands);
     assert_eq!(
         engine.tree(win()).expect("window exists").active_cursor(),
@@ -1313,5 +1314,106 @@ fn scroll_and_pinch_zoom_route_to_hit_target_and_bubble() {
             "leaf:tgt:pinch",
             "root:bub:pinch",
         ]
+    );
+}
+
+#[test]
+fn child_move_without_resize_invalidates_parent_fragment_and_reuses_child() {
+    use std::any::Any;
+    use std::cell::Cell;
+
+    use kurbo::Rect;
+
+    use crate::PatchQueue;
+    use crate::widget::PaintCx;
+
+    struct ShiftContainer {
+        offset_x: f64,
+    }
+
+    impl Widget for ShiftContainer {
+        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            if let Some(child) = cx.child_at(0) {
+                let _ = cx.layout_child(child, bc.loosen());
+                cx.place_child(child, Point::new(self.offset_x, 0.0));
+            }
+            bc.max()
+        }
+
+        fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+            Some(self)
+        }
+    }
+
+    struct PaintCounter(Rc<Cell<usize>>);
+    impl Widget for PaintCounter {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            bc.constrain(Size::new(20.0, 20.0))
+        }
+
+        fn paint(&mut self, cx: &mut PaintCx<'_>) {
+            self.0.set(self.0.get() + 1);
+            let b = cx.bounds();
+            cx.scene().fill_rect(b, Color::WHITE);
+        }
+    }
+
+    let child_paints = Rc::new(Cell::new(0));
+    let mut tree = UiTree::new(ShiftContainer { offset_x: 10.0 });
+    let root = tree.root_id();
+    let child = tree
+        .add_child(root, PaintCounter(Rc::clone(&child_paints)))
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut scene1 = Scene::new();
+    tree.paint(&mut scene1);
+    assert_eq!(child_paints.get(), 1);
+    assert_eq!(tree.rect(child), Some(Rect::new(10.0, 0.0, 30.0, 20.0)));
+
+    // 仅标 LAYOUT 更新子节点位移 (父子尺寸均不变): 父片段必须重组以反映新平移, 子片段保持 O(1) 复用!
+    let mut q = PatchQueue::new();
+    q.update_widget(root, DirtyFlags::LAYOUT, |w| {
+        if let Some(c) = w
+            .as_any_mut()
+            .and_then(|a| a.downcast_mut::<ShiftContainer>())
+        {
+            c.offset_x = 40.0;
+        }
+    });
+    tree.apply_patches(&mut q);
+    tree.layout(vp);
+    assert!(tree.needs_paint());
+    assert_eq!(tree.rect(child), Some(Rect::new(40.0, 0.0, 60.0, 20.0)));
+
+    let mut scene2 = Scene::new();
+    tree.paint(&mut scene2);
+    assert_eq!(child_paints.get(), 1);
+    assert_ne!(scene1, scene2);
+}
+
+#[test]
+fn set_children_deduplicates_rejects_cycles_and_dirties_previous_parent() {
+    let mut tree = UiTree::new(Flex::row());
+    let root = tree.root_id();
+    let a = tree.add_child(root, Flex::row()).expect("root exists");
+    let b = tree.add_child(a, Flex::row()).expect("a exists");
+    let c = tree.add_child(root, Flex::row()).expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+
+    // 1. 去重与拒绝祖先成环 (a 是 b 的祖先, 不得作为 b 的子节点).
+    assert!(tree.set_children(b, vec![c, c, a, b, root]));
+    assert_eq!(tree.children(b), Some(&[c][..]));
+    assert_eq!(tree.parent(c), Some(b));
+    // 2. c 从 root 被迁走后, 原父节点 root 必须被标脏.
+    assert!(
+        tree.dirty_flags(root)
+            .expect("root exists")
+            .intersects(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
     );
 }

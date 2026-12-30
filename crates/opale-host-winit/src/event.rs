@@ -60,7 +60,6 @@ pub(crate) fn map_window_event(
             window,
             focused: *focused,
         }),
-        WindowEvent::RedrawRequested => Some(PlatformEvent::RedrawRequested { window }),
         WindowEvent::CursorMoved { position, .. } => {
             let logical = position.to_logical::<f64>(scale);
             let point = Point::new(logical.x, logical.y);
@@ -282,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_close_and_redraw_events() {
+    fn maps_close_and_skips_redraw_event_handled_by_on_redraw() {
         let win = WindowId::new(2);
         let mut state = input_state(1.0);
 
@@ -292,7 +291,7 @@ mod tests {
         );
         assert_eq!(
             map_window_event(win, &WindowEvent::RedrawRequested, &mut state),
-            Some(PlatformEvent::RedrawRequested { window: win })
+            None
         );
     }
 

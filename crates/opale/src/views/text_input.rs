@@ -21,7 +21,7 @@ use opale_scene::color::Color;
 use opale_scene::{Point, Rect, Size};
 use opale_text::{FontFamily, FontWeight, TextAlign, TextLayout, TextStyle};
 
-use super::box_style::paint_rounded_box;
+use super::styled::{paint_rounded_box, sanitize_non_negative};
 
 use crate::mount::{MountCx, SharedTextSystem, View};
 use crate::theme::{Theme, use_disabled, use_theme};
@@ -559,6 +559,17 @@ impl Widget for TextInputWidget {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct InputOverrides {
+    color: Option<Color>,
+    placeholder_color: Option<Color>,
+    caret_color: Option<Color>,
+    background: Option<Color>,
+    border: Option<(f64, Color)>,
+    focus_border: Option<(f64, Color)>,
+    rounded: Option<f64>,
+}
+
 /// Declarative single-line editable text input bound directly to a writable [`Signal<String>`].
 ///
 /// Supports pointer caret placement, keyboard editing (`Backspace`, `Delete`,
@@ -568,13 +579,7 @@ pub struct TextInput {
     value: Signal<String>,
     placeholder: String,
     style: TextStyle,
-    color: Option<Color>,
-    placeholder_color: Option<Color>,
-    caret_color: Option<Color>,
-    background: Option<Color>,
-    border: Option<(f64, Color)>,
-    focus_border: Option<(f64, Color)>,
-    rounded: Option<f64>,
+    overrides: InputOverrides,
     padding: EdgeInsets,
     width: Option<f64>,
     height: Option<f64>,
@@ -592,13 +597,7 @@ pub fn text_input(value: Signal<String>) -> TextInput {
         value,
         placeholder: String::new(),
         style: TextStyle::default().with_align(TextAlign::Start),
-        color: None,
-        placeholder_color: None,
-        caret_color: None,
-        background: None,
-        border: None,
-        focus_border: None,
-        rounded: None,
+        overrides: InputOverrides::default(),
         padding: EdgeInsets::symmetric(12.0, 9.0),
         width: Some(DEFAULT_INPUT_WIDTH),
         height: None,
@@ -635,43 +634,43 @@ impl TextInput {
 
     /// Set the text foreground color.
     pub const fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
+        self.overrides.color = Some(color);
         self
     }
 
     /// Set the placeholder text color.
     pub const fn placeholder_color(mut self, color: Color) -> Self {
-        self.placeholder_color = Some(color);
+        self.overrides.placeholder_color = Some(color);
         self
     }
 
     /// Set the caret and IME preedit underline color.
     pub const fn caret_color(mut self, color: Color) -> Self {
-        self.caret_color = Some(color);
+        self.overrides.caret_color = Some(color);
         self
     }
 
     /// Set the input box background fill color.
     pub const fn background(mut self, color: Color) -> Self {
-        self.background = Some(color);
+        self.overrides.background = Some(color);
         self
     }
 
     /// Set the unfocused border width and color.
     pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.border = Some((sanitize_non_negative(width), color));
+        self.overrides.border = Some((sanitize_non_negative(width), color));
         self
     }
 
     /// Set the focused border width and color.
     pub fn focus_border(mut self, width: f64, color: Color) -> Self {
-        self.focus_border = Some((sanitize_non_negative(width), color));
+        self.overrides.focus_border = Some((sanitize_non_negative(width), color));
         self
     }
 
     /// Set corner radius in logical pixels (defaults to `theme.radii.md`).
     pub fn rounded(mut self, radius: f64) -> Self {
-        self.rounded = Some(sanitize_non_negative(radius));
+        self.overrides.rounded = Some(sanitize_non_negative(radius));
         self
     }
 
@@ -725,29 +724,10 @@ impl View for TextInput {
         let initial_caret = initial_text.len();
         let synced_text = Rc::new(RefCell::new(initial_text.clone()));
 
-        let color_override = self.color;
-        let placeholder_override = self.placeholder_color;
-        let caret_override = self.caret_color;
-        let bg_override = self.background;
-        let border_override = self.border;
-        let focus_border_override = self.focus_border;
-        let rounded_override = self.rounded;
-
+        let overrides = self.overrides;
         let resolve_palette = move || {
             let is_disabled = disabled.is_some_and(|d| d.get());
-            theme.with(|t| {
-                resolve_input_palette(
-                    t,
-                    is_disabled,
-                    color_override,
-                    placeholder_override,
-                    caret_override,
-                    bg_override,
-                    border_override,
-                    focus_border_override,
-                    rounded_override,
-                )
-            })
+            theme.with(|t| resolve_input_palette(t, is_disabled, overrides))
         };
         let initial_palette = untracked(resolve_palette);
 
@@ -838,17 +818,10 @@ impl View for TextInput {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_input_palette(
     theme: &Theme,
     is_disabled: bool,
-    color: Option<Color>,
-    placeholder_color: Option<Color>,
-    caret_color: Option<Color>,
-    background: Option<Color>,
-    border: Option<(f64, Color)>,
-    focus_border: Option<(f64, Color)>,
-    rounded: Option<f64>,
+    overrides: InputOverrides,
 ) -> TextInputPalette {
     let c = &theme.colors;
     TextInputPalette {
@@ -856,34 +829,26 @@ fn resolve_input_palette(
         color: if is_disabled {
             c.text_disabled
         } else {
-            color.unwrap_or(c.text)
+            overrides.color.unwrap_or(c.text)
         },
         placeholder_color: if is_disabled {
             c.text_disabled
         } else {
-            placeholder_color.unwrap_or(c.text_muted)
+            overrides.placeholder_color.unwrap_or(c.text_muted)
         },
-        caret_color: caret_color.unwrap_or(c.caret),
+        caret_color: overrides.caret_color.unwrap_or(c.caret),
         background: if is_disabled {
             c.surface_elevated.with_alpha(0.55)
         } else {
-            background.unwrap_or(c.backdrop)
+            overrides.background.unwrap_or(c.backdrop)
         },
         border: if is_disabled {
             (1.0, c.border)
         } else {
-            border.unwrap_or((1.0, c.border_strong))
+            overrides.border.unwrap_or((1.0, c.border_strong))
         },
-        focus_border: focus_border.unwrap_or((1.5, c.focus_ring)),
-        rounded: rounded.unwrap_or(theme.radii.md),
-    }
-}
-
-fn sanitize_non_negative(value: f64) -> f64 {
-    if value.is_finite() {
-        value.max(0.0)
-    } else {
-        0.0
+        focus_border: overrides.focus_border.unwrap_or((1.5, c.focus_ring)),
+        rounded: overrides.rounded.unwrap_or(theme.radii.md),
     }
 }
 

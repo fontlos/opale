@@ -78,7 +78,7 @@ impl RuntimeInner {
             let mut graph = self.graph.borrow_mut();
             let effects: Vec<_> = effect_keys
                 .into_iter()
-                .filter_map(|key| graph.remove_effect(key))
+                .filter_map(|key| graph.remove_effect(key).map(|(_, cb)| cb))
                 .collect();
             let memos: Vec<_> = memo_keys
                 .into_iter()

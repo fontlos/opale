@@ -1946,3 +1946,54 @@ fn show_and_match_slot_widget_forward_expanded_flex_factor() {
     let slot_id = tree.children(row_id).expect("row")[1];
     assert_eq!(tree.rect(slot_id).expect("slot").width(), 150.0);
 }
+
+#[test]
+fn styled_container_and_label_emit_zero_redundant_initial_patches_and_for_each_preserves_gap() {
+    use opale_core::UiTree;
+
+    use crate::mount::MountCx;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_sys = Rc::new(RefCell::new(TextSystem::empty()));
+    let bg = rt.enter(|| create_signal(Color::from_rgb8(10, 20, 30)));
+    let width = rt.enter(|| create_signal(120.0_f64));
+    let title = rt.enter(|| create_signal("Hello".to_owned()));
+    let font_size = rt.enter(|| create_signal(16.0_f32));
+
+    let mut tree = UiTree::new(opale_core::widget::Flex::column());
+    let root = tree.root_id();
+    let root_scope = rt.root_scope();
+    rt.batch(|| {
+        root_scope.run(|| {
+            let view = container()
+                .width(width)
+                .background(bg)
+                .rounded(move || 8.0)
+                .child(label(title).font_size(font_size));
+            let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(&patches), text_sys);
+            let child = view.mount(&mut cx);
+            tree.set_children(root, vec![child]);
+        });
+    });
+
+    // 响应式 BoxStyle 与 Label 均在挂载前用 untracked 预填初值, 首次挂载不得排入冗余 UpdateWidget 补丁.
+    assert!(
+        patches.borrow().is_empty(),
+        "expected zero initial patches, got {}",
+        patches.borrow().len()
+    );
+
+    // 验证 ForEach 先 .gap(10.0) 再 .horizontal() 不会丢弃已设间距.
+    let items = rt.enter(|| create_signal(vec![1_u32, 2]));
+    let mut fe_tree = mount_root_view(&rt, &patches, move || {
+        for_each(move || items.get(), |&x| x, |_| rect().size(20.0, 10.0))
+            .gap(10.0)
+            .horizontal()
+    });
+    fe_tree.layout(vp());
+    let fe_id = fe_tree.children(fe_tree.root_id()).expect("root")[0];
+    let kids = fe_tree.children(fe_id).expect("for_each");
+    assert_eq!(fe_tree.rect(kids[0]).expect("first").x0, 0.0);
+    assert_eq!(fe_tree.rect(kids[1]).expect("second").x0, 30.0);
+}

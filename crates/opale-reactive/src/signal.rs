@@ -201,19 +201,20 @@ impl<T: 'static> Signal<T> {
     ///
     /// Returns `None` without panicking if the signal was disposed or cannot be mutably borrowed.
     pub fn try_update<R>(&mut self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        let cell = try_with_active_runtime(self.runtime_id, |rt| {
-            rt.signals
+        try_with_active_runtime(self.runtime_id, |rt| {
+            let cell = rt
+                .signals
                 .borrow()
                 .get(self.key)
-                .map(|slot| Rc::clone(&slot.value))
-        })?;
-        let output = {
-            let mut borrowed = cell.try_borrow_mut().ok()?;
-            let slot = borrowed.downcast_mut::<T>()?;
-            f(slot)
-        };
-        self.notify_changed();
-        Some(output)
+                .map(|slot| Rc::clone(&slot.value))?;
+            let output = {
+                let mut borrowed = cell.try_borrow_mut().ok()?;
+                let slot = borrowed.downcast_mut::<T>()?;
+                f(slot)
+            };
+            self.notify_changed_in(rt);
+            Some(output)
+        })
     }
 
     /// Return the monotonic write version of this signal.
@@ -255,20 +256,28 @@ impl<T: 'static> Signal<T> {
     }
 
     fn try_update_inner<R>(&mut self, f: impl FnOnce(&mut T) -> (bool, R)) -> R {
-        let cell = self.clone_cell_and_track(false);
-        let (changed, output) = {
-            let mut borrowed = cell.try_borrow_mut().unwrap_or_else(|_| {
-                panic!("cannot write to a Signal while it is already borrowed");
-            });
-            let Some(slot) = borrowed.downcast_mut::<T>() else {
-                unreachable!("signal slot type must match Signal<T>");
+        with_active_runtime(self.runtime_id, |rt| {
+            let cell = {
+                let signals = rt.signals.borrow();
+                let Some(slot) = signals.get(self.key) else {
+                    panic!("cannot access a disposed Signal");
+                };
+                Rc::clone(&slot.value)
             };
-            f(slot)
-        };
-        if changed {
-            self.notify_changed();
-        }
-        output
+            let (changed, output) = {
+                let mut borrowed = cell.try_borrow_mut().unwrap_or_else(|_| {
+                    panic!("cannot write to a Signal while it is already borrowed");
+                });
+                let Some(slot) = borrowed.downcast_mut::<T>() else {
+                    unreachable!("signal slot type must match Signal<T>");
+                };
+                f(slot)
+            };
+            if changed {
+                self.notify_changed_in(rt);
+            }
+            output
+        })
     }
 
     fn clone_cell_and_track(self, track: bool) -> Rc<RefCell<dyn Any>> {
@@ -289,22 +298,20 @@ impl<T: 'static> Signal<T> {
         })
     }
 
-    fn notify_changed(self) {
-        with_active_runtime(self.runtime_id, |rt| {
-            {
-                let mut signals = rt.signals.borrow_mut();
-                if let Some(slot) = signals.get_mut(self.key) {
-                    slot.version = slot.version.wrapping_add(1);
-                } else {
-                    return;
-                }
+    fn notify_changed_in(self, rt: &crate::runtime::RuntimeInner) {
+        {
+            let mut signals = rt.signals.borrow_mut();
+            if let Some(slot) = signals.get_mut(self.key) {
+                slot.version = slot.version.wrapping_add(1);
+            } else {
+                return;
             }
-            rt.graph
-                .borrow_mut()
-                .propagate_dirty(SourceKey::Signal(self.key));
-            rt.maybe_flush();
-            rt.wakers.wake(self.key);
-        });
+        }
+        rt.graph
+            .borrow_mut()
+            .propagate_dirty(SourceKey::Signal(self.key));
+        rt.maybe_flush();
+        rt.wakers.wake(self.key);
     }
 }
 

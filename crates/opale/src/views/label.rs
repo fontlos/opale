@@ -251,11 +251,14 @@ impl View for Label {
         let mut style = self.style;
         let initial_text = match &self.text {
             Prop::Static(text) => text.clone(),
-            Prop::Reactive(_) => String::new(),
+            Prop::Reactive(getter) => untracked(getter),
         };
-        if let Prop::Static(size) = self.font_size {
-            style = style.with_font_size(size);
-        }
+        let initial_font_size = match &self.font_size {
+            Prop::Static(size) => *size,
+            Prop::Reactive(getter) => untracked(getter),
+        };
+        style = style.with_font_size(initial_font_size);
+
         let theme = use_theme();
         let disabled = use_disabled();
         let fg_override = use_foreground();
@@ -283,39 +286,42 @@ impl View for Label {
             self.wrap,
         );
         let node = cx.create_node(widget);
+        cx.tree_mut().set_semantics(
+            node,
+            Semantics::new(Role::Label).with_label(initial_text.clone()),
+        );
 
-        match self.text {
-            Prop::Static(_) => {
-                cx.tree_mut()
-                    .set_semantics(node, Semantics::new(Role::Label).with_label(initial_text));
-            }
-            Prop::Reactive(getter) => {
-                let patches = cx.patches();
-                let mut previous: Option<String> = None;
-                cx.scope().create_effect(move || {
-                    let next = getter();
-                    if previous.as_ref() == Some(&next) {
-                        return;
+        if let Prop::Reactive(getter) = self.text {
+            let patches = cx.patches();
+            let mut previous = initial_text;
+            cx.scope().create_effect(move || {
+                let next = getter();
+                if previous == next {
+                    return;
+                }
+                previous = next.clone();
+                let semantics = Semantics::new(Role::Label).with_label(next.clone());
+                let mut queue = patches.borrow_mut();
+                queue.update_widget(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT, move |w| {
+                    if let Some(typed) =
+                        w.as_any_mut().and_then(|a| a.downcast_mut::<LabelWidget>())
+                    {
+                        typed.set_text(next);
                     }
-                    previous = Some(next.clone());
-                    let semantics = Semantics::new(Role::Label).with_label(next.clone());
-                    let mut queue = patches.borrow_mut();
-                    queue.update_widget(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT, move |w| {
-                        if let Some(typed) =
-                            w.as_any_mut().and_then(|a| a.downcast_mut::<LabelWidget>())
-                        {
-                            typed.set_text(next);
-                        }
-                    });
-                    queue.set_semantics(node, semantics);
                 });
-            }
+                queue.set_semantics(node, semantics);
+            });
         }
 
         if let Prop::Reactive(getter) = self.font_size {
-            cx.bind_layout(node, getter, |w: &mut LabelWidget, size| {
-                w.set_font_size(size);
-            });
+            cx.bind_layout_with_initial(
+                node,
+                initial_font_size,
+                getter,
+                |w: &mut LabelWidget, size| {
+                    w.set_font_size(size);
+                },
+            );
         }
 
         match self.color {

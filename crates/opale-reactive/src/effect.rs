@@ -30,7 +30,15 @@ impl EffectId {
     /// Calling `dispose` on an already disposed effect is a no-op.
     pub fn dispose(self) {
         let removed = with_active_runtime(self.runtime_id, |rt| {
-            rt.graph.borrow_mut().remove_effect(self.key)
+            let removed = rt.graph.borrow_mut().remove_effect(self.key);
+            if let Some((owner_scope, callback)) = removed {
+                if let Some(scope) = rt.scopes.borrow_mut().get_mut(owner_scope) {
+                    scope.effects.retain(|&key| key != self.key);
+                }
+                Some(callback)
+            } else {
+                None
+            }
         });
         drop(removed);
     }

@@ -36,8 +36,21 @@ impl<T> Future for BlockingTask<T> {
         if guard.closed {
             return Poll::Ready(None);
         }
-        guard.waker = Some(cx.waker().clone());
+        let needs_update = guard
+            .waker
+            .as_ref()
+            .is_none_or(|existing| !existing.will_wake(cx.waker()));
+        if needs_update {
+            guard.waker = Some(cx.waker().clone());
+        }
         Poll::Pending
+    }
+}
+
+impl<T> Drop for BlockingTask<T> {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.waker = None;
     }
 }
 

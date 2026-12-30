@@ -2,7 +2,6 @@
 
 mod keyboard;
 mod pointer;
-mod theme;
 
 use kurbo::Point;
 
@@ -11,7 +10,29 @@ use crate::{Viewport, WindowId};
 
 pub use keyboard::{ImeEvent, KeyEvent, LogicalKey, Modifiers, NamedKey, PhysicalKey};
 pub use pointer::{PointerButton, PointerId, PointerType, ScrollDelta};
-pub use theme::{Appearance, SystemTheme};
+
+/// Operating system light or dark appearance preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Appearance {
+    /// Light mode appearance.
+    Light,
+    /// Dark mode appearance.
+    Dark,
+    /// The platform did not specify a preference.
+    #[default]
+    Unspecified,
+}
+
+/// System-wide theme and accessibility display preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemTheme {
+    /// Light or dark OS appearance.
+    pub appearance: Appearance,
+    /// Optional OS accent color encoded as RGBA8 (`[r, g, b, a]`).
+    pub accent_color: Option<[u8; 4]>,
+    /// Whether the user prefers reduced motion animations.
+    pub reduced_motion: bool,
+}
 
 /// Whether a button or key was pressed or released.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,11 +87,6 @@ pub enum PlatformEvent {
     /// The host closed and destroyed the window.
     WindowClosed {
         /// The closed window.
-        window: WindowId,
-    },
-    /// The host requests that the window render and present a frame.
-    RedrawRequested {
-        /// The window that should redraw.
         window: WindowId,
     },
     /// A pointer moved within the window.
@@ -186,7 +202,6 @@ impl PlatformEvent {
             | Self::WindowFocused { window, .. }
             | Self::WindowCloseRequested { window }
             | Self::WindowClosed { window }
-            | Self::RedrawRequested { window }
             | Self::PointerMove { window, .. }
             | Self::PointerDown { window, .. }
             | Self::PointerUp { window, .. }

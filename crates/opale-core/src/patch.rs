@@ -32,26 +32,7 @@ pub enum TreePatch {
         /// New semantic metadata.
         semantics: Semantics,
     },
-    /// Replace the ordered child list of `parent` with `children`.
-    ReplaceChildren {
-        /// Parent node identifier.
-        parent: NodeId,
-        /// New ordered children (must already exist in the tree).
-        children: Vec<NodeId>,
-    },
-    /// Remove `node` and all of its descendants from the tree.
-    RemoveSubtree {
-        /// Subtree root to remove.
-        node: NodeId,
-    },
-    /// Mark `node` dirty with `flags`.
-    MarkDirty {
-        /// Target node identifier.
-        node: NodeId,
-        /// Flags to set and bubble.
-        flags: DirtyFlags,
-    },
-    /// Execute a structural mutation directly on `&mut UiTree` (e.g. dynamic `Show`/`For` mount).
+    /// Execute a structural mutation directly on `&mut UiTree` (e.g. dynamic `Show`/`ForEach` mount).
     MutateTree(TreeMutator),
 }
 
@@ -102,22 +83,6 @@ impl PatchQueue {
     pub fn set_semantics(&mut self, node: NodeId, semantics: Semantics) {
         self.patches
             .push(TreePatch::SetSemantics { node, semantics });
-    }
-
-    /// Enqueue a child list replacement.
-    pub fn replace_children(&mut self, parent: NodeId, children: Vec<NodeId>) {
-        self.patches
-            .push(TreePatch::ReplaceChildren { parent, children });
-    }
-
-    /// Enqueue a subtree removal.
-    pub fn remove_subtree(&mut self, node: NodeId) {
-        self.patches.push(TreePatch::RemoveSubtree { node });
-    }
-
-    /// Enqueue a dirty flag invalidation.
-    pub fn mark_dirty(&mut self, node: NodeId, flags: DirtyFlags) {
-        self.patches.push(TreePatch::MarkDirty { node, flags });
     }
 
     /// Enqueue a structural tree mutation closure.

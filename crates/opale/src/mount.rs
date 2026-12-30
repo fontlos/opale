@@ -181,6 +181,25 @@ impl<'a> MountCx<'a> {
         );
     }
 
+    pub(crate) fn bind_layout_with_initial<W, V>(
+        &self,
+        node: NodeId,
+        initial: V,
+        read: impl Fn() -> V + 'static,
+        apply: impl Fn(&mut W, V) + 'static,
+    ) where
+        W: Widget + 'static,
+        V: Clone + PartialEq + 'static,
+    {
+        self.bind_facet(
+            node,
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT,
+            Some(initial),
+            read,
+            apply,
+        );
+    }
+
     fn bind_facet<W, V>(
         &self,
         node: NodeId,

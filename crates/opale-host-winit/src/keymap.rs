@@ -3,7 +3,8 @@
 use opale_platform::command::CursorIcon;
 use opale_platform::event::{LogicalKey, NamedKey, PhysicalKey};
 use winit::keyboard::{
-    Key as WinitKey, KeyCode, NamedKey as WinitNamedKey, PhysicalKey as WinitPhysicalKey,
+    Key as WinitKey, KeyCode, NamedKey as WinitNamedKey, NativeKeyCode,
+    PhysicalKey as WinitPhysicalKey,
 };
 use winit::window::CursorIcon as WinitCursorIcon;
 
@@ -103,14 +104,60 @@ pub(crate) fn map_physical_key(key: WinitPhysicalKey) -> PhysicalKey {
             KeyCode::Enter => PhysicalKey::Enter,
             KeyCode::Escape => PhysicalKey::Escape,
             KeyCode::Backspace => PhysicalKey::Backspace,
+            KeyCode::Delete => PhysicalKey::Delete,
+            KeyCode::Insert => PhysicalKey::Insert,
             KeyCode::Tab => PhysicalKey::Tab,
             KeyCode::Space => PhysicalKey::Space,
             KeyCode::ArrowLeft => PhysicalKey::ArrowLeft,
             KeyCode::ArrowRight => PhysicalKey::ArrowRight,
             KeyCode::ArrowUp => PhysicalKey::ArrowUp,
             KeyCode::ArrowDown => PhysicalKey::ArrowDown,
+            KeyCode::Home => PhysicalKey::Home,
+            KeyCode::End => PhysicalKey::End,
+            KeyCode::PageUp => PhysicalKey::PageUp,
+            KeyCode::PageDown => PhysicalKey::PageDown,
+            KeyCode::ShiftLeft => PhysicalKey::ShiftLeft,
+            KeyCode::ShiftRight => PhysicalKey::ShiftRight,
+            KeyCode::ControlLeft => PhysicalKey::ControlLeft,
+            KeyCode::ControlRight => PhysicalKey::ControlRight,
+            KeyCode::AltLeft => PhysicalKey::AltLeft,
+            KeyCode::AltRight => PhysicalKey::AltRight,
+            KeyCode::SuperLeft => PhysicalKey::MetaLeft,
+            KeyCode::SuperRight => PhysicalKey::MetaRight,
+            KeyCode::CapsLock => PhysicalKey::CapsLock,
+            KeyCode::Minus => PhysicalKey::Minus,
+            KeyCode::Equal => PhysicalKey::Equal,
+            KeyCode::BracketLeft => PhysicalKey::BracketLeft,
+            KeyCode::BracketRight => PhysicalKey::BracketRight,
+            KeyCode::Backslash => PhysicalKey::Backslash,
+            KeyCode::Semicolon => PhysicalKey::Semicolon,
+            KeyCode::Quote => PhysicalKey::Quote,
+            KeyCode::Backquote => PhysicalKey::Backquote,
+            KeyCode::Comma => PhysicalKey::Comma,
+            KeyCode::Period => PhysicalKey::Period,
+            KeyCode::Slash => PhysicalKey::Slash,
+            KeyCode::F1 => PhysicalKey::F1,
+            KeyCode::F2 => PhysicalKey::F2,
+            KeyCode::F3 => PhysicalKey::F3,
+            KeyCode::F4 => PhysicalKey::F4,
+            KeyCode::F5 => PhysicalKey::F5,
+            KeyCode::F6 => PhysicalKey::F6,
+            KeyCode::F7 => PhysicalKey::F7,
+            KeyCode::F8 => PhysicalKey::F8,
+            KeyCode::F9 => PhysicalKey::F9,
+            KeyCode::F10 => PhysicalKey::F10,
+            KeyCode::F11 => PhysicalKey::F11,
+            KeyCode::F12 => PhysicalKey::F12,
             _ => PhysicalKey::Unidentified(0),
         },
-        WinitPhysicalKey::Unidentified(_) => PhysicalKey::Unidentified(0),
+        WinitPhysicalKey::Unidentified(native) => {
+            let code = match native {
+                NativeKeyCode::Windows(c) => u32::from(c),
+                NativeKeyCode::MacOS(c) => u32::from(c),
+                NativeKeyCode::Xkb(c) | NativeKeyCode::Android(c) => c,
+                NativeKeyCode::Unidentified => 0,
+            };
+            PhysicalKey::Unidentified(code)
+        }
     }
 }

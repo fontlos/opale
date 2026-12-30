@@ -41,7 +41,7 @@ impl Default for Opacity {
 
 impl Widget for Opacity {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        passthrough_layout(cx, bc)
+        cx.layout_passthrough(bc)
     }
 
     fn opacity(&self) -> f32 {
@@ -74,7 +74,7 @@ impl Visibility {
     }
 
     /// Whether the wrapped subtree is currently visible.
-    pub const fn is_shown(&self) -> bool {
+    pub const fn value(&self) -> bool {
         self.visible
     }
 
@@ -92,7 +92,7 @@ impl Default for Visibility {
 
 impl Widget for Visibility {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        passthrough_layout(cx, bc)
+        cx.layout_passthrough(bc)
     }
 
     fn is_visible(&self) -> bool {
@@ -138,7 +138,7 @@ impl Disabled {
 
 impl Widget for Disabled {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-        passthrough_layout(cx, bc)
+        cx.layout_passthrough(bc)
     }
 
     fn is_disabled(&self) -> bool {
@@ -164,18 +164,4 @@ fn sanitize_opacity(opacity: f32) -> f32 {
     } else {
         1.0
     }
-}
-
-// 透明包装节点原样透传 BoxConstraints, 确保 .opacity() / .visible() / .disabled() 不改变父子布局语义.
-fn passthrough_layout(cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-    let mut max_size = Size::ZERO;
-    for idx in 0..cx.child_count() {
-        if let Some(child) = cx.child_at(idx) {
-            let size = cx.layout_child(child, bc);
-            cx.place_child(child, Point::ZERO);
-            max_size.width = max_size.width.max(size.width);
-            max_size.height = max_size.height.max(size.height);
-        }
-    }
-    bc.constrain(max_size)
 }

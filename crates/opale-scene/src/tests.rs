@@ -149,7 +149,7 @@ fn font_data_validates_non_empty_bytes_and_collection_index() {
     let bytes = vec![0x00, 0x01, 0x00, 0x00];
     let font = FontData::new(bytes.clone(), 2).expect("non-empty font bytes should succeed");
     assert_eq!(font.as_slice(), bytes.as_slice());
-    assert_eq!(font.bytes().as_ref(), bytes.as_slice());
+    assert_eq!(font.shared_bytes().as_ref().as_ref(), bytes.as_slice());
     assert_eq!(font.index(), 2);
 }
 
