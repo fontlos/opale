@@ -60,37 +60,22 @@ pub(super) struct TextInputWidget {
     caret: usize,
     preedit: Option<PreeditState>,
     focused: bool,
-    disabled: bool,
     scroll_x: f64,
     style: TextStyle,
-    color: Color,
-    placeholder_color: Color,
-    caret_color: Color,
-    background: Color,
-    border: (f64, Color),
-    focus_border: (f64, Color),
-    rounded: f64,
+    palette: TextInputPalette,
     padding: EdgeInsets,
     width: Option<f64>,
     height: Option<f64>,
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
     display_layout: Option<TextLayout>,
-    showing_placeholder: bool,
     last_inner_width: f64,
     last_desired_height: f64,
 }
 
 impl TextInputWidget {
-    fn apply_palette(&mut self, palette: TextInputPalette) {
-        self.disabled = palette.disabled;
-        self.color = palette.color;
-        self.placeholder_color = palette.placeholder_color;
-        self.caret_color = palette.caret_color;
-        self.background = palette.background;
-        self.border = palette.border;
-        self.focus_border = palette.focus_border;
-        self.rounded = palette.rounded;
+    fn is_showing_placeholder(&self) -> bool {
+        self.text.is_empty() && !self.has_active_preedit()
     }
 
     fn desired_height(&self) -> f64 {
@@ -155,10 +140,7 @@ impl TextInputWidget {
         if self.display_layout.is_some() {
             return;
         }
-        let show_placeholder = self.text.is_empty() && !self.has_active_preedit();
-        self.showing_placeholder = show_placeholder;
-
-        let layout = if show_placeholder {
+        let layout = if self.is_showing_placeholder() {
             self.text_system
                 .borrow_mut()
                 .layout(&self.placeholder, &self.style, None)
@@ -175,7 +157,7 @@ impl TextInputWidget {
         let Some(layout) = &self.display_layout else {
             return Rect::new(0.0, 0.0, CARET_WIDTH, f64::from(self.style.font_size));
         };
-        if self.showing_placeholder {
+        if self.is_showing_placeholder() {
             let line_h = layout.height().max(layout.fallback_line_height());
             return Rect::new(0.0, 0.0, CARET_WIDTH, line_h);
         }
@@ -414,18 +396,18 @@ impl Widget for TextInputWidget {
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         self.ensure_layout();
         let bounds = cx.bounds();
-        let show_focused = self.focused && !self.disabled;
+        let show_focused = self.focused && !self.palette.disabled;
         let border = if show_focused {
-            self.focus_border
+            self.palette.focus_border
         } else {
-            self.border
+            self.palette.border
         };
         paint_rounded_box(
             cx.scene(),
             bounds,
-            self.rounded,
+            self.palette.rounded,
             None,
-            Some(self.background),
+            Some(self.palette.background),
             Some(border),
         );
 
@@ -448,10 +430,10 @@ impl Widget for TextInputWidget {
 
         cx.scene().push_clip_rect(inner);
         if let Some(layout) = &self.display_layout {
-            let brush_color = if self.showing_placeholder {
-                self.placeholder_color
+            let brush_color = if self.is_showing_placeholder() {
+                self.palette.placeholder_color
             } else {
-                self.color
+                self.palette.color
             };
             layout.paint(cx.scene(), text_origin, brush_color);
 
@@ -464,7 +446,7 @@ impl Widget for TextInputWidget {
                         text_origin.x + seg.x1,
                         text_origin.y + seg.y1,
                     );
-                    cx.scene().fill_rect(underline, self.caret_color);
+                    cx.scene().fill_rect(underline, self.palette.caret_color);
                 }
             }
         }
@@ -476,7 +458,7 @@ impl Widget for TextInputWidget {
                 text_origin.x + caret_rect.x1,
                 text_origin.y + caret_rect.y1,
             );
-            cx.scene().fill_rect(draw_caret, self.caret_color);
+            cx.scene().fill_rect(draw_caret, self.palette.caret_color);
         }
         cx.scene().pop_layer();
     }
@@ -778,23 +760,15 @@ impl View for TextInput {
             caret: initial_caret,
             preedit: None,
             focused: false,
-            disabled: initial_palette.disabled,
             scroll_x: 0.0,
             style: self.style,
-            color: initial_palette.color,
-            placeholder_color: initial_palette.placeholder_color,
-            caret_color: initial_palette.caret_color,
-            background: initial_palette.background,
-            border: initial_palette.border,
-            focus_border: initial_palette.focus_border,
-            rounded: initial_palette.rounded,
+            palette: initial_palette,
             padding: self.padding,
             width: self.width,
             height: self.height,
             on_change: self.on_change,
             on_submit: self.on_submit,
             display_layout: None,
-            showing_placeholder: false,
             last_inner_width: 0.0,
             last_desired_height: 0.0,
         };
@@ -814,7 +788,7 @@ impl View for TextInput {
             initial_palette,
             resolve_palette,
             |w: &mut TextInputWidget, palette| {
-                w.apply_palette(palette);
+                w.palette = palette;
             },
         );
 

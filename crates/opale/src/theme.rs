@@ -261,6 +261,12 @@ pub(crate) struct DisabledContext(pub(crate) ReadSignal<bool>);
 #[derive(Clone, Copy)]
 pub(crate) struct ForegroundContext(pub(crate) ReadSignal<Color>);
 
+#[derive(Clone, Copy, Debug)]
+struct ControllerFlags {
+    custom: bool,
+    os_is_dark: bool,
+}
+
 /// Controller handle for updating the active root [`Theme`] and [`ThemeMode`] at runtime.
 ///
 /// Provided automatically on the root scope by [`App`](crate::App) and retrieved anywhere
@@ -270,15 +276,15 @@ pub(crate) struct ForegroundContext(pub(crate) ReadSignal<Color>);
 pub struct ThemeController {
     theme: Signal<Theme>,
     mode: Signal<ThemeMode>,
-    custom: Rc<Cell<bool>>,
-    os_is_dark: Rc<Cell<bool>>,
+    flags: Rc<Cell<ControllerFlags>>,
 }
 
 impl std::fmt::Debug for ThemeController {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let flags = self.flags.get();
         f.debug_struct("ThemeController")
-            .field("custom", &self.custom.get())
-            .field("os_is_dark", &self.os_is_dark.get())
+            .field("custom", &flags.custom)
+            .field("os_is_dark", &flags.os_is_dark)
             .finish()
     }
 }
@@ -290,8 +296,10 @@ impl ThemeController {
         let controller = Self {
             theme,
             mode,
-            custom: Rc::new(Cell::new(false)),
-            os_is_dark: Rc::new(Cell::new(true)),
+            flags: Rc::new(Cell::new(ControllerFlags {
+                custom: false,
+                os_is_dark: true,
+            })),
         };
         provide_theme_on_scope(scope, theme.read_only());
         scope.provide_context(ThemeControllerContext(controller.clone()));
@@ -310,11 +318,13 @@ impl ThemeController {
 
     /// Switch the root theme mode (`Dark`, `Light`, or `System` following OS appearance).
     pub fn set_mode(&self, mode: ThemeMode) {
-        self.custom.set(false);
+        let mut flags = self.flags.get();
+        flags.custom = false;
+        self.flags.set(flags);
         let next_theme = match mode {
             ThemeMode::Dark => Theme::dark(),
             ThemeMode::Light => Theme::light(),
-            ThemeMode::System => Theme::for_dark(self.os_is_dark.get()),
+            ThemeMode::System => Theme::for_dark(flags.os_is_dark),
         };
         batch(|| {
             let mut mode_sig = self.mode;
@@ -326,7 +336,9 @@ impl ThemeController {
 
     /// Apply an explicit custom [`Theme`] (disabling automatic OS dark/light overrides).
     pub fn set_theme(&self, theme: Theme) {
-        self.custom.set(true);
+        let mut flags = self.flags.get();
+        flags.custom = true;
+        self.flags.set(flags);
         let next_mode = if theme.is_dark {
             ThemeMode::Dark
         } else {
@@ -351,8 +363,10 @@ impl ThemeController {
     }
 
     pub(crate) fn apply_system_appearance(&self, dark: bool) {
-        self.os_is_dark.set(dark);
-        if !self.custom.get() && self.mode.get_untracked() == ThemeMode::System {
+        let mut flags = self.flags.get();
+        flags.os_is_dark = dark;
+        self.flags.set(flags);
+        if !flags.custom && self.mode.get_untracked() == ThemeMode::System {
             let mut theme_sig = self.theme;
             theme_sig.set_if_changed(Theme::for_dark(dark));
         }

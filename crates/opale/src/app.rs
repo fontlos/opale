@@ -57,7 +57,6 @@ pub struct App {
     text: SharedTextSystem,
     initial_tree: Option<UiTree>,
     engine: Engine,
-    wake: Option<WakeHandle>,
     #[cfg(feature = "render-vello-cpu")]
     renderer: CpuRenderer,
     #[cfg(feature = "render-vello-cpu")]
@@ -85,7 +84,6 @@ impl App {
             text: Rc::new(RefCell::new(TextSystem::default())),
             initial_tree: None,
             engine: Engine::new(),
-            wake: None,
             #[cfg(feature = "render-vello-cpu")]
             renderer: CpuRenderer::new(),
             #[cfg(feature = "render-vello-cpu")]
@@ -193,8 +191,7 @@ impl Default for App {
 
 impl HostHandler for App {
     fn on_ready(&mut self, wake: WakeHandle) {
-        self.async_rt.attach_wake(wake.clone());
-        self.wake = Some(wake);
+        self.async_rt.attach_wake(wake);
     }
 
     fn on_window_surface_created(
