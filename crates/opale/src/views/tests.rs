@@ -1926,3 +1926,23 @@ fn text_input_horizontal_scroll_and_multibyte_utf8_navigation() {
         "expected scrolled caret x to stay inside [12..48], got {last_ime_area:?}"
     );
 }
+
+#[test]
+fn show_and_match_slot_widget_forward_expanded_flex_factor() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let visible = rt.enter(|| create_signal(true));
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        row().child(rect().size(50.0, 20.0)).child(show(
+            move || visible.get(),
+            || rect().height(20.0).expanded(1.0),
+        ))
+    });
+
+    // 视口宽度 200px, 固定子项 50px -> Show 内部的 Expanded(1.0) 应透传权重并占满剩余 150px.
+    tree.layout(vp());
+    let row_id = tree.children(tree.root_id()).expect("root")[0];
+    let slot_id = tree.children(row_id).expect("row")[1];
+    assert_eq!(tree.rect(slot_id).expect("slot").width(), 150.0);
+}

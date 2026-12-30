@@ -3,9 +3,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use opale_core::layout::BoxConstraints;
+use opale_core::widget::LayoutCx;
 use opale_core::{NodeId, Widget};
 use opale_reactive::ScopeId;
-use opale_scene::{Point, Rect};
+use opale_scene::{Point, Rect, Size};
 
 use crate::mount::{AnyView, MountCx, SharedPatchQueue, SharedTextSystem, View};
 
@@ -17,8 +19,26 @@ type BranchBuilder = Rc<dyn Fn() -> AnyView>;
 struct SlotWidget;
 
 impl Widget for SlotWidget {
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        // 原样透传父级约束, 使 Show/Match 内部的 Expanded 等受紧约束控件正常生效.
+        let mut max_size = Size::ZERO;
+        for idx in 0..cx.child_count() {
+            if let Some(child) = cx.child_at(idx) {
+                let size = cx.layout_child(child, bc);
+                cx.place_child(child, Point::ZERO);
+                max_size.width = max_size.width.max(size.width);
+                max_size.height = max_size.height.max(size.height);
+            }
+        }
+        bc.constrain(max_size)
+    }
+
     fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
         false
+    }
+
+    fn forwards_flex(&self) -> bool {
+        true
     }
 }
 
@@ -29,10 +49,10 @@ fn swap_slot_branch(
     parent_scope: ScopeId,
     patches: &SharedPatchQueue,
     text: &SharedTextSystem,
-    active: &Rc<RefCell<Option<MountedBranch>>>,
+    active: &mut Option<MountedBranch>,
     next_view: Option<Box<dyn FnOnce() -> AnyView>>,
 ) {
-    let old_node = active.borrow_mut().take().map(|(old_scope, old_node)| {
+    let old_node = active.take().map(|(old_scope, old_node)| {
         // 先销毁旧分支 ScopeId, 立刻取消所有子 Effect 并执行 on_cleanup.
         old_scope.dispose();
         old_node
@@ -41,7 +61,7 @@ fn swap_slot_branch(
     if let Some(build_view) = next_view {
         let branch_scope = parent_scope.child();
         let mounted_node = Rc::new(RefCell::new(None));
-        *active.borrow_mut() = Some((branch_scope, Rc::clone(&mounted_node)));
+        *active = Some((branch_scope, Rc::clone(&mounted_node)));
 
         let patches_for_mount = Rc::clone(patches);
         let text_for_mount = Rc::clone(text);
@@ -126,15 +146,15 @@ where
         let text = cx.text_system();
         let then_branch = self.then_branch;
         let else_branch = self.else_branch;
-        let last_visible: Rc<RefCell<Option<bool>>> = Rc::new(RefCell::new(None));
-        let active: Rc<RefCell<Option<MountedBranch>>> = Rc::new(RefCell::new(None));
+        let mut last_visible: Option<bool> = None;
+        let mut active: Option<MountedBranch> = None;
 
         parent_scope.create_effect(move || {
             let visible = (self.cond)();
-            if *last_visible.borrow() == Some(visible) {
+            if last_visible == Some(visible) {
                 return;
             }
-            *last_visible.borrow_mut() = Some(visible);
+            last_visible = Some(visible);
 
             let next: Option<Box<dyn FnOnce() -> AnyView>> = if visible {
                 let f = Rc::clone(&then_branch);
@@ -146,7 +166,7 @@ where
                 })
             };
 
-            swap_slot_branch(slot_id, parent_scope, &patches, &text, &active, next);
+            swap_slot_branch(slot_id, parent_scope, &patches, &text, &mut active, next);
         });
 
         slot_id
@@ -158,7 +178,7 @@ where
 pub struct Match<S, B, K, V> {
     selector: S,
     builder: B,
-    _marker: std::marker::PhantomData<fn(K) -> V>,
+    marker: std::marker::PhantomData<fn(K) -> V>,
 }
 
 /// Create a reactive [`Match`] view driven by a `PartialEq` selector.
@@ -176,7 +196,7 @@ where
     Match {
         selector,
         builder,
-        _marker: std::marker::PhantomData,
+        marker: std::marker::PhantomData,
     }
 }
 
@@ -193,15 +213,15 @@ where
         let patches = cx.patches();
         let text = cx.text_system();
         let builder = Rc::new(self.builder);
-        let last_key: Rc<RefCell<Option<K>>> = Rc::new(RefCell::new(None));
-        let active: Rc<RefCell<Option<MountedBranch>>> = Rc::new(RefCell::new(None));
+        let mut last_key: Option<K> = None;
+        let mut active: Option<MountedBranch> = None;
 
         parent_scope.create_effect(move || {
             let next_key = (self.selector)();
-            if last_key.borrow().as_ref() == Some(&next_key) {
+            if last_key.as_ref() == Some(&next_key) {
                 return;
             }
-            *last_key.borrow_mut() = Some(next_key.clone());
+            last_key = Some(next_key.clone());
 
             let builder_fn = Rc::clone(&builder);
             swap_slot_branch(
@@ -209,7 +229,7 @@ where
                 parent_scope,
                 &patches,
                 &text,
-                &active,
+                &mut active,
                 Some(Box::new(move || builder_fn(next_key).into_any())),
             );
         });
