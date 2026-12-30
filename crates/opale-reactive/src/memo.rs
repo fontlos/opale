@@ -30,8 +30,7 @@ use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
 pub struct Memo<T> {
     runtime_id: RuntimeId,
     key: SlotKey,
-    _marker: PhantomData<fn() -> T>,
-    _not_send_sync: PhantomData<*const ()>,
+    marker: PhantomData<*const T>,
 }
 
 impl<T> Copy for Memo<T> {}
@@ -71,8 +70,7 @@ impl<T: 'static> Memo<T> {
         Self {
             runtime_id,
             key,
-            _marker: PhantomData,
-            _not_send_sync: PhantomData,
+            marker: PhantomData,
         }
     }
 

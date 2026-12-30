@@ -13,7 +13,7 @@ use crate::runtime::{RuntimeId, try_with_active_runtime, with_active_runtime};
 pub struct EffectId {
     runtime_id: RuntimeId,
     key: SlotKey,
-    _not_send_sync: PhantomData<*const ()>,
+    marker: PhantomData<*const ()>,
 }
 
 impl EffectId {
@@ -21,7 +21,7 @@ impl EffectId {
         Self {
             runtime_id,
             key,
-            _not_send_sync: PhantomData,
+            marker: PhantomData,
         }
     }
 

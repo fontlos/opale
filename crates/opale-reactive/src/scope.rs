@@ -103,7 +103,7 @@ impl RuntimeInner {
         };
 
         // 释放信号槽后唤醒等待这些信号的 async Future, 使它们立刻观测到销毁并返回 false.
-        self.wake_signals_waiters(&signal_keys);
+        self.wakers.wake_all(&signal_keys);
 
         drop(removed_effects);
         drop(removed_memos);
@@ -139,7 +139,7 @@ fn collect_post_order(scopes: &Arena<ScopeNode>, root: SlotKey, out: &mut Vec<Sl
 pub struct ScopeId {
     runtime_id: RuntimeId,
     key: SlotKey,
-    _not_send_sync: PhantomData<*const ()>,
+    marker: PhantomData<*const ()>,
 }
 
 impl ScopeId {
@@ -147,7 +147,7 @@ impl ScopeId {
         Self {
             runtime_id,
             key,
-            _not_send_sync: PhantomData,
+            marker: PhantomData,
         }
     }
 

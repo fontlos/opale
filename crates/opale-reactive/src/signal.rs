@@ -51,8 +51,7 @@ use crate::runtime::{
 pub struct Signal<T> {
     runtime_id: RuntimeId,
     key: SlotKey,
-    _marker: PhantomData<fn() -> T>,
-    _not_send_sync: PhantomData<*const ()>,
+    marker: PhantomData<*const T>,
 }
 
 impl<T> Copy for Signal<T> {}
@@ -92,8 +91,7 @@ impl<T: 'static> Signal<T> {
         Self {
             runtime_id,
             key,
-            _marker: PhantomData,
-            _not_send_sync: PhantomData,
+            marker: PhantomData,
         }
     }
 
@@ -305,7 +303,7 @@ impl<T: 'static> Signal<T> {
                 .borrow_mut()
                 .propagate_dirty(SourceKey::Signal(self.key));
             rt.maybe_flush();
-            rt.wake_signal_waiters(self.key);
+            rt.wakers.wake(self.key);
         });
     }
 }

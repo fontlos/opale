@@ -3,7 +3,6 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Waker;
@@ -37,6 +36,107 @@ pub(crate) struct SignalSlot {
     pub(crate) version: u64,
 }
 
+// 异步等待者侧表与计数哨兵: 普通同步 Signal 零字节增长, 无等待者时热路径 O(1) 短路.
+pub(crate) struct SignalWakers {
+    map: RefCell<HashMap<SlotKey, Vec<(u64, Waker)>>>,
+    count: Cell<usize>,
+    next_id: Cell<u64>,
+}
+
+impl SignalWakers {
+    fn new() -> Self {
+        Self {
+            map: RefCell::new(HashMap::new()),
+            count: Cell::new(0),
+            next_id: Cell::new(1),
+        }
+    }
+
+    pub(crate) fn register(&self, key: SlotKey, sub_id: &mut Option<u64>, waker: &Waker) {
+        let mut map = self.map.borrow_mut();
+        let entry = map.entry(key).or_default();
+        if let Some(existing_id) = *sub_id {
+            if let Some((_, existing_waker)) = entry.iter_mut().find(|(id, _)| *id == existing_id) {
+                if !existing_waker.will_wake(waker) {
+                    existing_waker.clone_from(waker);
+                }
+                return;
+            }
+            entry.push((existing_id, waker.clone()));
+            self.count.set(self.count.get() + 1);
+            return;
+        }
+
+        let id = self.next_id.get();
+        self.next_id.set(id.wrapping_add(1).max(1));
+        *sub_id = Some(id);
+        entry.push((id, waker.clone()));
+        self.count.set(self.count.get() + 1);
+    }
+
+    pub(crate) fn unregister(&self, key: SlotKey, sub_id: u64) {
+        if self.count.get() == 0 {
+            return;
+        }
+        let mut map = self.map.borrow_mut();
+        let Some(list) = map.get_mut(&key) else {
+            return;
+        };
+        let before = list.len();
+        list.retain(|(id, _)| *id != sub_id);
+        let removed = before - list.len();
+        if list.is_empty() {
+            map.remove(&key);
+        }
+        if removed > 0 {
+            self.count.set(self.count.get().saturating_sub(removed));
+        }
+    }
+
+    pub(crate) fn wake(&self, key: SlotKey) {
+        if self.count.get() == 0 {
+            return;
+        }
+        let wakers = {
+            let mut map = self.map.borrow_mut();
+            let Some(list) = map.remove(&key) else {
+                return;
+            };
+            self.count.set(self.count.get().saturating_sub(list.len()));
+            list
+        };
+        for (_, waker) in wakers {
+            waker.wake();
+        }
+    }
+
+    pub(crate) fn wake_all(&self, keys: &[SlotKey]) {
+        if self.count.get() == 0 || keys.is_empty() {
+            return;
+        }
+        let wakers = {
+            let mut map = self.map.borrow_mut();
+            let mut drained = Vec::new();
+            for &key in keys {
+                if let Some(list) = map.remove(&key) {
+                    drained.extend(list);
+                }
+            }
+            self.count
+                .set(self.count.get().saturating_sub(drained.len()));
+            drained
+        };
+        for (_, waker) in wakers {
+            waker.wake();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.count.get()
+    }
+}
+
 /// Internal runtime storage split into independent `RefCell` buckets to avoid
 /// nested borrow conflicts when reading or writing signals inside closures.
 pub(crate) struct RuntimeInner {
@@ -46,10 +146,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) graph: RefCell<DepGraph>,
     pub(crate) tracking: RefCell<Vec<Option<ObserverKey>>>,
     pub(crate) owners: RefCell<Vec<SlotKey>>,
-    // 异步等待者放入独立侧表 + 计数哨兵, 确保普通同步 Signal 零字节增长且热路径 O(1) 短路.
-    pub(crate) signal_wakers: RefCell<HashMap<SlotKey, Vec<(u64, Waker)>>>,
-    pub(crate) waker_count: Cell<usize>,
-    pub(crate) next_waker_id: Cell<u64>,
+    pub(crate) wakers: SignalWakers,
 }
 
 impl RuntimeInner {
@@ -63,97 +160,9 @@ impl RuntimeInner {
             graph: RefCell::new(DepGraph::new()),
             tracking: RefCell::new(Vec::new()),
             owners: RefCell::new(vec![root_key]),
-            signal_wakers: RefCell::new(HashMap::new()),
-            waker_count: Cell::new(0),
-            next_waker_id: Cell::new(1),
+            wakers: SignalWakers::new(),
         };
         (inner, root_key)
-    }
-
-    pub(crate) fn register_signal_waker(
-        &self,
-        key: SlotKey,
-        sub_id: &mut Option<u64>,
-        waker: &Waker,
-    ) {
-        let mut map = self.signal_wakers.borrow_mut();
-        let entry = map.entry(key).or_default();
-        if let Some(existing_id) = *sub_id {
-            if let Some((_, existing_waker)) = entry.iter_mut().find(|(id, _)| *id == existing_id) {
-                if !existing_waker.will_wake(waker) {
-                    existing_waker.clone_from(waker);
-                }
-                return;
-            }
-            entry.push((existing_id, waker.clone()));
-            self.waker_count.set(self.waker_count.get() + 1);
-            return;
-        }
-
-        let id = self.next_waker_id.get();
-        self.next_waker_id.set(id.wrapping_add(1).max(1));
-        *sub_id = Some(id);
-        entry.push((id, waker.clone()));
-        self.waker_count.set(self.waker_count.get() + 1);
-    }
-
-    pub(crate) fn unregister_signal_waker(&self, key: SlotKey, sub_id: u64) {
-        if self.waker_count.get() == 0 {
-            return;
-        }
-        let mut map = self.signal_wakers.borrow_mut();
-        let Some(list) = map.get_mut(&key) else {
-            return;
-        };
-        let before = list.len();
-        list.retain(|(id, _)| *id != sub_id);
-        let removed = before - list.len();
-        if list.is_empty() {
-            map.remove(&key);
-        }
-        if removed > 0 {
-            self.waker_count
-                .set(self.waker_count.get().saturating_sub(removed));
-        }
-    }
-
-    pub(crate) fn wake_signal_waiters(&self, key: SlotKey) {
-        if self.waker_count.get() == 0 {
-            return;
-        }
-        let wakers = {
-            let mut map = self.signal_wakers.borrow_mut();
-            let Some(list) = map.remove(&key) else {
-                return;
-            };
-            self.waker_count
-                .set(self.waker_count.get().saturating_sub(list.len()));
-            list
-        };
-        for (_, waker) in wakers {
-            waker.wake();
-        }
-    }
-
-    pub(crate) fn wake_signals_waiters(&self, keys: &[SlotKey]) {
-        if self.waker_count.get() == 0 || keys.is_empty() {
-            return;
-        }
-        let wakers = {
-            let mut map = self.signal_wakers.borrow_mut();
-            let mut drained = Vec::new();
-            for &key in keys {
-                if let Some(list) = map.remove(&key) {
-                    drained.extend(list);
-                }
-            }
-            self.waker_count
-                .set(self.waker_count.get().saturating_sub(drained.len()));
-            drained
-        };
-        for (_, waker) in wakers {
-            waker.wake();
-        }
     }
 
     pub(crate) fn current_owner(&self) -> ScopeId {
@@ -364,7 +373,6 @@ pub fn untracked<R>(f: impl FnOnce() -> R) -> R {
 pub struct ReactiveRuntime {
     inner: Rc<RuntimeInner>,
     root_scope: ScopeId,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl ReactiveRuntime {
@@ -375,7 +383,6 @@ impl ReactiveRuntime {
         Self {
             inner: Rc::new(inner),
             root_scope: ScopeId::new(id, root_key),
-            _not_send_sync: PhantomData,
         }
     }
 
@@ -438,7 +445,7 @@ impl ReactiveRuntime {
 
     #[cfg(test)]
     pub(crate) fn active_signal_waker_count(&self) -> usize {
-        self.inner.waker_count.get()
+        self.inner.wakers.len()
     }
 }
 

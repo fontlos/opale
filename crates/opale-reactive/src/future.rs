@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::future::Future;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::rc::Weak;
 use std::task::{Context, Poll};
@@ -31,7 +30,6 @@ pub struct SignalChanged {
     key: SlotKey,
     observed_version: Option<u64>,
     sub_id: Option<u64>,
-    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl SignalChanged {
@@ -41,7 +39,6 @@ impl SignalChanged {
             key,
             observed_version: Some(observed_version),
             sub_id: None,
-            _not_send_sync: PhantomData,
         }
     }
 
@@ -51,7 +48,6 @@ impl SignalChanged {
             key,
             observed_version: None,
             sub_id: None,
-            _not_send_sync: PhantomData,
         }
     }
 }
@@ -81,18 +77,18 @@ impl Future for SignalChanged {
         match current_version {
             None => {
                 if let Some(id) = self.sub_id.take() {
-                    rt.unregister_signal_waker(self.key, id);
+                    rt.wakers.unregister(self.key, id);
                 }
                 Poll::Ready(false)
             }
             Some(version) if version != observed => {
                 if let Some(id) = self.sub_id.take() {
-                    rt.unregister_signal_waker(self.key, id);
+                    rt.wakers.unregister(self.key, id);
                 }
                 Poll::Ready(true)
             }
             Some(_) => {
-                rt.register_signal_waker(self.key, &mut self.sub_id, cx.waker());
+                rt.wakers.register(self.key, &mut self.sub_id, cx.waker());
                 Poll::Pending
             }
         }
@@ -105,7 +101,7 @@ impl Drop for SignalChanged {
         if let Some(id) = self.sub_id.take()
             && let Some(rt) = self.runtime.upgrade()
         {
-            rt.unregister_signal_waker(self.key, id);
+            rt.wakers.unregister(self.key, id);
         }
     }
 }
