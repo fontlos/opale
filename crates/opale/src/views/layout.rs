@@ -8,6 +8,58 @@ use super::box_style::{BoxStyle, impl_box_style_methods};
 use super::ext::ViewExt;
 use crate::mount::{AnyView, Empty, MountCx, View};
 
+/// Generate shared flex `justify_*` / `align_*` / `stretch` shortcut methods delegating to `self.justify` and `self.align`.
+macro_rules! impl_flex_align_shortcuts {
+    () => {
+        /// Pack children at the start of the main axis.
+        pub fn justify_start(self) -> Self {
+            self.justify(opale_core::layout::Justify::Start)
+        }
+
+        /// Center children along the main axis.
+        pub fn justify_center(self) -> Self {
+            self.justify(opale_core::layout::Justify::Center)
+        }
+
+        /// Pack children at the end of the main axis.
+        pub fn justify_end(self) -> Self {
+            self.justify(opale_core::layout::Justify::End)
+        }
+
+        /// Distribute free space evenly between children along the main axis.
+        pub fn justify_between(self) -> Self {
+            self.justify(opale_core::layout::Justify::SpaceBetween)
+        }
+
+        /// Distribute free space evenly before, between, and after children along the main axis.
+        pub fn justify_evenly(self) -> Self {
+            self.justify(opale_core::layout::Justify::SpaceEvenly)
+        }
+
+        /// Align children to the start of the cross axis.
+        pub fn align_start(self) -> Self {
+            self.align(opale_core::layout::AlignItems::Start)
+        }
+
+        /// Center children along the cross axis.
+        pub fn align_center(self) -> Self {
+            self.align(opale_core::layout::AlignItems::Center)
+        }
+
+        /// Align children to the end of the cross axis.
+        pub fn align_end(self) -> Self {
+            self.align(opale_core::layout::AlignItems::End)
+        }
+
+        /// Stretch children to fill the container's cross-axis extent.
+        pub fn stretch(self) -> Self {
+            self.align(opale_core::layout::AlignItems::Stretch)
+        }
+    };
+}
+
+pub(super) use impl_flex_align_shortcuts;
+
 /// Declarative horizontal or vertical flex container with optional box styling.
 ///
 /// When no box style or interaction handler is set, mounting creates only a
@@ -49,56 +101,13 @@ impl Flex {
         self
     }
 
-    /// Pack children at the start of the main axis.
-    pub fn justify_start(self) -> Self {
-        self.justify(Justify::Start)
-    }
-
-    /// Center children along the main axis.
-    pub fn justify_center(self) -> Self {
-        self.justify(Justify::Center)
-    }
-
-    /// Pack children at the end of the main axis.
-    pub fn justify_end(self) -> Self {
-        self.justify(Justify::End)
-    }
-
-    /// Distribute free space evenly between children along the main axis.
-    pub fn justify_between(self) -> Self {
-        self.justify(Justify::SpaceBetween)
-    }
-
-    /// Distribute free space evenly before, between, and after children along the main axis.
-    pub fn justify_evenly(self) -> Self {
-        self.justify(Justify::SpaceEvenly)
-    }
-
     /// Set cross-axis alignment (`align-items`).
     pub fn align(mut self, align: AlignItems) -> Self {
         self.flex = self.flex.align(align);
         self
     }
 
-    /// Align children to the start of the cross axis.
-    pub fn align_start(self) -> Self {
-        self.align(AlignItems::Start)
-    }
-
-    /// Center children along the cross axis.
-    pub fn align_center(self) -> Self {
-        self.align(AlignItems::Center)
-    }
-
-    /// Align children to the end of the cross axis.
-    pub fn align_end(self) -> Self {
-        self.align(AlignItems::End)
-    }
-
-    /// Stretch children to fill the container's cross-axis extent.
-    pub fn stretch(self) -> Self {
-        self.align(AlignItems::Stretch)
-    }
+    impl_flex_align_shortcuts!();
 
     /// Append a single child view to this flex container.
     pub fn child(mut self, child: impl View) -> Self {

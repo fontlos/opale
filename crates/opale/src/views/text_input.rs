@@ -18,8 +18,10 @@ use opale_platform::event::{
 };
 use opale_reactive::{Signal, untracked};
 use opale_scene::color::Color;
-use opale_scene::{Point, Rect, RoundedRect, Size};
+use opale_scene::{Point, Rect, Size};
 use opale_text::{FontFamily, FontWeight, TextAlign, TextLayout, TextStyle};
+
+use super::box_style::paint_rounded_box;
 
 use crate::mount::{MountCx, SharedTextSystem, View};
 use crate::theme::{Theme, use_disabled, use_theme};
@@ -412,32 +414,20 @@ impl Widget for TextInputWidget {
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         self.ensure_layout();
         let bounds = cx.bounds();
-        let rrect = RoundedRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1, self.rounded);
-
-        if self.rounded > 0.0 {
-            cx.scene().fill_rounded_rect(rrect, self.background);
-        } else {
-            cx.scene().fill_rect(bounds, self.background);
-        }
-
         let show_focused = self.focused && !self.disabled;
-        let (border_w, border_color) = if show_focused {
+        let border = if show_focused {
             self.focus_border
         } else {
             self.border
         };
-        if border_w > 0.0 {
-            let half = border_w * 0.5;
-            let inset = Rect::new(
-                bounds.x0 + half,
-                bounds.y0 + half,
-                (bounds.x1 - half).max(bounds.x0 + half),
-                (bounds.y1 - half).max(bounds.y0 + half),
-            );
-            let stroke_rrect = RoundedRect::from_rect(inset, (self.rounded - half).max(0.0));
-            cx.scene()
-                .stroke_rounded_rect(stroke_rrect, border_w, border_color);
-        }
+        paint_rounded_box(
+            cx.scene(),
+            bounds,
+            self.rounded,
+            None,
+            Some(self.background),
+            Some(border),
+        );
 
         let inner = Rect::new(
             bounds.x0 + self.padding.left,

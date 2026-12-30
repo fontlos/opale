@@ -109,6 +109,18 @@ fn oversized_offscreen_is_clamped() {
 }
 
 #[test]
+fn upload_image_rejects_dimensions_above_max_surface_limit() {
+    let mut renderer = test_renderer();
+    let too_wide = MAX_SURFACE_DIMENSION + 1;
+    let img = ImageData::new(too_wide, 1, vec![0; (too_wide as usize) * 4]).unwrap();
+
+    assert!(matches!(
+        renderer.upload_image(ImageId::new(1), &img),
+        Err(RenderError::InvalidSurfaceSize(sz)) if sz == SurfaceSize::new(too_wide, 1)
+    ));
+}
+
+#[test]
 fn fill_rect_is_scaled_by_frame_scale_factor() {
     let mut renderer = test_renderer();
     let mut scene = Scene::new();

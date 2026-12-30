@@ -4,7 +4,7 @@ use opale_core::NodeId;
 use opale_core::a11y::Semantics;
 use opale_core::layout::{Alignment, EdgeInsets};
 use opale_platform::command::CursorIcon;
-use opale_scene::{BoxShadow, Color};
+use opale_scene::{BoxShadow, Color, Rect, RoundedRect, Scene};
 
 use super::container::ContainerWidget;
 use crate::mount::MountCx;
@@ -431,6 +431,45 @@ macro_rules! impl_box_style_methods {
 }
 
 pub(super) use impl_box_style_methods;
+
+// 绘制统一的圆角矩形盒子 (可选投影 + 填充 + 向内缩半线宽描边), 供 Container 与 TextInput 复用.
+pub(super) fn paint_rounded_box(
+    scene: &mut Scene,
+    bounds: Rect,
+    rounded: f64,
+    shadow: Option<BoxShadow>,
+    background: Option<Color>,
+    border: Option<(f64, Color)>,
+) {
+    let rrect = RoundedRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1, rounded);
+
+    if let Some(shadow) = shadow {
+        scene.box_shadow(rrect, shadow);
+    }
+
+    if let Some(bg) = background {
+        if rounded > 0.0 {
+            scene.fill_rounded_rect(rrect, bg);
+        } else {
+            scene.fill_rect(bounds, bg);
+        }
+    }
+
+    if let Some((width, color)) = border
+        && width > 0.0
+    {
+        // 描边向内缩半个线宽, 避免裁切边缘发虚.
+        let half = width * 0.5;
+        let inset = Rect::new(
+            bounds.x0 + half,
+            bounds.y0 + half,
+            (bounds.x1 - half).max(bounds.x0 + half),
+            (bounds.y1 - half).max(bounds.y0 + half),
+        );
+        let stroke_rrect = RoundedRect::from_rect(inset, (rounded - half).max(0.0));
+        scene.stroke_rounded_rect(stroke_rrect, width, color);
+    }
+}
 
 fn sanitize_dim(v: f64) -> f64 {
     if v.is_nan() { 0.0 } else { v.max(0.0) }

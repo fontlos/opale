@@ -11,6 +11,7 @@ use opale_core::widget::Flex;
 use opale_reactive::ScopeId;
 
 use super::box_style::{BoxStyle, impl_box_style_methods};
+use super::layout::impl_flex_align_shortcuts;
 use crate::mount::{MountCx, View};
 
 type NodeSlot = Rc<RefCell<Option<NodeId>>>;
@@ -80,57 +81,13 @@ impl<I, KFn, B, T, K, V> ForEach<I, KFn, B, T, K, V> {
         self
     }
 
-    /// Pack items at the start of the main axis.
-    pub fn justify_start(self) -> Self {
-        self.justify(Justify::Start)
-    }
-
-    /// Center items along the main axis.
-    pub fn justify_center(self) -> Self {
-        self.justify(Justify::Center)
-    }
-
-    /// Pack items at the end of the main axis.
-    pub fn justify_end(self) -> Self {
-        self.justify(Justify::End)
-    }
-
-    /// Distribute free space evenly between items along the main axis.
-    pub fn justify_between(self) -> Self {
-        self.justify(Justify::SpaceBetween)
-    }
-
-    /// Distribute free space evenly before, between, and after items along the main axis.
-    pub fn justify_evenly(self) -> Self {
-        self.justify(Justify::SpaceEvenly)
-    }
-
     /// Set cross-axis alignment (`align-items`).
     pub fn align(mut self, align: AlignItems) -> Self {
         self.align = align;
         self
     }
 
-    /// Align items to the start of the cross axis.
-    pub fn align_start(self) -> Self {
-        self.align(AlignItems::Start)
-    }
-
-    /// Center items along the cross axis.
-    pub fn align_center(self) -> Self {
-        self.align(AlignItems::Center)
-    }
-
-    /// Align items to the end of the cross axis.
-    pub fn align_end(self) -> Self {
-        self.align(AlignItems::End)
-    }
-
-    /// Stretch items to fill the cross-axis extent.
-    pub fn stretch(self) -> Self {
-        self.align(AlignItems::Stretch)
-    }
-
+    impl_flex_align_shortcuts!();
     impl_box_style_methods!();
 }
 

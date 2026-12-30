@@ -151,15 +151,15 @@ impl Renderer for CpuRenderer {
 
     fn upload_image(&mut self, id: ImageId, image: &ImageData) -> Result<(), RenderError> {
         let size = SurfaceSize::new(image.width(), image.height());
-        let width =
-            u16::try_from(image.width()).map_err(|_| RenderError::InvalidSurfaceSize(size))?;
-        let height =
-            u16::try_from(image.height()).map_err(|_| RenderError::InvalidSurfaceSize(size))?;
-        if width == 0 || height == 0 {
+        if size.is_empty()
+            || size.width > MAX_SURFACE_DIMENSION
+            || size.height > MAX_SURFACE_DIMENSION
+        {
             return Err(RenderError::InvalidSurfaceSize(size));
         }
 
-        let pixmap = premul_pixmap_from_rgba8(width, height, image.pixels());
+        let pixmap =
+            premul_pixmap_from_rgba8(size.width as u16, size.height as u16, image.pixels());
         self.images.insert(id, Arc::new(pixmap));
         Ok(())
     }

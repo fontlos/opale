@@ -65,6 +65,11 @@ impl<T> Drop for PanicGuard<T> {
 
 /// Run a synchronous closure `f` on a background OS thread and await its result.
 ///
+/// Spawns one dedicated OS thread per invocation to avoid global mutable worker-pool
+/// singletons; suitable for occasional blocking I/O or on-demand actions (for high-frequency
+/// parallel fan-out, dispatch into an application-owned pool and bridge results back with
+/// [`SignalSender`](crate::SignalSender)).
+///
 /// When `f` completes, the awaiting task's [`Waker`] is notified automatically
 /// (waking Opale's UI event loop when awaited inside [`spawn_local`](crate::spawn_local)).
 /// Returns `None` if the worker thread panics or cannot be spawned.

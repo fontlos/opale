@@ -105,15 +105,13 @@ impl CpuSurface {
 
     // 把 softbuffer 调整到当前尺寸; 首次调用时创建上下文和窗口 surface.
     fn sync_softbuffer(&mut self) -> Result<(), RenderError> {
-        if self.size.is_empty() {
+        let (Some(width), Some(height)) = (
+            NonZeroU32::new(self.size.width),
+            NonZeroU32::new(self.size.height),
+        ) else {
             self.softbuffer = None;
             return Ok(());
-        }
-
-        let width =
-            NonZeroU32::new(self.size.width).ok_or(RenderError::InvalidSurfaceSize(self.size))?;
-        let height =
-            NonZeroU32::new(self.size.height).ok_or(RenderError::InvalidSurfaceSize(self.size))?;
+        };
 
         if let Some(softbuffer) = self.softbuffer.as_mut() {
             return softbuffer.resize(width, height).map_err(softbuffer_error);

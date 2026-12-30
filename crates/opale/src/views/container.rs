@@ -8,9 +8,9 @@ use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
 use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
 use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
-use opale_scene::{BoxShadow, Color, Point, Rect, RoundedRect, Size};
+use opale_scene::{BoxShadow, Color, Point, Rect, Size};
 
-use super::box_style::{BoxStyle, impl_box_style_methods};
+use super::box_style::{BoxStyle, impl_box_style_methods, paint_rounded_box};
 use crate::mount::{AnyView, MountCx, View};
 
 /// Internal retained widget backing declarative [`Container`] and styled layout containers.
@@ -108,34 +108,14 @@ impl Widget for ContainerWidget {
 
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         let bounds = cx.bounds();
-        let rrect = RoundedRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1, self.rounded);
-
-        if let Some(shadow) = self.shadow {
-            cx.scene().box_shadow(rrect, shadow);
-        }
-
-        if let Some(bg) = self.background {
-            if self.rounded > 0.0 {
-                cx.scene().fill_rounded_rect(rrect, bg);
-            } else {
-                cx.scene().fill_rect(bounds, bg);
-            }
-        }
-
-        if let Some((width, color)) = self.border
-            && width > 0.0
-        {
-            // 描边向内缩半个线宽, 避免裁切边缘发虚.
-            let half = width * 0.5;
-            let inset = Rect::new(
-                bounds.x0 + half,
-                bounds.y0 + half,
-                (bounds.x1 - half).max(bounds.x0 + half),
-                (bounds.y1 - half).max(bounds.y0 + half),
-            );
-            let stroke_rrect = RoundedRect::from_rect(inset, (self.rounded - half).max(0.0));
-            cx.scene().stroke_rounded_rect(stroke_rrect, width, color);
-        }
+        paint_rounded_box(
+            cx.scene(),
+            bounds,
+            self.rounded,
+            self.shadow,
+            self.background,
+            self.border,
+        );
     }
 
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {
