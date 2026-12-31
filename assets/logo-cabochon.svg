@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <!-- Primary multi-stop opal spectral gradients (v2_b luminous milky-opal palette) -->
+    <linearGradient id="opale-crown-base" x1="48" y1="12" x2="104" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CCFBF1"/>
+      <stop offset="22%" stop-color="#5EEAD4"/>
+      <stop offset="48%" stop-color="#38BDF8"/>
+      <stop offset="72%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+    <radialGradient id="opale-crown-fire" cx="73" cy="34" r="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEFCE8" stop-opacity="0.68"/>
+      <stop offset="44%" stop-color="#99F6E4" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="opale-crown-sheen" cx="56" cy="14" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.82"/>
+      <stop offset="46%" stop-color="#CCFBF1" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="opale-pavilion-base" x1="106" y1="41" x2="77" y2="113" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD"/>
+      <stop offset="22%" stop-color="#A78BFA"/>
+      <stop offset="46%" stop-color="#E879F9"/>
+      <stop offset="70%" stop-color="#FB7185"/>
+      <stop offset="88%" stop-color="#FB923C"/>
+      <stop offset="100%" stop-color="#FDE047"/>
+    </linearGradient>
+    <radialGradient id="opale-pavilion-fire" cx="82" cy="91" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.68"/>
+      <stop offset="38%" stop-color="#FEF08A" stop-opacity="0.36"/>
+      <stop offset="70%" stop-color="#FDBA74" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#F472B6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="opale-pavilion-sheen" cx="92" cy="46" r="28" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F3E8FF" stop-opacity="0.74"/>
+      <stop offset="48%" stop-color="#D8B4FE" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#A855F7" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="opale-fire-base" x1="78" y1="115" x2="23" y2="87" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF08A"/>
+      <stop offset="24%" stop-color="#FB923C"/>
+      <stop offset="50%" stop-color="#F472B6"/>
+      <stop offset="74%" stop-color="#A78BFA"/>
+      <stop offset="90%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <radialGradient id="opale-fire-glow" cx="69" cy="97" r="25" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.76"/>
+      <stop offset="38%" stop-color="#FEF9C3" stop-opacity="0.44"/>
+      <stop offset="100%" stop-color="#FB923C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="opale-fire-teal" cx="43" cy="86" r="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99F6E4" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#67E8F9" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="opale-prism-base" x1="22" y1="87" x2="49" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="26%" stop-color="#0EA5E9"/>
+      <stop offset="54%" stop-color="#22D3EE"/>
+      <stop offset="78%" stop-color="#6EE7B7"/>
+      <stop offset="100%" stop-color="#CCFBF1"/>
+    </linearGradient>
+    <radialGradient id="opale-prism-sheen" cx="31" cy="26" r="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="42%" stop-color="#ECFEFF" stop-opacity="0.46"/>
+      <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="opale-prism-fire" cx="41" cy="50" r="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FEF9C3" stop-opacity="0.6"/>
+      <stop offset="48%" stop-color="#A5F3FC" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="opale-spark-base" x1="51" y1="52" x2="76" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99F6E4"/>
+      <stop offset="28%" stop-color="#FEF9C3"/>
+      <stop offset="55%" stop-color="#FDBA74"/>
+      <stop offset="78%" stop-color="#F43F5E"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="opale-spark-cross" x1="51" y1="73" x2="75" y2="55" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.82"/>
+      <stop offset="32%" stop-color="#A5F3FC" stop-opacity="0.46"/>
+      <stop offset="56%" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#FBBF24" stop-opacity="0.45"/>
+    </linearGradient>
+    <radialGradient id="opale-spark-core" cx="63" cy="63" r="9.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="44%" stop-color="#FEF9C3" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#FDA4AF" stop-opacity="0"/>
+    </radialGradient>
+
+    <path id="opale-p1" d="M 50.5 12 L 74 12 Q 82 12 87.7 17.7 L 104.8 34.8 Q 106.1 36.1 104.4 36.8 L 85.8 44.4 Q 84.1 45.1 82.8 43.8 L 75.8 36.8 Q 73 34 69 34 L 59.5 34 Q 57.7 34 57.0 32.3 L 49.4 13.7 Q 48.7 12 50.5 12 Z"/>
+    <path id="opale-p2" d="M 108 42.5 L 108 82 Q 108 90 102.3 95.7 L 85.2 112.8 Q 83.9 114.1 83.2 112.4 L 75.6 93.8 Q 74.9 92.1 76.2 90.8 L 83.2 83.8 Q 86 81 86 77 L 86 51.5 Q 86 49.7 87.7 49.0 L 106.3 41.4 Q 108 40.7 108 42.5 Z"/>
+    <path id="opale-p3" d="M 77.5 116 L 54 116 Q 46 116 40.3 110.3 L 23.2 93.2 Q 21.9 91.9 23.6 91.2 L 42.2 83.6 Q 43.9 82.9 45.2 84.2 L 52.2 91.2 Q 55 94 59 94 L 68.5 94 Q 70.3 94 71.0 95.7 L 78.6 114.3 Q 79.3 116 77.5 116 Z"/>
+    <path id="opale-p4" d="M 20 85.5 L 20 46 Q 20 38 25.7 32.3 L 42.8 15.2 Q 44.1 13.9 44.8 15.6 L 52.4 34.2 Q 53.1 35.9 51.8 37.2 L 44.8 44.2 Q 42 47 42 51 L 42 76.5 Q 42 78.3 40.3 79.0 L 21.7 86.6 Q 20 87.3 20 85.5 Z"/>
+    <path id="opale-ps" d="M 64 49 Q 65.8 62.2 77 64 Q 65.8 65.8 64 79 Q 62.2 65.8 51 64 Q 62.2 62.2 64 49 Z"/>
+  </defs>
+
+  <use href="#opale-p1" fill="url(#opale-crown-base)"/>
+  <use href="#opale-p1" fill="url(#opale-crown-fire)"/>
+  <use href="#opale-p1" fill="url(#opale-crown-sheen)"/>
+
+  <use href="#opale-p2" fill="url(#opale-pavilion-base)"/>
+  <use href="#opale-p2" fill="url(#opale-pavilion-fire)"/>
+  <use href="#opale-p2" fill="url(#opale-pavilion-sheen)"/>
+
+  <use href="#opale-p3" fill="url(#opale-fire-base)"/>
+  <use href="#opale-p3" fill="url(#opale-fire-glow)"/>
+  <use href="#opale-p3" fill="url(#opale-fire-teal)"/>
+
+  <use href="#opale-p4" fill="url(#opale-prism-base)"/>
+  <use href="#opale-p4" fill="url(#opale-prism-sheen)"/>
+  <use href="#opale-p4" fill="url(#opale-prism-fire)"/>
+
+  <use href="#opale-ps" fill="url(#opale-spark-base)"/>
+  <use href="#opale-ps" fill="url(#opale-spark-cross)"/>
+  <use href="#opale-ps" fill="url(#opale-spark-core)"/>
+</svg>
