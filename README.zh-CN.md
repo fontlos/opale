@@ -52,18 +52,58 @@ fn counter() -> impl View {
 
 ## Workspace Crates
 
+```mermaid
+flowchart TB
+    app["应用"] --> opale["opale"]
+
+    opale --> ui
+    opale -. "可选特性" .-> backends
+
+    subgraph ui ["声明式 UI 层"]
+        direction LR
+        view["opale-view"] --> theme["opale-theme"]
+    end
+
+    subgraph runtime ["无头引擎与运行时"]
+        direction LR
+        core["opale-core"]
+        reactive["opale-reactive"]
+        async_rt["opale-async"]
+        text["opale-text"]
+    end
+
+    subgraph backends ["可插拔后端"]
+        direction TB
+        winit["opale-host-winit"]
+        cpu["opale-render-vello-cpu"]
+    end
+
+    subgraph contracts ["底层抽象与 IR"]
+        direction LR
+        platform["opale-platform"]
+        scene["opale-scene"]
+        render["opale-render"]
+    end
+
+    ui --> runtime
+    runtime --> contracts
+    backends --> contracts
+```
+
 | Crate | 职责 |
 | --- | --- |
-| `opale` | 顶层门面, `App` 驱动, 声明式 View DSL 与主题系统 |
-| `opale-platform` | 平台契约 (`WindowId`, `PlatformEvent`, `HostCommand`, `WakeHandle`) |
+| `opale` | 薄组合根 (`App<H, R>`), 可选后端特性 (`host-winit`, `render-vello-cpu`) 与门面重导出 |
+| `opale-platform` | 平台与宿主契约 (`WindowId`, `PlatformEvent`, `HostCommand`, `Host`, `HostHandler`, `WakeHandle`) |
 | `opale-scene` | `Send + Sync` 显示列表 IR (`Scene`, `SceneFragment`, `DrawOp`, 颜色) |
-| `opale-render` | 渲染器 Trait, 窗口/离屏渲染目标与资源注册表 |
+| `opale-render` | 可插拔 `Renderer` Trait, 窗口/离屏渲染目标, `NoopRenderer` 与资源注册表 |
 | `opale-text` | 文本排版, 字体发现与光标/命中查询 (`parley`) |
+| `opale-theme` | 纯数据三层主题系统 (`ColorToken`/`Elevation`, `ComponentThemes`, `ThemeExtension`, `ThemeDiff`) |
+| `opale-view` | 纯无头声明式 `View` 层, 响应式属性, 零 Effect 作用域主题, 样式 Trait 与内置控件 |
 | `opale-reactive` | 零依赖 Push-Pull 反应式运行时 (`Signal`, `Memo`, `Effect`, 作用域) |
 | `opale-async` | UI 线程本地执行器, 定时器, 跨线程 `SignalSender`, `Resource`, `Action` |
 | `opale-core` | 纯无头保留树 `UiTree`, 增量布局, 事件管线与语义树 |
-| `opale-host-winit` | `winit` 事件循环, 多窗口宿主与定时器队列 |
-| `opale-render-vello-cpu` | CPU 光栅化后端 (`vello_cpu` + `softbuffer` + 离屏像素回读) |
+| `opale-host-winit` | 可插拔 `winit` 宿主 (`WinitHost`), 多窗口生命周期与定时器队列 |
+| `opale-render-vello-cpu` | 可插拔 CPU 光栅化后端 (`vello_cpu` + `softbuffer` + 离屏像素回读) |
 
 ## 许可证
 

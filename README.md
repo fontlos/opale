@@ -52,18 +52,58 @@ More see `examples`
 
 ## Workspace Crates
 
+```mermaid
+flowchart TB
+    app["App"] --> opale["opale"]
+
+    opale --> ui
+    opale -. "optional features" .-> backends
+
+    subgraph ui ["Declarative UI"]
+        direction LR
+        view["opale-view"] --> theme["opale-theme"]
+    end
+
+    subgraph runtime ["Headless Engine and Runtimes"]
+        direction LR
+        core["opale-core"]
+        reactive["opale-reactive"]
+        async_rt["opale-async"]
+        text["opale-text"]
+    end
+
+    subgraph backends ["Pluggable Backends"]
+        direction TB
+        winit["opale-host-winit"]
+        cpu["opale-render-vello-cpu"]
+    end
+
+    subgraph contracts ["Contracts and IR"]
+        direction LR
+        platform["opale-platform"]
+        scene["opale-scene"]
+        render["opale-render"]
+    end
+
+    ui --> runtime
+    runtime --> contracts
+    backends --> contracts
+```
+
 | Crate | Role |
 | --- | --- |
-| `opale` | Top-level facade, `App` driver, declarative view DSL, and theming |
-| `opale-platform` | Platform contracts (`WindowId`, `PlatformEvent`, `HostCommand`, `WakeHandle`) |
+| `opale` | Thin composition root (`App<H, R>`), optional backend features (`host-winit`, `render-vello-cpu`), and facade re-exports |
+| `opale-platform` | Platform & host contracts (`WindowId`, `PlatformEvent`, `HostCommand`, `Host`, `HostHandler`, `WakeHandle`) |
 | `opale-scene` | `Send + Sync` display list IR (`Scene`, `SceneFragment`, `DrawOp`, colors) |
-| `opale-render` | Renderer trait, window/offscreen targets, and resource registry |
+| `opale-render` | Pluggable `Renderer` trait, window/offscreen targets, `NoopRenderer`, and resource registry |
 | `opale-text` | Text shaping, font discovery, and caret/hit-test queries (`parley`) |
+| `opale-theme` | Pure-data three-layer theme system (`ColorToken`/`Elevation`, `ComponentThemes`, `ThemeExtension`, `ThemeDiff`) |
+| `opale-view` | Headless declarative `View` layer, reactive props, zero-effect scoped theming, styling traits, and built-in controls |
 | `opale-reactive` | Zero-dependency push-pull reactive runtime (`Signal`, `Memo`, `Effect`, scopes) |
 | `opale-async` | UI-thread local executor, timers, cross-thread `SignalSender`, `Resource`, `Action` |
 | `opale-core` | Pure headless retained `UiTree`, incremental layout, events, and semantics |
-| `opale-host-winit` | `winit` event loop, multi-window host, and timer queue |
-| `opale-render-vello-cpu` | CPU rasterizer (`vello_cpu` + `softbuffer` + offscreen readback) |
+| `opale-host-winit` | Pluggable `winit` host (`WinitHost`), multi-window lifecycle, and timer queue |
+| `opale-render-vello-cpu` | Pluggable CPU rasterizer (`vello_cpu` + `softbuffer` + offscreen readback) |
 
 ## License
 
