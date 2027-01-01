@@ -327,6 +327,11 @@ impl UiTree {
                         touched |= DirtyFlags::A11Y;
                     }
                 }
+                TreePatch::InvalidateSubtree { node, dirty } => {
+                    if self.invalidate_subtree(node, dirty) {
+                        touched |= dirty;
+                    }
+                }
                 TreePatch::MutateTree(mutator) => {
                     mutator(self);
                     touched |= DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y;
@@ -403,6 +408,41 @@ impl UiTree {
             ancestor.dirty.insert(bubble);
             cursor = ancestor.parent;
         }
+    }
+
+    /// Mark `id` and every descendant in its subtree dirty with `flags`, and bubble
+    /// ancestor `SUBTREE_*` bits up to the root.
+    ///
+    /// Returns `false` if `id` is not a live node or `flags` is empty.
+    pub fn invalidate_subtree(&mut self, id: NodeId, flags: DirtyFlags) -> bool {
+        if flags.is_empty() || !self.nodes.contains(id) {
+            return false;
+        }
+        let bubble = flags.subtree_bubble();
+        let mut stack = vec![id];
+        while let Some(cur) = stack.pop() {
+            let Some(node) = self.nodes.get_mut(cur) else {
+                continue;
+            };
+            node.dirty.insert(flags);
+            if !node.children.is_empty() {
+                node.dirty.insert(bubble);
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        // 将子树根以上的祖先链路同步标上 SUBTREE_* 脏位.
+        let mut cursor = self.nodes.get(id).and_then(|n| n.parent);
+        while let Some(ancestor_id) = cursor {
+            let Some(ancestor) = self.nodes.get_mut(ancestor_id) else {
+                break;
+            };
+            if ancestor.dirty.contains(bubble) {
+                break;
+            }
+            ancestor.dirty.insert(bubble);
+            cursor = ancestor.parent;
+        }
+        true
     }
 
     /// Inspect the current dirty flags on `id`.

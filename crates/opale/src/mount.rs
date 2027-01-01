@@ -11,7 +11,7 @@ use opale_reactive::{ReactiveRuntime, ScopeId};
 use opale_scene::{Point, Rect, Size};
 use opale_text::TextSystem;
 
-use crate::theme::ensure_default_theme_on_scope;
+use crate::theme::{diff_to_dirty, ensure_default_theme_on_scope, use_theme_store};
 
 /// Shared deferred patch queue populated by reactive effects and drained by the engine.
 pub type SharedPatchQueue = Rc<RefCell<PatchQueue>>;
@@ -138,25 +138,6 @@ impl<'a> MountCx<'a> {
             node,
             DirtyFlags::PAINT | DirtyFlags::A11Y,
             None,
-            read,
-            apply,
-        );
-    }
-
-    pub(crate) fn bind_paint_and_a11y_with_initial<W, V>(
-        &self,
-        node: NodeId,
-        initial: V,
-        read: impl Fn() -> V + 'static,
-        apply: impl Fn(&mut W, V) + 'static,
-    ) where
-        W: Widget + 'static,
-        V: Clone + PartialEq + 'static,
-    {
-        self.bind_facet(
-            node,
-            DirtyFlags::PAINT | DirtyFlags::A11Y,
-            Some(initial),
             read,
             apply,
         );
@@ -349,10 +330,28 @@ pub fn mount_root_view_with_text<V: View>(
     runtime.batch(|| {
         root_scope.run(|| {
             ensure_default_theme_on_scope(root_scope);
+            let root_theme = use_theme_store();
             let view = builder();
             let mut cx = MountCx::new(&mut tree, root_scope, Rc::clone(patches), Rc::clone(text));
             let child_id = view.mount(&mut cx);
             tree.set_children(root_id, vec![child_id]);
+
+            // 每窗口仅在根作用域注册 1 个单点主题失效 Effect: 主题热切时按 ThemeDiff 一次性
+            // 失效整棵树 (暗/亮仅 PAINT, 度量变更才 LAYOUT | PAINT), 控件自身零主题 Effect.
+            let theme_sig = root_theme.signal();
+            let mut previous = theme_sig.get_untracked();
+            let patches_for_theme = Rc::clone(patches);
+            root_scope.create_effect(move || {
+                let next = theme_sig.get();
+                let diff = previous.diff(&next);
+                if diff.is_empty() {
+                    return;
+                }
+                previous = next;
+                patches_for_theme
+                    .borrow_mut()
+                    .invalidate_subtree(root_id, diff_to_dirty(diff));
+            });
         });
     });
 

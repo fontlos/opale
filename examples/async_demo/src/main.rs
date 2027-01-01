@@ -1,12 +1,13 @@
 //! Async dashboard example demonstrating `create_resource` (Stale-While-Revalidate +
 //! reactive source cancellation), periodic `spawn_local` + `sleep` auto-refresh,
-//! `create_action` backed by `spawn_blocking`, `Theme`, and real `.disabled(...)`.
+//! `create_action` backed by `spawn_blocking`, zero-closure `ColorToken`/`Elevation`
+//! theming, and real `.disabled(...)`.
 
 use std::cell::Cell;
 use std::time::Duration;
 
 use opale::prelude::*;
-use opale::style::{BoxShadow, CursorIcon, Theme, ThemeMode, use_theme};
+use opale::style::{CursorIcon, ThemeMode};
 use opale::task::{
     Action, Resource, create_action, create_resource, sleep, spawn_blocking, spawn_local,
 };
@@ -64,7 +65,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn async_dashboard() -> impl View {
-    let theme = use_theme();
     let region = create_signal(Region::UsEast);
     let revision_counter = Cell::new(0_u32);
     let auto_refresh = create_signal(true);
@@ -146,29 +146,19 @@ fn async_dashboard() -> impl View {
         .stretch()
         .width(580.0)
         .padding(28.0)
-        .background(move || theme.with(|t| t.colors.surface))
+        .background(ColorToken::Surface)
         .rounded(24.0)
-        .border(1.0, move || theme.with(|t| t.colors.border))
-        .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 22.0, 44.0, t.colors.shadow)))
-        .child(header(theme, metrics.loading(), auto_refresh, countdown))
-        .child(region_toolbar(theme, region, metrics.clone(), countdown))
-        .child(metrics_table(theme, metrics.value()))
-        .child(action_footer(
-            theme,
-            region,
-            ping_action,
-            auto_refresh,
-            countdown,
-        ));
+        .border(1.0, ColorToken::Border)
+        .shadow(Elevation::Lg)
+        .child(header(metrics.loading(), auto_refresh, countdown))
+        .child(region_toolbar(region, metrics.clone(), countdown))
+        .child(metrics_table(metrics.value()))
+        .child(action_footer(region, ping_action, auto_refresh, countdown));
 
-    container()
-        .background(move || theme.with(|t| t.colors.backdrop))
-        .align_center()
-        .child(card)
+    container().align_center().child(card)
 }
 
 fn header(
-    theme: ReadSignal<Theme>,
     loading: ReadSignal<bool>,
     auto_refresh: Signal<bool>,
     countdown: Signal<u64>,
@@ -181,20 +171,18 @@ fn header(
         .gap(10.0)
         .align_center()
         .child(rect().size(10.0, 10.0).rounded(5.0).background(move || {
-            theme.with(|t| {
-                if loading.get() {
-                    t.colors.warning
-                } else {
-                    t.colors.success
-                }
-            })
+            if loading.get() {
+                ColorToken::Warning
+            } else {
+                ColorToken::Success
+            }
         }))
         .child(
             label("OPALE ASYNC DASHBOARD")
-                .font_size(12.0)
+                .caption()
                 .semibold()
                 .letter_spacing(1.1)
-                .color(move || theme.with(|t| t.colors.text_muted)),
+                .muted(),
         )
         .child(spacer())
         .child(
@@ -207,22 +195,19 @@ fn header(
                     "Auto-refresh paused".to_owned()
                 }
             })
-            .font_size(12.0)
+            .caption()
             .medium()
             .color(move || {
-                theme.with(|t| {
-                    if loading.get() {
-                        t.colors.warning
-                    } else {
-                        t.colors.text_muted
-                    }
-                })
+                if loading.get() {
+                    ColorToken::Warning
+                } else {
+                    ColorToken::TextMuted
+                }
             }),
         )
 }
 
 fn region_toolbar(
-    theme: ReadSignal<Theme>,
     mut region: Signal<Region>,
     metrics: Resource<RegionSnapshot>,
     mut countdown: Signal<u64>,
@@ -236,19 +221,17 @@ fn region_toolbar(
             .height(34.0)
             .padding((12.0, 0.0))
             .rounded(10.0)
-            .border(1.0, move || theme.with(|t| t.colors.border_strong))
+            .border(1.0, ColorToken::BorderStrong)
             .align_center()
             .cursor(CursorIcon::Pointer)
             .background(move || {
-                theme.with(|t| {
-                    if region_read.get() == target {
-                        t.colors.primary
-                    } else if hovered.get() {
-                        t.colors.surface_hover
-                    } else {
-                        t.colors.surface_elevated
-                    }
-                })
+                if region_read.get() == target {
+                    ColorToken::Primary
+                } else if hovered.get() {
+                    ColorToken::SurfaceHover
+                } else {
+                    ColorToken::SurfaceElevated
+                }
             })
             .on_hover(move |h| hovered.set(h))
             .on_click(move || {
@@ -260,13 +243,11 @@ fn region_toolbar(
                     .font_size(13.0)
                     .semibold()
                     .color(move || {
-                        theme.with(|t| {
-                            if region_read.get() == target {
-                                t.colors.on_primary
-                            } else {
-                                t.colors.text
-                            }
-                        })
+                        if region_read.get() == target {
+                            ColorToken::OnPrimary
+                        } else {
+                            ColorToken::Text
+                        }
                     }),
             )
     };
@@ -282,11 +263,10 @@ fn region_toolbar(
         .child(region_btn(Region::ApTokyo))
         .child(spacer())
         .child(
-            button(label("Refresh").font_size(13.0).semibold())
+            button(label("Refresh"))
                 .primary()
                 .height(34.0)
                 .padding((12.0, 0.0))
-                .rounded(10.0)
                 .aria_label("Manual refresh")
                 .on_click(move || {
                     countdown.set(AUTO_REFRESH_SECS);
@@ -295,10 +275,9 @@ fn region_toolbar(
                 .disabled(loading),
         )
         .child(
-            button(label("Clear").font_size(13.0).medium())
+            button(label("Clear"))
                 .height(34.0)
                 .padding((10.0, 0.0))
-                .rounded(10.0)
                 .aria_label("Clear cache and reload")
                 .on_click(move || {
                     countdown.set(AUTO_REFRESH_SECS);
@@ -307,26 +286,19 @@ fn region_toolbar(
         )
 }
 
-fn metrics_table(
-    theme: ReadSignal<Theme>,
-    snapshot: ReadSignal<Option<RegionSnapshot>>,
-) -> impl View {
+fn metrics_table(snapshot: ReadSignal<Option<RegionSnapshot>>) -> impl View {
     // 细粒度订阅 snapshot: reload() 期间不清空旧值, 表格零白屏闪烁.
     show(
         move || snapshot.is_none(),
-        move || {
+        || {
             container()
                 .fill_width()
                 .min_height(192.0)
                 .rounded(16.0)
-                .background(move || theme.with(|t| t.colors.backdrop))
-                .border(1.0, move || theme.with(|t| t.colors.border))
+                .background(ColorToken::Backdrop)
+                .border(1.0, ColorToken::Border)
                 .align_center()
-                .child(
-                    label("Fetching region metrics...")
-                        .font_size(14.0)
-                        .color(move || theme.with(|t| t.colors.text_muted)),
-                )
+                .child(label("Fetching region metrics...").muted())
         },
     )
     .fallback(move || {
@@ -347,36 +319,28 @@ fn metrics_table(
                                 None => String::new(),
                             })
                         })
-                        .font_size(12.0)
+                        .caption()
                         .semibold()
-                        .color(move || theme.with(|t| t.colors.primary)),
+                        .color(ColorToken::Primary),
                     )
                     .child(spacer())
-                    .child(
-                        label("Stale-While-Revalidate")
-                            .font_size(11.0)
-                            .color(move || theme.with(|t| t.colors.text_muted)),
-                    ),
+                    .child(label("Stale-While-Revalidate").font_size(11.0).muted()),
             )
-            .child(metric_row(theme, snapshot, 0))
-            .child(metric_row(theme, snapshot, 1))
-            .child(metric_row(theme, snapshot, 2))
+            .child(metric_row(snapshot, 0))
+            .child(metric_row(snapshot, 1))
+            .child(metric_row(snapshot, 2))
     })
 }
 
-fn metric_row(
-    theme: ReadSignal<Theme>,
-    snapshot: ReadSignal<Option<RegionSnapshot>>,
-    index: usize,
-) -> impl View {
+fn metric_row(snapshot: ReadSignal<Option<RegionSnapshot>>, index: usize) -> impl View {
     row()
         .gap(12.0)
         .align_center()
         .min_height(46.0)
         .padding((16.0, 8.0))
         .rounded(12.0)
-        .background(move || theme.with(|t| t.colors.backdrop))
-        .border(1.0, move || theme.with(|t| t.colors.border))
+        .background(ColorToken::Backdrop)
+        .border(1.0, ColorToken::Border)
         .child(
             label(move || {
                 snapshot.with(|opt| {
@@ -384,8 +348,7 @@ fn metric_row(
                         .map_or(String::new(), |s| s.services[index].name.to_owned())
                 })
             })
-            .font_size(14.0)
-            .semibold()
+            .body_strong()
             .expanded(1.0),
         )
         .child(
@@ -398,7 +361,7 @@ fn metric_row(
             })
             .font_size(13.0)
             .medium()
-            .color(move || theme.with(|t| t.colors.success)),
+            .color(ColorToken::Success),
         )
         .child(
             label(move || {
@@ -409,12 +372,11 @@ fn metric_row(
                 })
             })
             .font_size(13.0)
-            .color(move || theme.with(|t| t.colors.text_muted)),
+            .muted(),
         )
 }
 
 fn action_footer(
-    theme: ReadSignal<Theme>,
     region: Signal<Region>,
     ping_action: Action<Region, String>,
     mut auto_refresh: Signal<bool>,
@@ -432,21 +394,14 @@ fn action_footer(
                 .gap(10.0)
                 .align_center()
                 .child(
-                    button(
-                        label(move || {
-                            if pending.get() {
-                                "Pinging...".to_owned()
-                            } else {
-                                "Run Health Ping".to_owned()
-                            }
-                        })
-                        .font_size(13.0)
-                        .semibold(),
-                    )
+                    button(label(move || {
+                        if pending.get() {
+                            "Pinging...".to_owned()
+                        } else {
+                            "Run Health Ping".to_owned()
+                        }
+                    }))
                     .primary()
-                    .height(36.0)
-                    .padding((14.0, 0.0))
-                    .rounded(10.0)
                     .aria_label("Run async health ping")
                     .on_click(move || {
                         ping_action.dispatch(region.get_untracked());
@@ -454,20 +409,13 @@ fn action_footer(
                     .disabled(pending),
                 )
                 .child(
-                    button(
-                        label(move || {
-                            if auto_read.get() {
-                                "Pause Auto".to_owned()
-                            } else {
-                                "Resume Auto".to_owned()
-                            }
-                        })
-                        .font_size(13.0)
-                        .medium(),
-                    )
-                    .height(36.0)
-                    .padding((12.0, 0.0))
-                    .rounded(10.0)
+                    button(label(move || {
+                        if auto_read.get() {
+                            "Pause Auto".to_owned()
+                        } else {
+                            "Resume Auto".to_owned()
+                        }
+                    }))
                     .aria_label("Toggle auto refresh")
                     .on_click(move || {
                         auto_refresh.update(|on| *on = !*on);
@@ -482,8 +430,8 @@ fn action_footer(
                 .min_height(38.0)
                 .padding((14.0, 8.0))
                 .rounded(10.0)
-                .background(move || theme.with(|t| t.colors.backdrop))
-                .border(1.0, move || theme.with(|t| t.colors.border))
+                .background(ColorToken::Backdrop)
+                .border(1.0, ColorToken::Border)
                 .child(
                     label(move || {
                         result.with(|opt| match opt {
@@ -493,8 +441,8 @@ fn action_footer(
                             }
                         })
                     })
-                    .font_size(12.0)
-                    .color(move || theme.with(|t| t.colors.text_muted)),
+                    .caption()
+                    .muted(),
                 ),
         )
 }

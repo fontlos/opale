@@ -14,22 +14,31 @@ use opale_core::event::{EventPhase, UiEvent};
 use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
 use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
-use opale_platform::event::{KeyEvent, PointerButton};
+use opale_platform::event::PointerButton;
 use opale_reactive::untracked;
 use opale_scene::{BoxShadow, Color, Point, Rect, RoundedRect, Scene, Size};
+use opale_theme::{ColorSpec, ShadowSpec};
 
 use crate::mount::MountCx;
-use crate::prop::{IntoProp, Prop};
+use crate::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
+use crate::theme::{ThemeStore, use_theme_store};
 
 type PropBinder = Box<dyn FnOnce(NodeId, &MountCx<'_>)>;
-type KeyHandler = Box<dyn FnMut(&mut EventCx<'_>, &KeyEvent)>;
 
 #[derive(Default)]
 struct BoxVisual {
-    background: Option<Color>,
+    background: Option<ColorSpec>,
     rounded: f64,
-    border: Option<(f64, Color)>,
-    shadow: Option<BoxShadow>,
+    border: Option<(f64, ColorSpec)>,
+    shadow: Option<ShadowSpec>,
+}
+
+impl BoxVisual {
+    fn uses_theme(&self) -> bool {
+        self.background.is_some_and(ColorSpec::is_themed)
+            || self.border.is_some_and(|(_, c)| c.is_themed())
+            || self.shadow.is_some_and(ShadowSpec::is_themed)
+    }
 }
 
 #[derive(Default)]
@@ -53,7 +62,6 @@ struct BoxInteraction {
     on_hover: Option<Box<dyn FnMut(bool)>>,
     on_press: Option<Box<dyn FnMut(bool)>>,
     on_focus: Option<Box<dyn FnMut(bool)>>,
-    on_key: Option<KeyHandler>,
 }
 
 /// Internal retained box widget backing [`Container`](super::Container) and styled layout containers.
@@ -61,6 +69,7 @@ pub(super) struct BoxWidget {
     visual: BoxVisual,
     layout: BoxLayout,
     interaction: Option<Box<BoxInteraction>>,
+    theme: Option<ThemeStore>,
     pressed: bool,
 }
 
@@ -69,11 +78,13 @@ impl BoxWidget {
         visual: BoxVisual,
         layout: BoxLayout,
         interaction: Option<Box<BoxInteraction>>,
+        theme: Option<ThemeStore>,
     ) -> Self {
         Self {
             visual,
             layout,
             interaction,
+            theme,
             pressed: false,
         }
     }
@@ -155,13 +166,38 @@ impl Widget for BoxWidget {
 
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         let bounds = cx.bounds();
+        let (shadow, background, border) = if self.visual.uses_theme()
+            && let Some(store) = &self.theme
+        {
+            store.with(|t| {
+                let shadow = self.visual.shadow.and_then(|s| s.resolve(&t.shadows));
+                let bg = self.visual.background.map(|c| c.resolve(&t.colors));
+                let border = self.visual.border.map(|(w, c)| (w, c.resolve(&t.colors)));
+                (shadow, bg, border)
+            })
+        } else {
+            let shadow = self.visual.shadow.and_then(|s| match s {
+                ShadowSpec::Fixed(bs) => Some(bs),
+                ShadowSpec::Token(_) => None,
+            });
+            let bg = self.visual.background.and_then(|c| match c {
+                ColorSpec::Fixed(color) => Some(color),
+                ColorSpec::Token(_) | ColorSpec::TokenAlpha(_, _) => None,
+            });
+            let border = self.visual.border.and_then(|(w, c)| match c {
+                ColorSpec::Fixed(color) => Some((w, color)),
+                ColorSpec::Token(_) | ColorSpec::TokenAlpha(_, _) => None,
+            });
+            (shadow, bg, border)
+        };
+
         paint_rounded_box(
             cx.scene(),
             bounds,
             self.visual.rounded,
-            self.visual.shadow,
-            self.visual.background,
-            self.visual.border,
+            shadow,
+            background,
+            border,
         );
     }
 
@@ -259,11 +295,6 @@ impl Widget for BoxWidget {
                     cb(false);
                 }
             }
-            UiEvent::KeyInput(key) => {
-                if let Some(cb) = inter.on_key.as_mut() {
-                    cb(cx, key);
-                }
-            }
             _ => {}
         }
     }
@@ -284,6 +315,7 @@ pub struct BoxStyle {
     layout: BoxLayout,
     interaction: Option<Box<BoxInteraction>>,
     styled: bool,
+    needs_theme: bool,
     semantics: Option<Semantics>,
     binders: Vec<PropBinder>,
 }
@@ -294,15 +326,20 @@ impl BoxStyle {
             .get_or_insert_with(|| Box::new(BoxInteraction::default()))
     }
 
-    pub(crate) fn set_background(&mut self, color: impl IntoProp<Color>) {
+    pub(crate) fn set_background(&mut self, color: impl IntoColorProp) {
         self.styled = true;
-        match color.into_prop() {
-            Prop::Static(c) => self.visual.background = Some(c),
+        match color.into_color_prop() {
+            Prop::Static(spec) => {
+                self.needs_theme |= spec.is_themed();
+                self.visual.background = Some(spec);
+            }
             Prop::Reactive(getter) => {
+                // 响应式颜色闭包可能在运行期切换到 Token, 挂载时直接借用轻量 ThemeStore.
+                self.needs_theme = true;
                 let initial = untracked(&getter);
                 self.visual.background = Some(initial);
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint_with_initial::<BoxWidget, Color>(
+                    cx.bind_paint_with_initial::<BoxWidget, ColorSpec>(
                         node,
                         initial,
                         getter,
@@ -340,16 +377,20 @@ impl BoxStyle {
         }
     }
 
-    pub(crate) fn set_border(&mut self, width: f64, color: impl IntoProp<Color>) {
+    pub(crate) fn set_border(&mut self, width: f64, color: impl IntoColorProp) {
         self.styled = true;
         let width = sanitize_dim(width);
-        match color.into_prop() {
-            Prop::Static(c) => self.visual.border = Some((width, c)),
+        match color.into_color_prop() {
+            Prop::Static(spec) => {
+                self.needs_theme |= spec.is_themed();
+                self.visual.border = Some((width, spec));
+            }
             Prop::Reactive(getter) => {
+                self.needs_theme = true;
                 let initial = untracked(&getter);
                 self.visual.border = Some((width, initial));
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint_with_initial::<BoxWidget, Color>(
+                    cx.bind_paint_with_initial::<BoxWidget, ColorSpec>(
                         node,
                         initial,
                         getter,
@@ -362,31 +403,19 @@ impl BoxStyle {
         }
     }
 
-    pub(crate) fn set_dynamic_border(&mut self, read: impl Fn() -> Option<(f64, Color)> + 'static) {
+    pub(crate) fn set_shadow(&mut self, shadow: impl IntoShadowProp) {
         self.styled = true;
-        let initial = untracked(&read).map(|(w, c)| (sanitize_dim(w), c));
-        self.visual.border = initial;
-        self.binders.push(Box::new(move |node, cx| {
-            cx.bind_paint_with_initial::<BoxWidget, Option<(f64, Color)>>(
-                node,
-                initial,
-                move || read().map(|(w, c)| (sanitize_dim(w), c)),
-                |w, next| {
-                    w.visual.border = next;
-                },
-            );
-        }));
-    }
-
-    pub(crate) fn set_shadow(&mut self, shadow: impl IntoProp<BoxShadow>) {
-        self.styled = true;
-        match shadow.into_prop() {
-            Prop::Static(s) => self.visual.shadow = Some(s),
+        match shadow.into_shadow_prop() {
+            Prop::Static(spec) => {
+                self.needs_theme |= spec.is_themed();
+                self.visual.shadow = Some(spec);
+            }
             Prop::Reactive(getter) => {
+                self.needs_theme = true;
                 let initial = untracked(&getter);
                 self.visual.shadow = Some(initial);
                 self.binders.push(Box::new(move |node, cx| {
-                    cx.bind_paint_with_initial::<BoxWidget, BoxShadow>(
+                    cx.bind_paint_with_initial::<BoxWidget, ShadowSpec>(
                         node,
                         initial,
                         getter,
@@ -573,14 +602,15 @@ impl BoxStyle {
         self.interaction_mut().on_focus = Some(Box::new(cb));
     }
 
-    pub(crate) fn set_on_key(&mut self, cb: impl FnMut(&mut EventCx<'_>, &KeyEvent) + 'static) {
-        self.styled = true;
-        self.interaction_mut().on_key = Some(Box::new(cb));
-    }
-
     /// Mount a [`BoxWidget`] with an optional single child node.
     pub(crate) fn mount_with_child(self, cx: &mut MountCx<'_>, child: Option<NodeId>) -> NodeId {
-        let node = cx.create_node(BoxWidget::new(self.visual, self.layout, self.interaction));
+        let theme = self.needs_theme.then(use_theme_store);
+        let node = cx.create_node(BoxWidget::new(
+            self.visual,
+            self.layout,
+            self.interaction,
+            theme,
+        ));
         if let Some(semantics) = self.semantics {
             cx.tree_mut().set_semantics(node, semantics);
         }
@@ -616,8 +646,11 @@ pub trait Styled: Sized {
     #[doc(hidden)]
     fn box_style_mut(&mut self) -> &mut BoxStyle;
 
-    /// Set a static or reactive fill color (reactive updates only `PAINT`, skipping layout).
-    fn background(mut self, color: impl IntoProp<Color>) -> Self {
+    /// Set a static (`Color` / [`ColorToken`](crate::style::ColorToken)) or reactive fill color.
+    ///
+    /// Theme tokens resolve at paint time with zero reactive effects; reactive updates
+    /// invalidate only `PAINT`, skipping layout.
+    fn background(mut self, color: impl IntoColorProp) -> Self {
         self.box_style_mut().set_background(color);
         self
     }
@@ -628,14 +661,18 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Set a static or reactive border color with `width` (reactive updates only `PAINT`).
-    fn border(mut self, width: f64, color: impl IntoProp<Color>) -> Self {
+    /// Set a static (`Color` / [`ColorToken`](crate::style::ColorToken)) or reactive border.
+    ///
+    /// Reactive updates invalidate only `PAINT`.
+    fn border(mut self, width: f64, color: impl IntoColorProp) -> Self {
         self.box_style_mut().set_border(width, color);
         self
     }
 
-    /// Attach a static or reactive [`BoxShadow`] rendered behind this container (reactive updates only `PAINT`).
-    fn shadow(mut self, shadow: impl IntoProp<BoxShadow>) -> Self {
+    /// Attach a static ([`BoxShadow`] / [`Elevation`](crate::style::Elevation)) or reactive shadow.
+    ///
+    /// Reactive updates invalidate only `PAINT`.
+    fn shadow(mut self, shadow: impl IntoShadowProp) -> Self {
         self.box_style_mut().set_shadow(shadow);
         self
     }
@@ -748,7 +785,7 @@ pub trait Interactive: Styled {
     }
 }
 
-// 绘制统一的圆角矩形盒子 (可选投影 + 填充 + 向内缩半线宽描边), 供 BoxWidget 与 TextInput 复用.
+// 绘制统一的圆角矩形盒子 (可选投影 + 填充 + 向内缩半线宽描边), 供 BoxWidget / ButtonWidget / TextInputWidget 复用.
 pub(super) fn paint_rounded_box(
     scene: &mut Scene,
     bounds: Rect,
@@ -798,34 +835,38 @@ pub(super) fn sanitize_non_negative(value: f64) -> f64 {
 
 /// Sanitize a dimension that may be `+INFINITY` (used by `.fill_width()` / `.fill_height()`).
 pub(super) fn sanitize_dim(value: f64) -> f64 {
-    if value.is_nan() { 0.0 } else { value.max(0.0) }
+    if value.is_nan() || value < 0.0 {
+        0.0
+    } else {
+        value
+    }
 }
 
-// 合并父级约束与自身 exact / min / max 覆写, 保持 lo <= hi 且永不向无界父轴输出无限 min.
-fn resolve_axis(
-    bc_min: f64,
-    bc_max: f64,
-    exact: Option<f64>,
-    min_override: Option<f64>,
-    max_override: Option<f64>,
+pub(super) fn resolve_axis(
+    parent_min: f64,
+    parent_max: f64,
+    fixed: Option<f64>,
+    min: Option<f64>,
+    max: Option<f64>,
 ) -> (f64, f64) {
-    let mut lo = bc_min;
-    let mut hi = bc_max;
-    if let Some(min_v) = min_override {
-        lo = lo.max(min_v);
+    let mut lo = parent_min;
+    let mut hi = parent_max;
+    if let Some(req_min) = min {
+        lo = lo.max(req_min).min(hi);
     }
-    if let Some(max_v) = max_override {
-        hi = hi.min(max_v);
+    if let Some(req_max) = max {
+        hi = hi.min(req_max).max(lo);
     }
-    if let Some(exact_v) = exact {
-        if exact_v.is_finite() {
-            lo = exact_v;
-            hi = exact_v;
-        } else if hi.is_finite() {
-            lo = hi;
+    if let Some(req) = fixed {
+        if req.is_infinite() {
+            if hi.is_finite() {
+                lo = hi;
+            }
+        } else {
+            let clamped = req.clamp(lo, hi);
+            lo = clamped;
+            hi = clamped;
         }
     }
-    let clamped_hi = hi.clamp(bc_min, bc_max);
-    let clamped_lo = lo.clamp(bc_min, clamped_hi);
-    (clamped_lo, clamped_hi)
+    (lo, hi)
 }

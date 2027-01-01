@@ -1,66 +1,305 @@
-//! Interactive declarative [`Button`] view with [`Theme`](crate::style::Theme) variants,
-//! [`ControlState`] transitions, focus ring, and keyboard `Enter`/`Space` activation.
+//! Interactive declarative [`Button`] view backed by a dedicated zero-effect
+//! `ButtonWidget` driven by [`ButtonTheme`](crate::style::ButtonTheme),
+//! [`ControlSize`], [`ControlState`], and keyboard `Enter`/`Space` activation.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::any::Any;
 
 use opale_core::NodeId;
 use opale_core::a11y::{Role, Semantics};
-use opale_core::layout::{Alignment, EdgeInsets};
+use opale_core::event::{EventPhase, UiEvent};
+use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
+use opale_core::tree::DirtyFlags;
+use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
-use opale_platform::event::{ElementState, LogicalKey, NamedKey};
-use opale_reactive::create_signal;
-use opale_scene::{BoxShadow, Color};
+use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
+use opale_reactive::untracked;
+use opale_scene::{Color, Point, Rect, Size};
+pub use opale_theme::ButtonVariant;
+use opale_theme::{ColorSpec, ControlSize, ControlState, ShadowSpec};
 
-use super::container;
-use super::styled::{Interactive, Styled, sanitize_non_negative};
+use super::styled::{paint_rounded_box, resolve_axis, sanitize_non_negative};
 use crate::mount::{AnyView, MountCx, View};
-use crate::prop::{IntoProp, Prop};
-use crate::theme::{ControlState, ForegroundContext, Theme, use_disabled, use_theme};
+use crate::prop::{IntoShadowProp, Prop};
+use crate::theme::{
+    ButtonTextContext, ForegroundContext, ForegroundRole, ThemeStore, use_theme_store,
+};
 
-/// Visual style variant for [`Button`] resolved from the active [`Theme`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ButtonVariant {
-    /// Standard secondary surface button (`surface_elevated` + subtle border).
-    #[default]
-    Secondary,
-    /// High-emphasis primary action button (`primary` fill + `on_primary` foreground).
-    Primary,
-    /// Destructive action button (`danger` fill + `on_primary` foreground).
-    Danger,
-    /// Transparent button revealing surface tint on hover and press.
-    Ghost,
+struct ButtonWidget {
+    theme: ThemeStore,
+    variant: ButtonVariant,
+    control_size: ControlSize,
+    custom_colors: Option<(Color, Color, Color)>,
+    border: Option<(f64, ColorSpec)>,
+    shadow: Option<ShadowSpec>,
+    rounded: Option<f64>,
+    padding: Option<EdgeInsets>,
+    width: Option<f64>,
+    height: Option<f64>,
+    on_click: Option<Box<dyn FnMut()>>,
+    hovered: bool,
+    pressed: bool,
+    focused: bool,
+    space_pressed: bool,
 }
 
-/// Interactive tactile button builder driven by [`Theme`] and [`ControlState`].
+impl ButtonWidget {
+    fn trigger_click(&mut self) {
+        if let Some(cb) = self.on_click.as_mut() {
+            cb();
+        }
+    }
+}
+
+impl Widget for ButtonWidget {
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        let size_style = self
+            .theme
+            .with(|t| t.components.button.size_style(self.control_size));
+        let padding = self.padding.unwrap_or(size_style.padding);
+        let min_height = if self.height.is_some() {
+            None
+        } else {
+            Some(size_style.min_height)
+        };
+
+        let (min_w, max_w) = resolve_axis(bc.min().width, bc.max().width, self.width, None, None);
+        let (min_h, max_h) = resolve_axis(
+            bc.min().height,
+            bc.max().height,
+            self.height,
+            min_height,
+            None,
+        );
+
+        let own_bc = BoxConstraints::new(Size::new(min_w, min_h), Size::new(max_w, max_h));
+        let inner_bc = own_bc.deflate(padding).loosen();
+
+        let child_count = cx.child_count();
+        let mut content = Size::ZERO;
+        for idx in 0..child_count {
+            if let Some(child) = cx.child_at(idx) {
+                let sz = cx.layout_child(child, inner_bc);
+                content.width = content.width.max(sz.width);
+                content.height = content.height.max(sz.height);
+            }
+        }
+
+        let natural = own_bc.constrain(Size::new(
+            content.width + padding.horizontal(),
+            content.height + padding.vertical(),
+        ));
+        let inner_area = Size::new(
+            (natural.width - padding.horizontal()).max(0.0),
+            (natural.height - padding.vertical()).max(0.0),
+        );
+
+        for idx in 0..child_count {
+            if let Some(child) = cx.child_at(idx) {
+                let child_size = cx.child_size(child);
+                let offset = Alignment::CENTER.position(inner_area, child_size);
+                cx.place_child(
+                    child,
+                    Point::new(padding.left + offset.x, padding.top + offset.y),
+                );
+            }
+        }
+
+        natural
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_>) {
+        let is_disabled = cx.is_disabled();
+        let is_focused = self.focused && !is_disabled;
+        let state = ControlState::resolve(is_disabled, self.pressed, self.hovered, self.focused);
+
+        let (rounded, shadow, background, border) = self.theme.with(|t| {
+            let btn = &t.components.button;
+            let size_style = btn.size_style(self.control_size);
+            let palette = btn.palette(self.variant);
+            let state_style = palette.for_state(state);
+
+            let rounded = self.rounded.unwrap_or(size_style.radius);
+            let shadow = self.shadow.and_then(|s| s.resolve(&t.shadows));
+            let background = if let Some((base, hover, active)) = self.custom_colors {
+                match state {
+                    ControlState::Disabled => base.with_alpha(t.metrics.disabled_opacity),
+                    ControlState::Active => active,
+                    ControlState::Hover => hover,
+                    ControlState::Focus | ControlState::Normal => base,
+                }
+            } else {
+                state_style.background
+            };
+
+            let border = if is_focused {
+                if self.custom_colors.is_some() {
+                    Some((t.metrics.focus_ring_width, t.colors.focus_ring))
+                } else {
+                    Some(palette.focus_ring)
+                }
+            } else if let Some((w, spec)) = self.border {
+                Some((w, spec.resolve(&t.colors)))
+            } else if self.custom_colors.is_none() {
+                state_style.border
+            } else {
+                None
+            };
+
+            (rounded, shadow, background, border)
+        });
+
+        let bounds = cx.bounds();
+        paint_rounded_box(
+            cx.scene(),
+            bounds,
+            rounded,
+            shadow,
+            Some(background),
+            border,
+        );
+    }
+
+    fn hit_test(&self, bounds: Rect, point: Point) -> bool {
+        bounds.contains(point)
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self) -> Option<CursorIcon> {
+        Some(CursorIcon::Pointer)
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
+        if cx.phase() != EventPhase::Target {
+            return;
+        }
+        match event {
+            UiEvent::PointerEnter { .. } => {
+                if !self.hovered {
+                    self.hovered = true;
+                    cx.mark_dirty(DirtyFlags::PAINT);
+                }
+            }
+            UiEvent::PointerLeave { .. } => {
+                if self.hovered {
+                    self.hovered = false;
+                    cx.mark_dirty(DirtyFlags::PAINT);
+                }
+            }
+            UiEvent::PointerDown {
+                pointer,
+                button: PointerButton::Left,
+                ..
+            } => {
+                self.pressed = true;
+                cx.capture_pointer(*pointer);
+                cx.request_focus();
+                cx.mark_dirty(DirtyFlags::PAINT);
+                cx.stop_propagation();
+            }
+            UiEvent::PointerUp {
+                button: PointerButton::Left,
+                position,
+                ..
+            } if self.pressed => {
+                self.pressed = false;
+                cx.mark_dirty(DirtyFlags::PAINT);
+                if cx.bounds().contains(*position) {
+                    self.trigger_click();
+                }
+                cx.stop_propagation();
+            }
+            UiEvent::WindowFocused(false) if self.pressed || self.space_pressed => {
+                self.pressed = false;
+                self.space_pressed = false;
+                cx.mark_dirty(DirtyFlags::PAINT);
+            }
+            UiEvent::FocusIn => {
+                if !self.focused {
+                    self.focused = true;
+                    cx.mark_dirty(DirtyFlags::PAINT);
+                }
+            }
+            UiEvent::FocusOut => {
+                let changed = self.focused || self.pressed || self.space_pressed;
+                self.focused = false;
+                self.pressed = false;
+                self.space_pressed = false;
+                if changed {
+                    cx.mark_dirty(DirtyFlags::PAINT);
+                }
+            }
+            UiEvent::KeyInput(key) => {
+                if key.modifiers.control || key.modifiers.alt || key.modifiers.meta {
+                    return;
+                }
+                match (&key.logical_key, key.state) {
+                    (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
+                        self.trigger_click();
+                        cx.stop_propagation();
+                    }
+                    (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
+                        self.space_pressed = true;
+                        self.pressed = true;
+                        cx.mark_dirty(DirtyFlags::PAINT);
+                        cx.stop_propagation();
+                    }
+                    (LogicalKey::Named(NamedKey::Space), ElementState::Released)
+                        if self.space_pressed =>
+                    {
+                        self.space_pressed = false;
+                        self.pressed = false;
+                        cx.mark_dirty(DirtyFlags::PAINT);
+                        self.trigger_click();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
+}
+
+/// Interactive tactile button builder driven by [`ButtonTheme`](crate::style::ButtonTheme),
+/// [`ControlSize`], and [`ControlState`].
 ///
-/// Supports pointer click, keyboard focus ring, `Enter`/`Space` activation, and
-/// inherited `.disabled(...)` styling with `PAINT`-only reactive updates.
+/// Uses a dedicated retained `ButtonWidget` with zero per-button reactive signals or
+/// theme effects: pointer hover, press, keyboard focus ring, `Enter`/`Space` activation,
+/// and `.disabled(...)` styling all resolve directly during `layout`/`paint`.
 pub struct Button {
     child: AnyView,
     on_click: Option<Box<dyn FnMut()>>,
     variant: ButtonVariant,
+    control_size: ControlSize,
     custom_colors: Option<(Color, Color, Color)>,
-    border: Option<(f64, Color)>,
-    shadow: Option<Prop<BoxShadow>>,
+    border: Option<(f64, ColorSpec)>,
+    shadow: Option<Prop<ShadowSpec>>,
     rounded: Option<f64>,
-    padding: EdgeInsets,
+    padding: Option<EdgeInsets>,
     width: Option<f64>,
     height: Option<f64>,
     label: Option<String>,
 }
 
-/// Create an interactive [`Button`] wrapping `child` whose state transitions update only `PAINT`.
+/// Create an interactive [`Button`] wrapping `child` with defaults from [`ButtonTheme`](crate::style::ButtonTheme).
 pub fn button(child: impl View) -> Button {
     Button {
         child: child.into_any(),
         on_click: None,
         variant: ButtonVariant::Secondary,
+        control_size: ControlSize::Md,
         custom_colors: None,
         border: None,
         shadow: None,
         rounded: None,
-        padding: EdgeInsets::symmetric(16.0, 10.0),
+        padding: None,
         width: None,
         height: None,
         label: None,
@@ -95,33 +334,55 @@ impl Button {
         self.variant(ButtonVariant::Ghost)
     }
 
+    /// Select a semantic [`ControlSize`] resolved from `theme.components.button`.
+    pub const fn control_size(mut self, size: ControlSize) -> Self {
+        self.control_size = size;
+        self
+    }
+
+    /// Convenience shortcut for [`ControlSize::Sm`] (compact button).
+    pub const fn sm(self) -> Self {
+        self.control_size(ControlSize::Sm)
+    }
+
+    /// Convenience shortcut for [`ControlSize::Md`] (standard button).
+    pub const fn md(self) -> Self {
+        self.control_size(ControlSize::Md)
+    }
+
+    /// Convenience shortcut for [`ControlSize::Lg`] (prominent button).
+    pub const fn lg(self) -> Self {
+        self.control_size(ControlSize::Lg)
+    }
+
     /// Override base, hovered, and pressed fill colors explicitly.
     pub const fn colors(mut self, base: Color, hover: Color, active: Color) -> Self {
         self.custom_colors = Some((base, hover, active));
         self
     }
 
-    /// Set the button's corner radius in logical pixels (defaults to `theme.radii.lg`).
+    /// Override the button's corner radius in logical pixels.
     pub fn rounded(mut self, radius: f64) -> Self {
         self.rounded = Some(sanitize_non_negative(radius));
         self
     }
 
-    /// Set an explicit unfocused border width and color.
-    pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.border = Some((sanitize_non_negative(width), color));
+    /// Set an explicit unfocused border width and color (`Color` or [`ColorToken`](crate::style::ColorToken)).
+    pub fn border(mut self, width: f64, color: impl Into<ColorSpec>) -> Self {
+        self.border = Some((sanitize_non_negative(width), color.into()));
         self
     }
 
-    /// Attach a static or reactive [`BoxShadow`] to the button.
-    pub fn shadow(mut self, shadow: impl IntoProp<BoxShadow>) -> Self {
-        self.shadow = Some(shadow.into_prop());
+    /// Attach a static ([`BoxShadow`](opale_scene::BoxShadow) / [`Elevation`](crate::style::Elevation))
+    /// or reactive shadow to the button.
+    pub fn shadow(mut self, shadow: impl IntoShadowProp) -> Self {
+        self.shadow = Some(shadow.into_shadow_prop());
         self
     }
 
-    /// Set inner padding around the button content (`f64`, `(h, v)`, or [`EdgeInsets`]).
+    /// Override inner padding around the button content (`f64`, `(h, v)`, or [`EdgeInsets`]).
     pub fn padding(mut self, insets: impl Into<EdgeInsets>) -> Self {
-        self.padding = insets.into();
+        self.padding = Some(insets.into());
         self
     }
 
@@ -151,208 +412,56 @@ impl Button {
 
 impl View for Button {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let theme = use_theme();
-        let disabled = use_disabled();
-        let mut hovered = create_signal(false);
-        let mut pressed = create_signal(false);
-        let mut focused = create_signal(false);
-
-        let variant = self.variant;
-        let custom_colors = self.custom_colors;
-        let custom_border = self.border;
+        let theme = use_theme_store();
+        let initial_shadow = match &self.shadow {
+            Some(Prop::Static(spec)) => Some(*spec),
+            Some(Prop::Reactive(getter)) => Some(untracked(getter)),
+            None => None,
+        };
 
         let mut semantics = Semantics::new(Role::Button).with_focusable(true);
         if let Some(label) = self.label {
             semantics = semantics.with_label(label);
         }
 
-        // Primary / Danger 变体自动向子 Label 提供高对比度前景色 (on_primary), 显式 .color() 仍可覆盖.
-        let child_view: AnyView = if custom_colors.is_none()
-            && matches!(variant, ButtonVariant::Primary | ButtonVariant::Danger)
-        {
-            let on_primary = cx
-                .scope()
-                .create_memo(move || theme.with(|t| t.colors.on_primary))
-                .read_only();
-            ForegroundScopeView {
-                color: on_primary,
-                child: self.child,
-            }
-            .into_any()
-        } else {
-            self.child
+        let widget = ButtonWidget {
+            theme,
+            variant: self.variant,
+            control_size: self.control_size,
+            custom_colors: self.custom_colors,
+            border: self.border,
+            shadow: initial_shadow,
+            rounded: self.rounded,
+            padding: self.padding,
+            width: self.width,
+            height: self.height,
+            on_click: self.on_click,
+            hovered: false,
+            pressed: false,
+            focused: false,
+            space_pressed: false,
         };
 
-        let on_click = self.on_click.map(|cb| Rc::new(RefCell::new(cb)));
-        let on_click_for_key = on_click.clone();
-        let space_pressed = Rc::new(Cell::new(false));
-        let space_pressed_for_focus = Rc::clone(&space_pressed);
+        let node = cx.create_node(widget);
+        cx.tree_mut().set_semantics(node, semantics);
 
-        let mut view = container()
-            .padding(self.padding)
-            .align(Alignment::CENTER)
-            .cursor(CursorIcon::Pointer)
-            .focusable(true)
-            .semantics(semantics)
-            .background(move || {
-                let is_disabled = disabled.is_some_and(|d| d.get());
-                let state =
-                    ControlState::resolve(is_disabled, pressed.get(), hovered.get(), focused.get());
-                theme.with(|t| resolve_fill(t, variant, custom_colors, state))
-            })
-            .dynamic_border(move || {
-                let is_disabled = disabled.is_some_and(|d| d.get());
-                let is_focused = focused.get() && !is_disabled;
-                theme.with(|t| {
-                    if is_focused {
-                        // Primary/Danger 实色填充与 focus_ring 同色系, 改用高对比度 on_primary 内焦点环.
-                        let ring_color = if custom_colors.is_none()
-                            && matches!(variant, ButtonVariant::Primary | ButtonVariant::Danger)
-                        {
-                            t.colors.on_primary.with_alpha(0.85)
-                        } else {
-                            t.colors.focus_ring
-                        };
-                        Some((2.0, ring_color))
-                    } else if let Some(b) = custom_border {
-                        Some(b)
-                    } else if custom_colors.is_none()
-                        && (variant == ButtonVariant::Secondary
-                            || (is_disabled
-                                && matches!(
-                                    variant,
-                                    ButtonVariant::Primary | ButtonVariant::Danger
-                                )))
-                    {
-                        let color = if is_disabled {
-                            t.colors.border
-                        } else {
-                            t.colors.border_strong
-                        };
-                        Some((1.0, color))
-                    } else {
-                        None
-                    }
-                })
-            })
-            .on_hover(move |is_hovered| hovered.set(is_hovered))
-            .on_press(move |is_pressed| pressed.set(is_pressed))
-            .on_focus(move |is_focused| {
-                if !is_focused && space_pressed_for_focus.replace(false) {
-                    pressed.set(false);
-                }
-                focused.set(is_focused);
-            })
-            .on_key(move |event_cx, key| {
-                // Button 自身的 Enter (按下) / Space (松开) 键盘激活逻辑, 不污染通用 BoxWidget.
-                if key.modifiers.control || key.modifiers.alt || key.modifiers.meta {
-                    return;
-                }
-                match (&key.logical_key, key.state) {
-                    (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
-                        if let Some(cb) = &on_click_for_key {
-                            (cb.borrow_mut())();
-                        }
-                        event_cx.stop_propagation();
-                    }
-                    (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
-                        space_pressed.set(true);
-                        pressed.set(true);
-                        event_cx.stop_propagation();
-                    }
-                    (LogicalKey::Named(NamedKey::Space), ElementState::Released)
-                        if space_pressed.replace(false) =>
-                    {
-                        pressed.set(false);
-                        if let Some(cb) = &on_click_for_key {
-                            (cb.borrow_mut())();
-                        }
-                        event_cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            })
-            .child(child_view);
-
-        if let Some(radius) = self.rounded {
-            view = view.rounded(radius);
-        } else {
-            view = view.rounded(move || theme.with(|t| t.radii.lg));
+        // 向子节点注入纯 Copy 的按钮文本尺寸与前景色上下文 (零 Memo, 零 Effect, 零额外节点).
+        let child_scope = cx.scope().child();
+        child_scope.provide_context(ButtonTextContext(self.control_size));
+        if self.custom_colors.is_none() {
+            child_scope.provide_context(ForegroundContext(ForegroundRole::Button(self.variant)));
         }
+        let child_id = cx.mount_in_scope(child_scope, self.child);
+        cx.tree_mut().set_children(node, vec![child_id]);
 
-        if let Some(cb) = on_click {
-            view = view.on_click(move || {
-                (cb.borrow_mut())();
+        if let Some(Prop::Reactive(getter)) = self.shadow
+            && let Some(initial) = initial_shadow
+        {
+            cx.bind_paint_with_initial(node, initial, getter, |w: &mut ButtonWidget, next| {
+                w.shadow = Some(next);
             });
         }
-        if let Some(shadow) = self.shadow {
-            view = view.shadow(shadow);
-        }
-        if let Some(w) = self.width {
-            view = view.width(w);
-        }
-        if let Some(h) = self.height {
-            view = view.height(h);
-        }
 
-        view.mount(cx)
-    }
-}
-
-struct ForegroundScopeView {
-    color: opale_reactive::ReadSignal<Color>,
-    child: AnyView,
-}
-
-impl View for ForegroundScopeView {
-    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let child_scope = cx.scope().child();
-        child_scope.provide_context(ForegroundContext(self.color));
-        cx.mount_in_scope(child_scope, self.child)
-    }
-}
-
-fn resolve_fill(
-    theme: &Theme,
-    variant: ButtonVariant,
-    custom_colors: Option<(Color, Color, Color)>,
-    state: ControlState,
-) -> Color {
-    if let Some((base, hover, active)) = custom_colors {
-        return match state {
-            ControlState::Disabled => base.with_alpha(0.42),
-            ControlState::Active => active,
-            ControlState::Hover => hover,
-            ControlState::Focus | ControlState::Normal => base,
-        };
-    }
-
-    let c = &theme.colors;
-    match variant {
-        ButtonVariant::Secondary => match state {
-            ControlState::Disabled => c.surface_elevated.with_alpha(0.5),
-            ControlState::Active => c.surface_active,
-            ControlState::Hover => c.surface_hover,
-            ControlState::Focus | ControlState::Normal => c.surface_elevated,
-        },
-        ButtonVariant::Primary => match state {
-            // 禁用态回落中性弱化表面, 保证子 Label 的 text_disabled 在深浅主题下均保持清晰对比度.
-            ControlState::Disabled => c.surface_elevated.with_alpha(0.55),
-            ControlState::Active => c.primary_active,
-            ControlState::Hover => c.primary_hover,
-            ControlState::Focus | ControlState::Normal => c.primary,
-        },
-        ButtonVariant::Danger => match state {
-            ControlState::Disabled => c.surface_elevated.with_alpha(0.55),
-            ControlState::Active => c.danger_active,
-            ControlState::Hover => c.danger_hover,
-            ControlState::Focus | ControlState::Normal => c.danger,
-        },
-        ButtonVariant::Ghost => match state {
-            ControlState::Disabled => Color::TRANSPARENT,
-            ControlState::Active => c.surface_active,
-            ControlState::Hover => c.surface_hover,
-            ControlState::Focus | ControlState::Normal => Color::TRANSPARENT,
-        },
+        node
     }
 }

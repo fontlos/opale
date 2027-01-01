@@ -33,7 +33,7 @@ pub mod task {
 /// Declarative `View` protocol, unified reactive properties, styling traits, and built-in views.
 pub mod view {
     pub use crate::mount::{AnyView, Empty, View};
-    pub use crate::prop::{IntoProp, Prop};
+    pub use crate::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
     pub use crate::views::{
         Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match,
         Show, Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label,
@@ -56,11 +56,15 @@ pub mod layout {
     pub use opale_core::layout::{AlignItems, Alignment, Axis, EdgeInsets, Justify};
 }
 
-/// Visual and interaction styling primitives (box shadows, cursors, interaction states, and reactive themes).
+/// Visual and interaction styling primitives (box shadows, cursors, interaction states, and layered themes).
 pub mod style {
     pub use crate::theme::{
-        ControlState, Theme, ThemeColors, ThemeController, ThemeMode, ThemeRadii, ThemeTypography,
-        theme_provider, use_disabled, use_theme, use_theme_controller,
+        ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
+        ColorSpec, ColorToken, ComponentThemes, ControlSize, ControlState, Elevation, ShadowSpec,
+        TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle, Theme, ThemeColors,
+        ThemeController, ThemeDiff, ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode,
+        ThemeRadii, ThemeShadows, ThemeSpacing, ThemeTypography, theme_override, theme_provider,
+        use_disabled, use_theme, use_theme_controller,
     };
     pub use opale_platform::command::CursorIcon;
     pub use opale_scene::BoxShadow;
@@ -132,9 +136,11 @@ pub mod prelude {
         Memo, ReadSignal, Signal, batch, create_effect, create_memo, create_signal,
         provide_context, use_context,
     };
+    pub use crate::style::{ColorSpec, ColorToken, ControlSize, Elevation, TextRole};
     pub use crate::view::{
-        AnyView, FlexLayout, Interactive, IntoProp, Prop, Styled, View, ViewExt, button, column,
-        container, for_each, label, match_view, rect, row, show, spacer, stack, text_input,
+        AnyView, FlexLayout, Interactive, IntoColorProp, IntoProp, IntoShadowProp, Prop, Styled,
+        View, ViewExt, button, column, container, for_each, label, match_view, rect, row, show,
+        spacer, stack, text_input,
     };
     pub use crate::window::WindowDescriptor;
 }

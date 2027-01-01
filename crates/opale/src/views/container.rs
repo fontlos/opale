@@ -2,9 +2,6 @@
 
 use opale_core::NodeId;
 use opale_core::layout::Alignment;
-use opale_core::widget::EventCx;
-use opale_platform::event::KeyEvent;
-use opale_scene::Color;
 
 use super::styled::{BoxStyle, Interactive, Styled};
 use crate::mount::{AnyView, MountCx, View};
@@ -43,19 +40,6 @@ impl Container {
     /// Center the child inside this container's inner bounds.
     pub fn align_center(self) -> Self {
         self.align(Alignment::CENTER)
-    }
-
-    pub(super) fn dynamic_border(
-        mut self,
-        read: impl Fn() -> Option<(f64, Color)> + 'static,
-    ) -> Self {
-        self.style.set_dynamic_border(read);
-        self
-    }
-
-    pub(super) fn on_key(mut self, cb: impl FnMut(&mut EventCx<'_>, &KeyEvent) + 'static) -> Self {
-        self.style.set_on_key(cb);
-        self
     }
 }
 

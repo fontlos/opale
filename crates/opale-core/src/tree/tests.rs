@@ -1417,3 +1417,78 @@ fn set_children_deduplicates_rejects_cycles_and_dirties_previous_parent() {
             .intersects(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
     );
 }
+
+#[test]
+fn invalidate_subtree_and_paint_cx_disabled_propagate_top_down() {
+    use std::cell::Cell;
+
+    use crate::PatchQueue;
+    use crate::widget::{Disabled, PaintCx};
+
+    struct DisabledObserver {
+        last_disabled: Rc<Cell<bool>>,
+        paints: Rc<Cell<usize>>,
+    }
+
+    impl Widget for DisabledObserver {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            bc.constrain(Size::new(20.0, 20.0))
+        }
+
+        fn paint(&mut self, cx: &mut PaintCx<'_>) {
+            self.last_disabled.set(cx.is_disabled());
+            self.paints.set(self.paints.get() + 1);
+        }
+    }
+
+    let last_disabled = Rc::new(Cell::new(false));
+    let paints = Rc::new(Cell::new(0));
+    let sibling_paints = Rc::new(Cell::new(0));
+
+    let mut tree = UiTree::new(Flex::row());
+    let dis = tree
+        .add_child(tree.root_id(), Disabled::new(false))
+        .expect("root exists");
+    let _child = tree
+        .add_child(
+            dis,
+            DisabledObserver {
+                last_disabled: Rc::clone(&last_disabled),
+                paints: Rc::clone(&paints),
+            },
+        )
+        .expect("dis exists");
+    let _sibling = tree
+        .add_child(
+            tree.root_id(),
+            DisabledObserver {
+                last_disabled: Rc::new(Cell::new(false)),
+                paints: Rc::clone(&sibling_paints),
+            },
+        )
+        .expect("root exists");
+
+    let vp = viewport(100, 100);
+    tree.layout(vp);
+    tree.paint(&mut Scene::new());
+    assert!(!last_disabled.get());
+    assert_eq!(paints.get(), 1);
+    assert_eq!(sibling_paints.get(), 1);
+
+    // 仅失效 dis 子树 (PAINT): 后代收到 is_disabled = true 并重绘, 兄弟子树复用缓存零重绘.
+    let mut queue = PatchQueue::new();
+    queue.update_widget(dis, DirtyFlags::PAINT | DirtyFlags::A11Y, |w| {
+        if let Some(d) = w.as_any_mut().and_then(|a| a.downcast_mut::<Disabled>()) {
+            d.set_disabled(true);
+        }
+    });
+    queue.invalidate_subtree(dis, DirtyFlags::PAINT);
+    let touched = tree.apply_patches(&mut queue);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    tree.paint(&mut Scene::new());
+    assert!(last_disabled.get());
+    assert_eq!(paints.get(), 2);
+    assert_eq!(sibling_paints.get(), 1);
+}

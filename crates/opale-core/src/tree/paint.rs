@@ -24,7 +24,7 @@ impl UiTree {
     /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s
     /// for subtrees without `PAINT`, `SUBTREE_PAINT`, or `TRANSFORM` dirty flags.
     pub fn paint(&mut self, scene: &mut Scene) {
-        let root_fragment = self.paint_subtree_fragment(self.root);
+        let root_fragment = self.paint_subtree_fragment(self.root, false);
         let root_origin = self
             .nodes
             .get(self.root)
@@ -38,8 +38,12 @@ impl UiTree {
         }
     }
 
-    fn paint_subtree_fragment(&mut self, id: NodeId) -> Arc<SceneFragment> {
-        let (local_bounds, mut widget, child_count, clip, visible, opacity) = {
+    fn paint_subtree_fragment(
+        &mut self,
+        id: NodeId,
+        ancestor_disabled: bool,
+    ) -> Arc<SceneFragment> {
+        let (local_bounds, mut widget, child_count, clip, visible, opacity, effective_disabled) = {
             let Some(node) = self.nodes.get_mut(id) else {
                 return Arc::new(SceneFragment::default());
             };
@@ -53,6 +57,8 @@ impl UiTree {
 
             let local_bounds = Rect::from_origin_size(Point::ZERO, node.size);
             let visible = node.widget.as_deref().is_none_or(Widget::is_visible);
+            let self_disabled = node.widget.as_deref().is_some_and(Widget::is_disabled);
+            let effective_disabled = ancestor_disabled || self_disabled;
             let raw_opacity = node.widget.as_deref().map_or(1.0, Widget::opacity);
             let opacity = if raw_opacity.is_finite() {
                 raw_opacity.clamp(0.0, 1.0)
@@ -66,7 +72,15 @@ impl UiTree {
                 .filter(|c| !matches!(c, ClipShape::None));
             let widget = node.widget.take();
             let child_count = node.children.len();
-            (local_bounds, widget, child_count, clip, visible, opacity)
+            (
+                local_bounds,
+                widget,
+                child_count,
+                clip,
+                visible,
+                opacity,
+                effective_disabled,
+            )
         };
 
         // 不可见或组透明度为 0 时直接跳过绘制, 仍保留已有布局占位.
@@ -88,7 +102,7 @@ impl UiTree {
         }
 
         if let Some(w) = widget.as_mut() {
-            let mut cx = PaintCx::new(&mut local_scene, local_bounds);
+            let mut cx = PaintCx::new(&mut local_scene, local_bounds, effective_disabled);
             w.paint(&mut cx);
         }
 
@@ -123,7 +137,7 @@ impl UiTree {
                 break;
             };
             let child_origin = self.nodes.get(child).map_or(Point::ZERO, |n| n.origin);
-            let child_fragment = self.paint_subtree_fragment(child);
+            let child_fragment = self.paint_subtree_fragment(child, effective_disabled);
             if child_origin != Point::ZERO {
                 local_scene.push_transform(Affine::translate((child_origin.x, child_origin.y)));
                 local_scene.include_fragment(child_fragment);

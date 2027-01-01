@@ -1313,7 +1313,7 @@ fn button_supports_keyboard_enter_space_and_focus_ring() {
     tree.layout(vp());
     let mut commands = Vec::new();
 
-    // Tab 聚焦按钮 -> 触发焦点环 (仅 PAINT 脏).
+    // Tab 聚焦按钮 -> 独立 ButtonWidget 直接在事件处理内标 PAINT 脏 (零 reactive 补丁, 零布局脏).
     let tab = PlatformEvent::KeyInput {
         window: win,
         event: KeyEvent {
@@ -1326,10 +1326,12 @@ fn button_supports_keyboard_enter_space_and_focus_ring() {
         },
     };
     rt.batch(|| tree.dispatch_event(win, vp(), &tab, &mut commands));
-    let focus_touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
-    assert!(tree.focused().is_some());
-    assert!(focus_touched.contains(DirtyFlags::PAINT));
-    assert!(!focus_touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    assert!(patches.borrow().is_empty());
+    let focused_id = tree.focused().expect("button should receive focus");
+    let dirty = tree.dirty_flags(focused_id).expect("focused button exists");
+    assert!(dirty.contains(DirtyFlags::PAINT));
+    assert!(!dirty.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    assert!(commands.contains(&HostCommand::RequestRedraw(win)));
 
     // 按 Enter 立即触发 on_click.
     let enter = PlatformEvent::KeyInput {
@@ -1996,4 +1998,133 @@ fn styled_container_and_label_emit_zero_redundant_initial_patches_and_for_each_p
     let kids = fe_tree.children(fe_id).expect("for_each");
     assert_eq!(fe_tree.rect(kids[0]).expect("first").x0, 0.0);
     assert_eq!(fe_tree.rect(kids[1]).expect("second").x0, 30.0);
+}
+
+#[test]
+fn color_token_elevation_and_theme_override_hot_swap_with_zero_widget_effects() {
+    use opale_scene::{Brush, DrawOp, Scene};
+
+    use crate::style::{ColorToken, Elevation, Theme, theme_override, use_theme_controller};
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let custom_primary = hex(0x00cc88);
+
+    // 完全不调用 use_theme() 也不写任何 theme.with(...) 闭包: 纯 Token + Elevation + theme_override!
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        column()
+            .background(ColorToken::Surface)
+            .shadow(Elevation::Lg)
+            .child(theme_override(
+                move |t| {
+                    t.colors.primary = custom_primary;
+                },
+                || button(rect().size(20.0, 10.0)).primary().sm(),
+            ))
+    });
+
+    tree.layout(vp());
+    let mut dark_scene = Scene::new();
+    tree.paint(&mut dark_scene);
+    let mut dark_ops = Vec::new();
+    collect_leaf_draw_ops(dark_scene.ops(), &mut dark_ops);
+
+    assert!(dark_ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::FillRect {
+                brush: Brush::Solid(c),
+                ..
+            } if *c == Theme::dark().colors.surface
+        )
+    }));
+    assert!(dark_ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::BoxShadow { shadow, .. } if shadow.color == Theme::dark().shadows.lg.color
+        )
+    }));
+    // theme_override 修改基础 primary 后自动级联到 Primary ButtonTheme.
+    assert!(dark_ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::FillRoundedRect {
+                brush: Brush::Solid(c),
+                ..
+            } if *c == custom_primary
+        )
+    }));
+
+    // 切换全局暗 -> 亮: 仅标 PAINT, 外层 Surface/Elevation 自动变亮, 内层 theme_override 保留 custom_primary.
+    rt.batch(|| use_theme_controller().toggle());
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    let mut light_scene = Scene::new();
+    tree.paint(&mut light_scene);
+    let mut light_ops = Vec::new();
+    collect_leaf_draw_ops(light_scene.ops(), &mut light_ops);
+
+    assert!(light_ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::FillRect {
+                brush: Brush::Solid(c),
+                ..
+            } if *c == Theme::light().colors.surface
+        )
+    }));
+    assert!(light_ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::BoxShadow { shadow, .. } if shadow.color == Theme::light().shadows.lg.color
+        )
+    }));
+    assert!(light_ops.iter().any(|op| {
+        matches!(
+            op,
+            DrawOp::FillRoundedRect {
+                brush: Brush::Solid(c),
+                ..
+            } if *c == custom_primary
+        )
+    }));
+}
+
+#[test]
+fn theme_controller_update_distinguishes_layout_metrics_from_paint_only_changes() {
+    use crate::style::use_theme_controller;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, || {
+        row()
+            .child(button(label("OK").family(FontFamily::named("OpaleTest"))).sm())
+            .child(button(label("OK").family(FontFamily::named("OpaleTest"))).lg())
+    });
+
+    tree.layout(vp());
+    let row_id = tree.children(tree.root_id()).expect("root")[0];
+    let (sm_id, lg_id) = {
+        let kids = tree.children(row_id).expect("row");
+        (kids[0], kids[1])
+    };
+    let sm_rect = tree.rect(sm_id).expect("sm button");
+    let lg_rect = tree.rect(lg_id).expect("lg button");
+    assert!(sm_rect.height() < lg_rect.height());
+
+    // 修改按钮 padding / min_height -> ThemeDiff.layout = true, 触发 LAYOUT | PAINT 并立即改变按钮尺寸.
+    rt.batch(|| {
+        use_theme_controller().update(|t| {
+            t.components.button.sm.min_height = 52.0;
+        });
+    });
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT));
+    tree.layout(vp());
+    let updated_sm = tree.rect(sm_id).expect("updated sm button");
+    assert_eq!(updated_sm.height(), 52.0);
 }

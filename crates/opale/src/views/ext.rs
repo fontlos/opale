@@ -2,6 +2,7 @@
 
 use opale_core::NodeId;
 use opale_core::layout::{Alignment, EdgeInsets};
+use opale_core::tree::DirtyFlags;
 use opale_core::widget::{Align, Clip, Disabled, Expanded, Opacity, Padding, Visibility, Widget};
 use opale_reactive::{ReadSignal, untracked};
 
@@ -197,14 +198,25 @@ impl<V: View> View for DisabledView<V> {
                 let child_id = cx.mount_in_scope(child_scope, self.child);
                 cx.tree_mut().set_children(node, vec![child_id]);
 
-                cx.bind_paint_and_a11y_with_initial(
-                    node,
-                    initial_eff,
-                    move || eff.get(),
-                    |w: &mut Disabled, next| {
-                        w.set_disabled(next);
-                    },
-                );
+                let patches = cx.patches();
+                let mut previous = initial_eff;
+                cx.scope().create_effect(move || {
+                    let next = eff.get();
+                    if previous == next {
+                        return;
+                    }
+                    previous = next;
+                    let mut queue = patches.borrow_mut();
+                    queue.update_widget(node, DirtyFlags::PAINT | DirtyFlags::A11Y, move |w| {
+                        if let Some(dis) = w.as_any_mut().and_then(|a| a.downcast_mut::<Disabled>())
+                        {
+                            dis.set_disabled(next);
+                        }
+                    });
+                    // 整棵子树统一下发 PAINT | A11Y 失效, 使后代控件通过 PaintCx::is_disabled()
+                    // 立即刷新禁用态绘制, 无需每个控件单独订阅 DisabledContext.
+                    queue.invalidate_subtree(node, DirtyFlags::PAINT | DirtyFlags::A11Y);
+                });
                 node
             }
         }

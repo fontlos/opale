@@ -1,9 +1,9 @@
 //! Reactive Todo list example demonstrating themed `TextInput`, `Button`, `Label`,
-//! root `use_theme_controller()` dark/light toggling (without wrapping in `theme_provider`),
+//! zero-closure `ColorToken`/`Elevation` styling, root `use_theme_controller().toggle()`,
 //! and real `.disabled(...)` interaction blocking.
 
 use opale::prelude::*;
-use opale::style::{BoxShadow, Theme, use_theme, use_theme_controller};
+use opale::style::{use_theme, use_theme_controller};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TodoItem {
@@ -22,7 +22,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn todo_app() -> impl View {
-    let theme = use_theme();
     let draft = create_signal(String::new());
     let items = create_signal(vec![
         TodoItem {
@@ -41,18 +40,15 @@ fn todo_app() -> impl View {
         .stretch()
         .width(500.0)
         .padding(28.0)
-        .background(move || theme.with(|t| t.colors.surface))
+        .background(ColorToken::Surface)
         .rounded(24.0)
-        .border(1.0, move || theme.with(|t| t.colors.border))
-        .shadow(move || theme.with(|t| BoxShadow::drop(0.0, 22.0, 44.0, t.colors.shadow)))
-        .child(header(theme, items.read_only()))
+        .border(1.0, ColorToken::Border)
+        .shadow(Elevation::Lg)
+        .child(header(items.read_only()))
         .child(input_bar(draft, items, next_id))
-        .child(todo_list(theme, items));
+        .child(todo_list(items));
 
-    container()
-        .background(move || theme.with(|t| t.colors.backdrop))
-        .align_center()
-        .child(card)
+    container().align_center().child(card)
 }
 
 fn submit_draft(
@@ -70,7 +66,8 @@ fn submit_draft(
     draft.set(String::new());
 }
 
-fn header(theme: ReadSignal<Theme>, items: ReadSignal<Vec<TodoItem>>) -> impl View {
+fn header(items: ReadSignal<Vec<TodoItem>>) -> impl View {
+    let theme = use_theme();
     let theme_ctrl = use_theme_controller();
 
     row()
@@ -81,14 +78,14 @@ fn header(theme: ReadSignal<Theme>, items: ReadSignal<Vec<TodoItem>>) -> impl Vi
             rect()
                 .size(10.0, 10.0)
                 .rounded(5.0)
-                .background(move || theme.with(|t| t.colors.primary)),
+                .background(ColorToken::Primary),
         )
         .child(
             label("OPALE TODO")
-                .font_size(12.0)
+                .caption()
                 .semibold()
                 .letter_spacing(1.1)
-                .color(move || theme.with(|t| t.colors.text_muted)),
+                .muted(),
         )
         .child(spacer())
         .child(
@@ -100,25 +97,19 @@ fn header(theme: ReadSignal<Theme>, items: ReadSignal<Vec<TodoItem>>) -> impl Vi
                     format!("{n} items")
                 }
             })
-            .font_size(12.0)
+            .caption()
             .medium()
-            .color(move || theme.with(|t| t.colors.text_muted)),
+            .muted(),
         )
         .child(
-            button(
-                label(move || {
-                    if theme.with(|t| t.is_dark) {
-                        "Light".to_owned()
-                    } else {
-                        "Dark".to_owned()
-                    }
-                })
-                .font_size(12.0)
-                .medium(),
-            )
-            .height(28.0)
-            .padding((10.0, 0.0))
-            .rounded(8.0)
+            button(label(move || {
+                if theme.with(|t| t.is_dark) {
+                    "Light".to_owned()
+                } else {
+                    "Dark".to_owned()
+                }
+            }))
+            .sm()
             .aria_label("Toggle dark or light theme")
             .on_click(move || theme_ctrl.toggle()),
         )
@@ -136,42 +127,40 @@ fn input_bar(
         .align_center()
         .child(
             text_input(draft)
+                .lg()
                 .placeholder("Add a new task...")
-                .font_size(14.0)
-                .height(42.0)
-                .rounded(12.0)
                 .aria_label("New task")
                 .on_submit(move |_| submit_draft(draft, items, next_id))
                 .expanded(1.0),
         )
         .child(
-            button(label("Add").font_size(14.0).bold())
+            button(label("Add").bold())
                 .primary()
-                .size(76.0, 42.0)
-                .rounded(12.0)
+                .lg()
+                .width(76.0)
                 .aria_label("Add task")
                 .on_click(move || submit_draft(draft, items, next_id))
                 .disabled(move || draft_read.with(|s| s.trim().is_empty())),
         )
 }
 
-fn todo_list(theme: ReadSignal<Theme>, mut items: Signal<Vec<TodoItem>>) -> impl View {
+fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
     let items_read = items.read_only();
 
     show(
         move || items_read.is_empty(),
-        move || {
+        || {
             container()
                 .fill_width()
                 .min_height(96.0)
                 .rounded(16.0)
-                .background(move || theme.with(|t| t.colors.backdrop))
-                .border(1.0, move || theme.with(|t| t.colors.border))
+                .background(ColorToken::Backdrop)
+                .border(1.0, ColorToken::Border)
                 .align_center()
                 .child(
                     label("No tasks yet. Type above and press Enter.")
                         .font_size(13.0)
-                        .color(move || theme.with(|t| t.colors.text_muted)),
+                        .muted(),
                 )
         },
     )
@@ -187,23 +176,16 @@ fn todo_list(theme: ReadSignal<Theme>, mut items: Signal<Vec<TodoItem>>) -> impl
                     .min_height(44.0)
                     .padding((14.0, 8.0))
                     .rounded(12.0)
-                    .background(move || theme.with(|t| t.colors.backdrop))
-                    .border(1.0, move || theme.with(|t| t.colors.border))
-                    .child(label(item.title).font_size(14.0).expanded(1.0))
+                    .background(ColorToken::Backdrop)
+                    .border(1.0, ColorToken::Border)
+                    .child(label(item.title).expanded(1.0))
                     .child(
-                        button(
-                            label("Delete")
-                                .font_size(12.0)
-                                .medium()
-                                .color(move || theme.with(|t| t.colors.danger)),
-                        )
-                        .height(28.0)
-                        .padding((10.0, 4.0))
-                        .rounded(8.0)
-                        .aria_label("Delete task")
-                        .on_click(move || {
-                            items.retain(|t| t.id != id);
-                        }),
+                        button(label("Delete").color(ColorToken::Danger))
+                            .sm()
+                            .aria_label("Delete task")
+                            .on_click(move || {
+                                items.retain(|t| t.id != id);
+                            }),
                     )
             },
         )

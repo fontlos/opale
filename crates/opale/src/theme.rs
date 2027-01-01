@@ -1,256 +1,83 @@
-//! Reactive [`Theme`] design tokens, [`ControlState`], and scoped context providers
-//! (`theme_provider`, `use_theme`, `use_disabled`).
+//! Scoped zero-effect [`ThemeStore`], [`ThemeController`], [`theme_provider`],
+//! [`theme_override`], and context hooks (`use_theme`, `use_theme_controller`,
+//! `use_disabled`) wired over [`opale_theme`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opale_core::NodeId;
+use opale_core::tree::DirtyFlags;
 use opale_reactive::{ReadSignal, ScopeId, Signal, batch, current_scope, use_context};
-use opale_scene::color::{Color, hex, rgba};
+use opale_scene::Color;
+pub use opale_theme::{
+    ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette, ColorSpec,
+    ColorToken, ComponentThemes, ControlSize, ControlState, Elevation, ShadowSpec,
+    TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle, Theme, ThemeColors, ThemeDiff,
+    ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode, ThemeRadii, ThemeShadows,
+    ThemeSpacing, ThemeTypography,
+};
 
 use crate::mount::{MountCx, View};
 use crate::prop::{IntoProp, Prop};
 
-/// Unified interaction state shared across themed Opale controls.
-///
-/// Precedence from highest to lowest: `Disabled > Active > Hover > Focus > Normal`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ControlState {
-    /// Resting interactive state.
-    #[default]
-    Normal,
-    /// Pointer is hovering over the control.
-    Hover,
-    /// Control currently holds keyboard focus.
-    Focus,
-    /// Control is actively being pressed or dragged.
-    Active,
-    /// Control (or an ancestor subtree) is disabled.
-    Disabled,
+struct ThemeStoreInner {
+    theme: Rc<Theme>,
+    layout_version: u64,
 }
 
-impl ControlState {
-    /// Resolve the dominant [`ControlState`] from orthogonal interaction flags.
-    pub const fn resolve(disabled: bool, active: bool, hovered: bool, focused: bool) -> Self {
-        if disabled {
-            Self::Disabled
-        } else if active {
-            Self::Active
-        } else if hovered {
-            Self::Hover
-        } else if focused {
-            Self::Focus
-        } else {
-            Self::Normal
-        }
-    }
+/// Lightweight shared handle to the active scoped [`Theme`] read directly during
+/// `Widget::layout` and `Widget::paint` with zero per-widget reactive effects.
+#[derive(Clone)]
+pub(crate) struct ThemeStore {
+    inner: Rc<RefCell<ThemeStoreInner>>,
+    signal: ReadSignal<Theme>,
 }
 
-/// Application-level theme selection mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ThemeMode {
-    /// Always use the built-in dark theme.
-    #[default]
-    Dark,
-    /// Always use the built-in light theme.
-    Light,
-    /// Automatically follow OS light/dark appearance changes (`PlatformEvent::ThemeChanged`).
-    System,
-}
-
-/// Semantic color tokens exposed by [`Theme`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ThemeColors {
-    /// Window / page backdrop background.
-    pub backdrop: Color,
-    /// Primary card or panel surface.
-    pub surface: Color,
-    /// Secondary control surface (default buttons, inputs, chips).
-    pub surface_elevated: Color,
-    /// Hovered secondary surface fill.
-    pub surface_hover: Color,
-    /// Pressed / active secondary surface fill.
-    pub surface_active: Color,
-    /// Primary body text color.
-    pub text: Color,
-    /// Secondary / placeholder / caption text color.
-    pub text_muted: Color,
-    /// Text color for disabled controls.
-    pub text_disabled: Color,
-    /// High-contrast foreground text placed on [`primary`](Self::primary) fills.
-    pub on_primary: Color,
-    /// Primary accent fill.
-    pub primary: Color,
-    /// Hovered primary accent fill.
-    pub primary_hover: Color,
-    /// Pressed primary accent fill.
-    pub primary_active: Color,
-    /// Positive / healthy status accent.
-    pub success: Color,
-    /// Warning / attention status accent.
-    pub warning: Color,
-    /// Destructive / error accent fill.
-    pub danger: Color,
-    /// Hovered destructive accent fill.
-    pub danger_hover: Color,
-    /// Pressed destructive accent fill.
-    pub danger_active: Color,
-    /// Subtle structural divider or container border.
-    pub border: Color,
-    /// Stronger interactive control border.
-    pub border_strong: Color,
-    /// Keyboard focus ring and active input border color.
-    pub focus_ring: Color,
-    /// Text input caret and IME preedit underline color.
-    pub caret: Color,
-    /// Text selection highlight fill.
-    pub selection: Color,
-    /// Default elevation drop-shadow color.
-    pub shadow: Color,
-}
-
-/// Default corner radius scale exposed by [`Theme`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ThemeRadii {
-    /// Small radius (tags, compact controls).
-    pub sm: f64,
-    /// Medium radius (inputs, standard controls).
-    pub md: f64,
-    /// Large radius (buttons, list items).
-    pub lg: f64,
-    /// Extra-large radius (cards, panels).
-    pub xl: f64,
-}
-
-/// Default typography size scale exposed by [`Theme`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ThemeTypography {
-    /// Caption / badge font size in logical pixels.
-    pub caption: f32,
-    /// Standard body / control font size in logical pixels.
-    pub body: f32,
-    /// Section heading font size in logical pixels.
-    pub heading: f32,
-}
-
-/// Reactive theme token bundle providing consistent colors, radii, and typography.
-///
-/// Retrieve the nearest active theme inside any view or reactive closure via [`use_theme`],
-/// or override a subtree's theme without rebuilding views via [`theme_provider`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Theme {
-    /// Whether this theme targets dark surfaces.
-    pub is_dark: bool,
-    /// Semantic color tokens.
-    pub colors: ThemeColors,
-    /// Corner radius scale in logical pixels.
-    pub radii: ThemeRadii,
-    /// Typography size scale in logical pixels.
-    pub typography: ThemeTypography,
-}
-
-impl Theme {
-    /// Built-in dark theme (Catppuccin Mocha-inspired palette).
-    pub fn dark() -> Self {
+impl ThemeStore {
+    fn new(initial: Theme, signal: ReadSignal<Theme>) -> Self {
         Self {
-            is_dark: true,
-            colors: ThemeColors {
-                backdrop: hex(0x181825),
-                surface: hex(0x1e1e2e),
-                surface_elevated: hex(0x2a2b3c),
-                surface_hover: hex(0x36384d),
-                surface_active: hex(0x45475a),
-                text: hex(0xcdd6f4),
-                text_muted: hex(0x7f849c),
-                text_disabled: hex(0x6c7086),
-                on_primary: hex(0x11111b),
-                primary: hex(0x89b4fa),
-                primary_hover: hex(0xa6c8ff),
-                primary_active: hex(0x74a0ec),
-                success: hex(0xa6e3a1),
-                warning: hex(0xf9e2af),
-                danger: hex(0xf38ba8),
-                danger_hover: hex(0xf7a4bc),
-                danger_active: hex(0xd97390),
-                border: hex(0x313244),
-                border_strong: hex(0x45475a),
-                focus_ring: hex(0x89b4fa),
-                caret: hex(0x89b4fa),
-                selection: rgba(137, 180, 250, 0.30),
-                shadow: rgba(0, 0, 0, 0.36),
-            },
-            radii: ThemeRadii {
-                sm: 8.0,
-                md: 10.0,
-                lg: 12.0,
-                xl: 20.0,
-            },
-            typography: ThemeTypography {
-                caption: 12.0,
-                body: 14.0,
-                heading: 18.0,
-            },
+            inner: Rc::new(RefCell::new(ThemeStoreInner {
+                theme: Rc::new(initial),
+                layout_version: 0,
+            })),
+            signal,
         }
     }
 
-    /// Built-in light theme (high-contrast Catppuccin Latte-inspired palette).
-    pub fn light() -> Self {
-        Self {
-            is_dark: false,
-            colors: ThemeColors {
-                backdrop: hex(0xeff1f5),
-                surface: hex(0xffffff),
-                surface_elevated: hex(0xe6e9ef),
-                surface_hover: hex(0xdce0e8),
-                surface_active: hex(0xccd0da),
-                text: hex(0x4c4f69),
-                text_muted: hex(0x6c6f85),
-                text_disabled: hex(0x8c8fa1),
-                on_primary: hex(0xffffff),
-                primary: hex(0x1e66f5),
-                primary_hover: hex(0x3478ff),
-                primary_active: hex(0x1752cc),
-                success: hex(0x40a02b),
-                warning: hex(0xdf8e1d),
-                danger: hex(0xd20f39),
-                danger_hover: hex(0xe52950),
-                danger_active: hex(0xb50c30),
-                border: hex(0xdce0e8),
-                border_strong: hex(0xbcc0cc),
-                focus_ring: hex(0x1e66f5),
-                caret: hex(0x1e66f5),
-                selection: rgba(30, 102, 245, 0.22),
-                shadow: rgba(17, 24, 39, 0.12),
-            },
-            radii: ThemeRadii {
-                sm: 8.0,
-                md: 10.0,
-                lg: 12.0,
-                xl: 20.0,
-            },
-            typography: ThemeTypography {
-                caption: 12.0,
-                body: 14.0,
-                heading: 18.0,
-            },
+    /// Borrow the active [`Theme`] without registering any reactive dependency.
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&Theme) -> R) -> R {
+        let guard = self.inner.borrow();
+        f(&guard.theme)
+    }
+
+    /// Monotonic counter incremented only when layout-affecting theme metrics change.
+    pub(crate) fn layout_version(&self) -> u64 {
+        self.inner.borrow().layout_version
+    }
+
+    /// Reactive read handle for scope-level invalidation and explicit `use_theme()` callers.
+    pub(crate) const fn signal(&self) -> ReadSignal<Theme> {
+        self.signal
+    }
+
+    /// Replace the stored theme and return the classified [`ThemeDiff`].
+    pub(crate) fn apply(&self, next: Theme) -> ThemeDiff {
+        let mut guard = self.inner.borrow_mut();
+        let diff = guard.theme.diff(&next);
+        if diff.is_empty() {
+            return ThemeDiff::NONE;
         }
-    }
-
-    /// Select [`Theme::dark`] when `dark` is `true`, otherwise [`Theme::light`].
-    pub fn for_dark(dark: bool) -> Self {
-        if dark { Self::dark() } else { Self::light() }
-    }
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self::dark()
+        guard.theme = Rc::new(next);
+        if diff.layout {
+            guard.layout_version = guard.layout_version.wrapping_add(1);
+        }
+        diff
     }
 }
 
-// 私有 newtype 隔离上下文 TypeId, 避免与用户自定义的 ReadSignal<Theme>/ReadSignal<bool> 冲突.
-#[derive(Clone, Copy)]
-struct ThemeContext(ReadSignal<Theme>);
+// 私有 newtype 隔离上下文 TypeId, 避免与用户自定义的上下文类型冲突.
+#[derive(Clone)]
+struct ThemeStoreContext(ThemeStore);
 
 #[derive(Clone)]
 struct ThemeControllerContext(ThemeController);
@@ -259,7 +86,29 @@ struct ThemeControllerContext(ThemeController);
 pub(crate) struct DisabledContext(pub(crate) ReadSignal<bool>);
 
 #[derive(Clone, Copy)]
-pub(crate) struct ForegroundContext(pub(crate) ReadSignal<Color>);
+pub(crate) enum ForegroundRole {
+    Button(ButtonVariant),
+}
+
+impl ForegroundRole {
+    pub(crate) fn resolve(self, theme: &Theme) -> Color {
+        match self {
+            Self::Button(variant) => {
+                theme
+                    .components
+                    .button
+                    .resolve(variant, ControlState::Normal)
+                    .foreground
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ForegroundContext(pub(crate) ForegroundRole);
+
+#[derive(Clone, Copy)]
+pub(crate) struct ButtonTextContext(pub(crate) ControlSize);
 
 #[derive(Clone, Copy, Debug)]
 struct ControllerFlags {
@@ -270,10 +119,12 @@ struct ControllerFlags {
 /// Controller handle for updating the active root [`Theme`] and [`ThemeMode`] at runtime.
 ///
 /// Provided automatically on the root scope by [`App`](crate::App) and retrieved anywhere
-/// in the tree via [`use_theme_controller`]. Updating the root theme triggers `PAINT`-only
-/// patches without wrapping the root view in [`theme_provider`] or rebuilding the UI tree.
+/// in the tree via [`use_theme_controller`]. Updating the root theme triggers a single
+/// subtree invalidation (`PAINT`-only for color/shadow switches, `LAYOUT | PAINT` for
+/// typography/spacing changes) without rebuilding the UI tree.
 #[derive(Clone)]
 pub struct ThemeController {
+    store: ThemeStore,
     theme: Signal<Theme>,
     mode: Signal<ThemeMode>,
     flags: Rc<Cell<ControllerFlags>>,
@@ -291,9 +142,12 @@ impl std::fmt::Debug for ThemeController {
 
 impl ThemeController {
     pub(crate) fn new_on_scope(scope: ScopeId) -> Self {
-        let theme = scope.create_signal(Theme::dark());
+        let initial = Theme::dark();
+        let theme = scope.create_signal(initial.clone());
         let mode = scope.create_signal(ThemeMode::Dark);
+        let store = ThemeStore::new(initial, theme.read_only());
         let controller = Self {
+            store: store.clone(),
             theme,
             mode,
             flags: Rc::new(Cell::new(ControllerFlags {
@@ -301,7 +155,7 @@ impl ThemeController {
                 os_is_dark: true,
             })),
         };
-        provide_theme_on_scope(scope, theme.read_only());
+        provide_theme_store_on_scope(scope, store);
         scope.provide_context(ThemeControllerContext(controller.clone()));
         controller
     }
@@ -316,6 +170,23 @@ impl ThemeController {
         self.mode.read_only()
     }
 
+    /// Current root backdrop color used by [`App`](crate::App) as the default window clear color.
+    pub(crate) fn backdrop_color(&self) -> Color {
+        self.store.with(|t| t.colors.backdrop)
+    }
+
+    fn commit_theme(&self, next_mode: ThemeMode, next_theme: Theme) {
+        let diff = self.store.apply(next_theme.clone());
+        batch(|| {
+            let mut mode_sig = self.mode;
+            mode_sig.set_if_changed(next_mode);
+            if !diff.is_empty() {
+                let mut theme_sig = self.theme;
+                theme_sig.set(next_theme);
+            }
+        });
+    }
+
     /// Switch the root theme mode (`Dark`, `Light`, or `System` following OS appearance).
     pub fn set_mode(&self, mode: ThemeMode) {
         let mut flags = self.flags.get();
@@ -326,12 +197,7 @@ impl ThemeController {
             ThemeMode::Light => Theme::light(),
             ThemeMode::System => Theme::for_dark(flags.os_is_dark),
         };
-        batch(|| {
-            let mut mode_sig = self.mode;
-            let mut theme_sig = self.theme;
-            mode_sig.set_if_changed(mode);
-            theme_sig.set_if_changed(next_theme);
-        });
+        self.commit_theme(mode, next_theme);
     }
 
     /// Apply an explicit custom [`Theme`] (disabling automatic OS dark/light overrides).
@@ -344,17 +210,19 @@ impl ThemeController {
         } else {
             ThemeMode::Light
         };
-        batch(|| {
-            let mut mode_sig = self.mode;
-            let mut theme_sig = self.theme;
-            mode_sig.set_if_changed(next_mode);
-            theme_sig.set_if_changed(theme);
-        });
+        self.commit_theme(next_mode, theme);
+    }
+
+    /// Mutate the active root [`Theme`] incrementally via [`Theme::derive`], automatically
+    /// cascading foundation-token edits into derived shadows and component themes.
+    pub fn update(&self, mutate: impl FnOnce(&mut Theme)) {
+        let next = self.store.with(|t| t.derive(mutate));
+        self.set_theme(next);
     }
 
     /// Toggle between the built-in dark and light themes.
     pub fn toggle(&self) {
-        let is_dark = self.theme.with_untracked(|t| t.is_dark);
+        let is_dark = self.store.with(|t| t.is_dark);
         self.set_mode(if is_dark {
             ThemeMode::Light
         } else {
@@ -367,43 +235,55 @@ impl ThemeController {
         flags.os_is_dark = dark;
         self.flags.set(flags);
         if !flags.custom && self.mode.get_untracked() == ThemeMode::System {
-            let mut theme_sig = self.theme;
-            theme_sig.set_if_changed(Theme::for_dark(dark));
+            let next_theme = Theme::for_dark(dark);
+            let diff = self.store.apply(next_theme.clone());
+            if !diff.is_empty() {
+                let mut theme_sig = self.theme;
+                theme_sig.set(next_theme);
+            }
         }
     }
 }
 
-pub(crate) fn use_foreground() -> Option<ReadSignal<Color>> {
+pub(crate) fn use_foreground() -> Option<ForegroundRole> {
     use_context::<ForegroundContext>().map(|ctx| ctx.0)
 }
 
-pub(crate) fn provide_theme_on_scope(scope: ScopeId, theme: ReadSignal<Theme>) {
-    scope.provide_context(ThemeContext(theme));
+pub(crate) fn use_button_text_size() -> Option<ControlSize> {
+    use_context::<ButtonTextContext>().map(|ctx| ctx.0)
+}
+
+fn provide_theme_store_on_scope(scope: ScopeId, store: ThemeStore) {
+    scope.provide_context(ThemeStoreContext(store));
 }
 
 pub(crate) fn ensure_default_theme_on_scope(scope: ScopeId) {
-    if scope.use_context::<ThemeContext>().is_none() {
+    if scope.use_context::<ThemeStoreContext>().is_none() {
         let _ = ThemeController::new_on_scope(scope);
     }
 }
 
-/// Retrieve the nearest active reactive [`Theme`] from the current scope chain.
-///
-/// Inside an [`App`](crate::App) or [`mount_root_view`](crate::engine::mount_root_view)
-/// tree, this returns the root or nearest [`theme_provider`] signal without allocating.
-/// Outside an initialized root theme, it falls back cleanly to [`Theme::dark`].
-pub fn use_theme() -> ReadSignal<Theme> {
-    if let Some(ctx) = use_context::<ThemeContext>() {
+pub(crate) fn use_theme_store() -> ThemeStore {
+    if let Some(ctx) = use_context::<ThemeStoreContext>() {
         return ctx.0;
     }
-    ThemeController::new_on_scope(current_scope()).theme()
+    ThemeController::new_on_scope(current_scope()).store
+}
+
+/// Retrieve the nearest active reactive [`Theme`] from the current scope chain.
+///
+/// For most styling, prefer passing [`ColorToken`] or [`Elevation`] directly to
+/// view modifiers instead of calling `use_theme()` closures. Use `use_theme()`
+/// when reactive logic needs to inspect theme flags (such as `theme.with(|t| t.is_dark)`).
+pub fn use_theme() -> ReadSignal<Theme> {
+    use_theme_store().signal()
 }
 
 /// Retrieve the root [`ThemeController`] provided by [`App`](crate::App) or
 /// [`mount_root_view`](crate::engine::mount_root_view).
 ///
-/// Use this to switch the global theme (`toggle`, `set_mode`, `set_theme`) from any
-/// descendant callback without wrapping the root view in [`theme_provider`].
+/// Use this to switch the global theme (`toggle`, `set_mode`, `set_theme`, `update`)
+/// from any descendant callback without wrapping the root view in [`theme_provider`].
 pub fn use_theme_controller() -> ThemeController {
     if let Some(ctx) = use_context::<ThemeControllerContext>() {
         return ctx.0;
@@ -424,9 +304,9 @@ pub fn use_disabled() -> Option<ReadSignal<bool>> {
 /// without adding any wrapper node to [`UiTree`](opale_core::UiTree).
 ///
 /// `child` is invoked lazily inside the provider's child [`ScopeId`], so calling
-/// [`use_theme`] directly at the top of `child` immediately observes the overridden theme.
-/// Switching a reactive theme updates only subscribed `PAINT` properties with zero
-/// view-tree reconstruction.
+/// [`use_theme`] or using [`ColorToken`]s inside `child` immediately observes the
+/// overridden theme. Static themes allocate zero reactive effects; reactive themes
+/// register a single subtree-level invalidation effect driven by a glitch-free memo.
 pub fn theme_provider<V: View>(
     theme: impl IntoProp<Theme>,
     child: impl FnOnce() -> V + 'static,
@@ -435,6 +315,20 @@ pub fn theme_provider<V: View>(
         theme: theme.into_prop(),
         child,
     }
+}
+
+/// Derive a scoped [`Theme`] override from the nearest enclosing theme by applying
+/// `mutate` via [`Theme::derive`], without adding any wrapper node to
+/// [`UiTree`](opale_core::UiTree).
+///
+/// Descendants automatically inherit parent dark/light hot-swapping while applying
+/// the partial customization (and cascading foundation token edits into component
+/// themes unless customized directly).
+pub fn theme_override<V: View>(
+    mutate: impl Fn(&mut Theme) + 'static,
+    child: impl FnOnce() -> V + 'static,
+) -> impl View {
+    ThemeOverride { mutate, child }
 }
 
 struct ThemeProvider<F> {
@@ -449,14 +343,70 @@ where
 {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
         let child_scope = cx.scope().child();
-        let theme_read = match self.theme {
-            Prop::Static(theme) => child_scope.create_signal(theme).read_only(),
-            Prop::Reactive(getter) => child_scope.create_memo(getter).read_only(),
-        };
+        match self.theme {
+            Prop::Static(theme) => {
+                let signal = child_scope.create_signal(theme.clone()).read_only();
+                let store = ThemeStore::new(theme, signal);
+                provide_theme_store_on_scope(child_scope, store);
+                let child_view = child_scope.run(self.child);
+                cx.mount_in_scope(child_scope, child_view)
+            }
+            Prop::Reactive(getter) => {
+                let memo = child_scope.create_memo(getter);
+                let initial = memo.get_untracked();
+                let store = ThemeStore::new(initial, memo.read_only());
+                provide_theme_store_on_scope(child_scope, store.clone());
 
-        provide_theme_on_scope(child_scope, theme_read);
-        // 零额外 UiTree 节点: 在注入主题后的子作用域内延迟构造并挂载 child, 确保顶层 use_theme() 立即命中.
-        let child_view = child_scope.run(self.child);
-        cx.mount_in_scope(child_scope, child_view)
+                // 零额外 UiTree 节点: 在注入主题后的子作用域内延迟构造并挂载 child.
+                let child_view = child_scope.run(self.child);
+                let child_node = cx.mount_in_scope(child_scope, child_view);
+
+                // 整棵局部主题子树只注册 1 个单点失效 Effect, 取代每控件/每属性订阅.
+                let patches = cx.patches();
+                child_scope.create_effect(move || {
+                    let next = memo.get();
+                    let diff = store.apply(next);
+                    if diff.is_empty() {
+                        return;
+                    }
+                    let dirty = diff_to_dirty(diff);
+                    patches.borrow_mut().invalidate_subtree(child_node, dirty);
+                });
+
+                child_node
+            }
+        }
+    }
+}
+
+struct ThemeOverride<M, F> {
+    mutate: M,
+    child: F,
+}
+
+impl<V, M, F> View for ThemeOverride<M, F>
+where
+    V: View,
+    M: Fn(&mut Theme) + 'static,
+    F: FnOnce() -> V + 'static,
+{
+    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        let parent = use_theme();
+        let mutate = self.mutate;
+        ThemeProvider {
+            theme: Prop::Reactive(Box::new(move || parent.with(|t| t.derive(&mutate)))),
+            child: self.child,
+        }
+        .mount(cx)
+    }
+}
+
+pub(crate) fn diff_to_dirty(diff: ThemeDiff) -> DirtyFlags {
+    if diff.layout {
+        DirtyFlags::LAYOUT | DirtyFlags::PAINT
+    } else if diff.paint {
+        DirtyFlags::PAINT
+    } else {
+        DirtyFlags::NONE
     }
 }

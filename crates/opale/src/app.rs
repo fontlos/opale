@@ -67,6 +67,7 @@ struct AppRunner<R> {
     engine: Engine,
     renderer: R,
     surfaces: HashMap<WindowId, SurfaceId>,
+    transparent_window: bool,
 }
 
 impl<R> AppRunner<R> {
@@ -90,6 +91,7 @@ impl<R> AppRunner<R> {
             engine: Engine::new(),
             renderer,
             surfaces: HashMap::new(),
+            transparent_window: false,
         }
     }
 
@@ -104,6 +106,7 @@ impl<R> AppRunner<R> {
             engine: self.engine,
             renderer,
             surfaces: HashMap::new(),
+            transparent_window: self.transparent_window,
         }
     }
 
@@ -226,9 +229,11 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
             return Ok(());
         };
         // 按需将本帧排版首次命中的字体上传到渲染器, 再提交渲染.
+        // 非透明窗口自动以根主题 backdrop 作为清屏底色, 无需在每个根视图手写背景容器.
         sync_pending_fonts(&self.text, &mut self.renderer)?;
 
-        let frame = Frame::new(scene, None, viewport.scale_factor(), None);
+        let clear = (!self.transparent_window).then(|| self.theme_controller.backdrop_color());
+        let frame = Frame::new(scene, None, viewport.scale_factor(), clear);
         self.renderer
             .render(RenderTarget::Window(surface), &frame)?;
         self.renderer.present(surface)?;
@@ -334,6 +339,7 @@ impl<H: Host, R: Renderer> App<H, R> {
         self.runner
             .window_patches
             .insert(INITIAL_WINDOW_ID, patches);
+        self.runner.transparent_window = self.window.transparent();
         self.runner.initial_tree = Some(tree);
         self.host.run(self.window, self.runner)
     }
@@ -341,6 +347,7 @@ impl<H: Host, R: Renderer> App<H, R> {
     /// Run the configured [`Host`] event loop with a low-level prebuilt [`UiTree`]
     /// for the initial window.
     pub fn run_tree(mut self, tree: UiTree) -> Result<(), Box<dyn Error>> {
+        self.runner.transparent_window = self.window.transparent();
         self.runner.initial_tree = Some(tree);
         self.host.run(self.window, self.runner)
     }
@@ -591,9 +598,10 @@ mod tests {
             frames_rendered: AtomicUsize,
             frames_presented: AtomicUsize,
             last_scene_ops: AtomicUsize,
+            last_clear: RefCell<Option<Color>>,
         }
 
-        struct RecordingRenderer(Arc<RenderCounters>);
+        struct RecordingRenderer(Rc<RenderCounters>);
         impl Renderer for RecordingRenderer {
             fn create_surface(
                 &mut self,
@@ -663,6 +671,7 @@ mod tests {
                 self.0
                     .last_scene_ops
                     .store(frame.scene.ops().len(), Ordering::SeqCst);
+                *self.0.last_clear.borrow_mut() = frame.clear;
                 Ok(())
             }
 
@@ -714,14 +723,14 @@ mod tests {
             }
         }
 
-        // 1. 静态泛型插拔 (零虚表开销): 自定义 Host + 自定义 Renderer.
-        let counters = Arc::new(RenderCounters::default());
+        // 1. 静态泛型插拔 (零虚表开销): 自定义 Host + 自定义 Renderer, 默认携带主题 backdrop 清屏色.
+        let counters = Rc::new(RenderCounters::default());
         let seen_title = Rc::new(RefCell::new(String::new()));
         App::with_backend(
             ScriptedHost {
                 seen_title: Rc::clone(&seen_title),
             },
-            RecordingRenderer(Arc::clone(&counters)),
+            RecordingRenderer(Rc::clone(&counters)),
         )
         .with_window(WindowDescriptor::new().with_title("Custom Backend"))
         .run(|| rect().size(80.0, 40.0).background(Color::WHITE))
@@ -734,12 +743,17 @@ mod tests {
         assert_eq!(counters.frames_rendered.load(Ordering::SeqCst), 2);
         assert_eq!(counters.frames_presented.load(Ordering::SeqCst), 2);
         assert!(counters.last_scene_ops.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            *counters.last_clear.borrow(),
+            Some(Theme::dark().colors.backdrop)
+        );
 
-        // 2. 动态分发回退: Box<dyn Renderer> 与 with_host / with_renderer 链式替换.
-        let boxed_counters = Arc::new(RenderCounters::default());
+        // 2. 透明窗口跳过主题 backdrop 清屏 (clear = None), 动态 Box<dyn Renderer> 正常转发.
+        let boxed_counters = Rc::new(RenderCounters::default());
         let boxed_renderer: Box<dyn Renderer> =
-            Box::new(RecordingRenderer(Arc::clone(&boxed_counters)));
+            Box::new(RecordingRenderer(Rc::clone(&boxed_counters)));
         App::new()
+            .with_window(WindowDescriptor::new().with_transparent(true))
             .with_host(ScriptedHost {
                 seen_title: Rc::new(RefCell::new(String::new())),
             })
@@ -747,6 +761,7 @@ mod tests {
             .run(|| rect().size(20.0, 20.0).background(Color::BLACK))
             .unwrap();
         assert_eq!(boxed_counters.frames_presented.load(Ordering::SeqCst), 2);
+        assert_eq!(*boxed_counters.last_clear.borrow(), None);
 
         // 3. NoopRenderer 默认可用于纯无头事件测试.
         let noop_host = ScriptedHost {

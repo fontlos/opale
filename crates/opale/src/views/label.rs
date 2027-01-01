@@ -8,19 +8,70 @@ use opale_core::layout::BoxConstraints;
 use opale_core::tree::DirtyFlags;
 use opale_core::widget::{LayoutCx, PaintCx, Widget};
 use opale_reactive::untracked;
-use opale_scene::{Color, Point, Rect, Size};
+use opale_scene::{Point, Rect, Size};
 use opale_text::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextLayout, TextStyle};
+use opale_theme::{ColorSpec, ColorToken, ControlSize, TextRole, Theme};
 
 use crate::mount::{MountCx, SharedTextSystem, View};
-use crate::prop::{IntoProp, Prop};
-use crate::theme::{use_disabled, use_foreground, use_theme};
+use crate::prop::{IntoColorProp, IntoProp, Prop};
+use crate::theme::{
+    ForegroundRole, ThemeStore, use_button_text_size, use_foreground, use_theme_store,
+};
+
+struct LabelTypographyOverrides {
+    role: TextRole,
+    font_size: Option<f32>,
+    weight: Option<FontWeight>,
+    font_style: FontStyle,
+    family: Option<FontFamily>,
+    line_height: Option<LineHeight>,
+    align: TextAlign,
+    letter_spacing: f32,
+    button_size: Option<ControlSize>,
+}
+
+impl LabelTypographyOverrides {
+    fn resolve(&self, theme: &Theme) -> TextStyle {
+        let role_spec = theme.typography.role(self.role);
+        let btn_spec = self
+            .button_size
+            .map(|sz| theme.components.button.size_style(sz));
+
+        let font_size = self
+            .font_size
+            .or_else(|| btn_spec.map(|b| b.font_size))
+            .unwrap_or(role_spec.font_size);
+        let weight = self
+            .weight
+            .or_else(|| btn_spec.map(|b| b.font_weight))
+            .unwrap_or(role_spec.weight);
+        let family = self
+            .family
+            .clone()
+            .unwrap_or_else(|| theme.typography.font_family.clone());
+        let line_height = self.line_height.unwrap_or(role_spec.line_height);
+
+        TextStyle::default()
+            .with_family(family)
+            .with_font_size(font_size)
+            .with_weight(weight)
+            .with_style(self.font_style)
+            .with_line_height(line_height)
+            .with_align(self.align)
+            .with_letter_spacing(self.letter_spacing)
+    }
+}
 
 /// Internal retained widget backing declarative [`Label`].
 pub(super) struct LabelWidget {
     text_system: SharedTextSystem,
+    theme: ThemeStore,
     text: String,
+    typo: LabelTypographyOverrides,
     style: TextStyle,
-    color: Color,
+    cached_theme_layout_version: u64,
+    color: Option<ColorSpec>,
+    inherited_foreground: Option<ForegroundRole>,
     wrap: bool,
     cached_max_width: Option<f32>,
     cached_layout: Option<TextLayout>,
@@ -31,16 +82,24 @@ pub(super) struct LabelWidget {
 impl LabelWidget {
     fn new(
         text_system: SharedTextSystem,
+        theme: ThemeStore,
         text: String,
-        style: TextStyle,
-        color: Color,
+        typo: LabelTypographyOverrides,
+        color: Option<ColorSpec>,
+        inherited_foreground: Option<ForegroundRole>,
         wrap: bool,
     ) -> Self {
+        let style = theme.with(|t| typo.resolve(t));
+        let cached_theme_layout_version = theme.layout_version();
         Self {
             text_system,
+            theme,
             text,
+            typo,
             style,
+            cached_theme_layout_version,
             color,
+            inherited_foreground,
             wrap,
             cached_max_width: None,
             cached_layout: None,
@@ -62,15 +121,29 @@ impl LabelWidget {
         } else {
             14.0
         };
+        self.typo.font_size = Some(next);
         if self.style.font_size != next {
             self.style.font_size = next;
             self.cached_layout = None;
         }
     }
 
-    fn set_color(&mut self, color: Color) {
+    fn set_color(&mut self, color: ColorSpec) {
         // 仅修改颜色不清空 cached_layout, 配合 PAINT 脏位完全跳过布局与文本塑形.
-        self.color = color;
+        self.color = Some(color);
+    }
+
+    fn sync_themed_typography(&mut self) {
+        let version = self.theme.layout_version();
+        if self.cached_theme_layout_version == version {
+            return;
+        }
+        self.cached_theme_layout_version = version;
+        let next = self.theme.with(|t| self.typo.resolve(t));
+        if self.style != next {
+            self.style = next;
+            self.cached_layout = None;
+        }
     }
 
     #[cfg(test)]
@@ -81,6 +154,7 @@ impl LabelWidget {
 
 impl Widget for LabelWidget {
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+        self.sync_themed_typography();
         let max_width = if self.wrap && bc.max().width.is_finite() {
             Some(bc.max().width.max(0.0) as f32)
         } else {
@@ -118,7 +192,23 @@ impl Widget for LabelWidget {
 
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         if let Some(layout) = &self.cached_layout {
-            layout.paint(cx.scene(), Point::ZERO, self.color);
+            let color = match self.color {
+                Some(ColorSpec::Fixed(fixed)) => fixed,
+                Some(spec) => self.theme.with(|t| spec.resolve(&t.colors)),
+                None => {
+                    let is_disabled = cx.is_disabled();
+                    self.theme.with(|t| {
+                        if is_disabled {
+                            t.colors.text_disabled
+                        } else if let Some(fg) = self.inherited_foreground {
+                            fg.resolve(t)
+                        } else {
+                            t.colors.text
+                        }
+                    })
+                }
+            };
+            layout.paint(cx.scene(), Point::ZERO, color);
         }
     }
 
@@ -132,50 +222,100 @@ impl Widget for LabelWidget {
     }
 }
 
-/// Declarative text label view supporting reactive text, typography, wrapping, and color.
+/// Declarative text label view supporting reactive text, semantic [`TextRole`]s,
+/// typography overrides, wrapping, and zero-effect theme colors.
 ///
 /// Updating text or typography invalidates `LAYOUT | PAINT` (re-shaping the text),
-/// while updating `.color(...)` invalidates only `PAINT` and replays cached glyph runs
-/// without re-shaping or re-laying out the tree.
+/// while updating `.color(...)` or switching dark/light themes invalidates only
+/// `PAINT` and replays cached glyph runs without re-shaping.
 pub struct Label {
     text: Prop<String>,
-    font_size: Prop<f32>,
-    color: Option<Prop<Color>>,
-    style: TextStyle,
+    role: TextRole,
+    font_size: Option<Prop<f32>>,
+    weight: Option<FontWeight>,
+    font_style: FontStyle,
+    family: Option<FontFamily>,
+    line_height: Option<LineHeight>,
+    align: TextAlign,
+    letter_spacing: f32,
+    color: Option<Prop<ColorSpec>>,
     wrap: bool,
 }
 
 /// Create a declarative [`Label`] displaying static or reactive text.
 ///
-/// Unless overridden via [`.color(...)`](Label::color), text color automatically
-/// follows the active [`Theme`](crate::style::Theme) and [`use_disabled`](crate::style::use_disabled).
+/// Unless explicitly overridden, font metrics follow the active [`Theme`] (and any
+/// enclosing [`Button`](super::Button)'s [`ControlSize`]), while color automatically
+/// follows `disabled` state, enclosing button foreground, and `theme.colors.text`
+/// with zero per-label reactive theme effects.
 pub fn label(text: impl IntoProp<String>) -> Label {
-    let style = TextStyle::default();
     Label {
         text: text.into_prop(),
-        font_size: Prop::Static(style.font_size),
+        role: TextRole::Body,
+        font_size: None,
+        weight: None,
+        font_style: FontStyle::Normal,
+        family: None,
+        line_height: None,
+        align: TextAlign::Start,
+        letter_spacing: 0.0,
         color: None,
-        style,
         wrap: true,
     }
 }
 
 impl Label {
-    /// Set the text foreground color (static or reactive; updates only `PAINT`).
-    pub fn color(mut self, color: impl IntoProp<Color>) -> Self {
-        self.color = Some(color.into_prop());
+    /// Select a semantic [`TextRole`] resolved from `theme.typography`.
+    pub const fn role(mut self, role: TextRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Convenience shortcut for [`TextRole::Caption`].
+    pub const fn caption(self) -> Self {
+        self.role(TextRole::Caption)
+    }
+
+    /// Convenience shortcut for [`TextRole::Body`].
+    pub const fn body(self) -> Self {
+        self.role(TextRole::Body)
+    }
+
+    /// Convenience shortcut for [`TextRole::BodyStrong`].
+    pub const fn body_strong(self) -> Self {
+        self.role(TextRole::BodyStrong)
+    }
+
+    /// Convenience shortcut for [`TextRole::Subtitle`].
+    pub const fn subtitle(self) -> Self {
+        self.role(TextRole::Subtitle)
+    }
+
+    /// Convenience shortcut for [`TextRole::Heading`].
+    pub const fn heading(self) -> Self {
+        self.role(TextRole::Heading)
+    }
+
+    /// Style this label with the muted secondary text token ([`ColorToken::TextMuted`]).
+    pub fn muted(self) -> Self {
+        self.color(ColorToken::TextMuted)
+    }
+
+    /// Set the text foreground color (`Color`, [`ColorToken`], [`ColorSpec`], or reactive; updates only `PAINT`).
+    pub fn color(mut self, color: impl IntoColorProp) -> Self {
+        self.color = Some(color.into_color_prop());
         self
     }
 
     /// Set the font size in logical pixels (static or reactive; updates `LAYOUT | PAINT`).
     pub fn font_size(mut self, size: impl IntoProp<f32>) -> Self {
-        self.font_size = size.into_prop();
+        self.font_size = Some(size.into_prop());
         self
     }
 
     /// Set the font weight (`FontWeight::NORMAL`, `FontWeight::BOLD`, etc.).
     pub const fn weight(mut self, weight: FontWeight) -> Self {
-        self.style.weight = weight;
+        self.weight = Some(weight);
         self
     }
 
@@ -196,7 +336,7 @@ impl Label {
 
     /// Set the font slant style (`Normal`, `Italic`, `Oblique`).
     pub const fn font_style(mut self, style: FontStyle) -> Self {
-        self.style.style = style;
+        self.font_style = style;
         self
     }
 
@@ -207,7 +347,7 @@ impl Label {
 
     /// Set the primary font family.
     pub fn family(mut self, family: FontFamily) -> Self {
-        self.style.family = family;
+        self.family = Some(family);
         self
     }
 
@@ -218,19 +358,19 @@ impl Label {
 
     /// Set line height (`LineHeight::Multiple` or `LineHeight::Px`).
     pub const fn line_height(mut self, line_height: LineHeight) -> Self {
-        self.style.line_height = line_height;
+        self.line_height = Some(line_height);
         self
     }
 
     /// Set horizontal paragraph alignment (`Start`, `Center`, `End`).
     pub const fn align(mut self, align: TextAlign) -> Self {
-        self.style.align = align;
+        self.align = align;
         self
     }
 
     /// Set extra inter-character letter spacing in logical pixels.
     pub fn letter_spacing(mut self, spacing: f32) -> Self {
-        self.style = self.style.with_letter_spacing(spacing);
+        self.letter_spacing = if spacing.is_finite() { spacing } else { 0.0 };
         self
     }
 
@@ -248,41 +388,48 @@ impl Label {
 
 impl View for Label {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let mut style = self.style;
         let initial_text = match &self.text {
             Prop::Static(text) => text.clone(),
             Prop::Reactive(getter) => untracked(getter),
         };
         let initial_font_size = match &self.font_size {
-            Prop::Static(size) => *size,
-            Prop::Reactive(getter) => untracked(getter),
+            Some(Prop::Static(size)) => Some(*size),
+            Some(Prop::Reactive(getter)) => Some(untracked(getter)),
+            None => None,
         };
-        style = style.with_font_size(initial_font_size);
-
-        let theme = use_theme();
-        let disabled = use_disabled();
-        let fg_override = use_foreground();
-        let resolve_themed_color = move || {
-            if disabled.is_some_and(|d| d.get()) {
-                theme.with(|t| t.colors.text_disabled)
-            } else if let Some(fg) = fg_override {
-                fg.get()
-            } else {
-                theme.with(|t| t.colors.text)
-            }
-        };
-
         let initial_color = match &self.color {
-            Some(Prop::Static(color)) => *color,
-            Some(Prop::Reactive(getter)) => untracked(getter),
-            None => untracked(resolve_themed_color),
+            Some(Prop::Static(spec)) => Some(*spec),
+            Some(Prop::Reactive(getter)) => Some(untracked(getter)),
+            None => None,
+        };
+
+        let theme = use_theme_store();
+        let inherited_foreground = use_foreground();
+        let button_size = if self.role == TextRole::Body {
+            use_button_text_size()
+        } else {
+            None
+        };
+
+        let typo = LabelTypographyOverrides {
+            role: self.role,
+            font_size: initial_font_size,
+            weight: self.weight,
+            font_style: self.font_style,
+            family: self.family,
+            line_height: self.line_height,
+            align: self.align,
+            letter_spacing: self.letter_spacing,
+            button_size,
         };
 
         let widget = LabelWidget::new(
             cx.text_system(),
+            theme,
             initial_text.clone(),
-            style,
+            typo,
             initial_color,
+            inherited_foreground,
             self.wrap,
         );
         let node = cx.create_node(widget);
@@ -313,40 +460,20 @@ impl View for Label {
             });
         }
 
-        if let Prop::Reactive(getter) = self.font_size {
-            cx.bind_layout_with_initial(
-                node,
-                initial_font_size,
-                getter,
-                |w: &mut LabelWidget, size| {
-                    w.set_font_size(size);
-                },
-            );
+        if let Some(Prop::Reactive(getter)) = self.font_size
+            && let Some(initial) = initial_font_size
+        {
+            cx.bind_layout_with_initial(node, initial, getter, |w: &mut LabelWidget, size| {
+                w.set_font_size(size);
+            });
         }
 
-        match self.color {
-            Some(Prop::Static(_)) => {}
-            Some(Prop::Reactive(getter)) => {
-                cx.bind_paint_with_initial(
-                    node,
-                    initial_color,
-                    getter,
-                    |w: &mut LabelWidget, color| {
-                        w.set_color(color);
-                    },
-                );
-            }
-            None => {
-                // 未显式指定颜色时自动跟随 Theme / Disabled / 按钮前景色变化, 仅标 PAINT 且跳过挂载首帧冗余补丁.
-                cx.bind_paint_with_initial(
-                    node,
-                    initial_color,
-                    resolve_themed_color,
-                    |w: &mut LabelWidget, color| {
-                        w.set_color(color);
-                    },
-                );
-            }
+        if let Some(Prop::Reactive(getter)) = self.color
+            && let Some(initial) = initial_color
+        {
+            cx.bind_paint_with_initial(node, initial, getter, |w: &mut LabelWidget, color| {
+                w.set_color(color);
+            });
         }
 
         node

@@ -1,4 +1,5 @@
-//! Single-line editable declarative [`TextInput`] view with keyboard and IME support.
+//! Single-line editable declarative [`TextInput`] view with keyboard, IME support,
+//! and zero-effect [`TextInputTheme`](crate::style::TextInputTheme) resolution.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -16,33 +17,18 @@ use opale_platform::command::CursorIcon;
 use opale_platform::event::{
     ElementState, ImeEvent, KeyEvent, LogicalKey, NamedKey, PointerButton,
 };
-use opale_reactive::{Signal, untracked};
-use opale_scene::color::Color;
+use opale_reactive::Signal;
 use opale_scene::{Point, Rect, Size};
 use opale_text::{FontFamily, FontWeight, TextAlign, TextLayout, TextStyle};
+use opale_theme::{ColorSpec, ControlSize, Theme};
 
 use super::styled::{paint_rounded_box, sanitize_non_negative};
-
 use crate::mount::{MountCx, SharedTextSystem, View};
-use crate::theme::{Theme, use_disabled, use_theme};
+use crate::theme::{ThemeStore, use_theme_store};
 
-const CARET_WIDTH: f64 = 1.5;
-const DEFAULT_INPUT_WIDTH: f64 = 240.0;
 const SCROLL_MARGIN: f64 = 2.0;
 
 type TextCallback = Box<dyn FnMut(&str)>;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct TextInputPalette {
-    disabled: bool,
-    color: Color,
-    placeholder_color: Color,
-    caret_color: Color,
-    background: Color,
-    border: (f64, Color),
-    focus_border: (f64, Color),
-    rounded: f64,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PreeditState {
@@ -50,9 +36,47 @@ struct PreeditState {
     cursor: Option<(usize, usize)>,
 }
 
+#[derive(Clone, Default)]
+struct InputOverrides {
+    color: Option<ColorSpec>,
+    placeholder_color: Option<ColorSpec>,
+    caret_color: Option<ColorSpec>,
+    background: Option<ColorSpec>,
+    border: Option<(f64, ColorSpec)>,
+    focus_border: Option<(f64, ColorSpec)>,
+    rounded: Option<f64>,
+    padding: Option<EdgeInsets>,
+    width: Option<f64>,
+    height: Option<f64>,
+    font_size: Option<f32>,
+    family: Option<FontFamily>,
+    weight: Option<FontWeight>,
+}
+
+impl InputOverrides {
+    fn resolve_text_style(&self, theme: &Theme, size: ControlSize) -> TextStyle {
+        let size_style = theme.components.text_input.size_style(size);
+        let family = self
+            .family
+            .clone()
+            .unwrap_or_else(|| theme.typography.font_family.clone());
+        let font_size = self.font_size.unwrap_or(size_style.font_size);
+        let weight = self.weight.unwrap_or(FontWeight::NORMAL);
+
+        TextStyle::default()
+            .with_align(TextAlign::Start)
+            .with_family(family)
+            .with_font_size(font_size)
+            .with_weight(weight)
+    }
+}
+
 /// Internal retained widget backing declarative [`TextInput`].
 pub(super) struct TextInputWidget {
     text_system: SharedTextSystem,
+    theme: ThemeStore,
+    control_size: ControlSize,
+    overrides: InputOverrides,
     value: Signal<String>,
     synced_text: Rc<RefCell<String>>,
     text: String,
@@ -62,10 +86,7 @@ pub(super) struct TextInputWidget {
     focused: bool,
     scroll_x: f64,
     style: TextStyle,
-    palette: TextInputPalette,
-    padding: EdgeInsets,
-    width: Option<f64>,
-    height: Option<f64>,
+    cached_theme_layout_version: u64,
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
     display_layout: Option<TextLayout>,
@@ -74,23 +95,60 @@ pub(super) struct TextInputWidget {
 }
 
 impl TextInputWidget {
+    fn effective_padding(&self) -> EdgeInsets {
+        self.overrides.padding.unwrap_or_else(|| {
+            self.theme.with(|t| {
+                t.components
+                    .text_input
+                    .size_style(self.control_size)
+                    .padding
+            })
+        })
+    }
+
+    fn effective_caret_width(&self) -> f64 {
+        self.theme.with(|t| t.components.text_input.caret_width)
+    }
+
+    fn sync_themed_typography(&mut self) {
+        let version = self.theme.layout_version();
+        if self.cached_theme_layout_version == version {
+            return;
+        }
+        self.cached_theme_layout_version = version;
+        let next = self
+            .theme
+            .with(|t| self.overrides.resolve_text_style(t, self.control_size));
+        if self.style != next {
+            self.style = next;
+            self.display_layout = None;
+        }
+    }
+
     fn is_showing_placeholder(&self) -> bool {
         self.text.is_empty() && !self.has_active_preedit()
     }
 
     fn desired_height(&self) -> f64 {
+        let (padding, min_height) = self.theme.with(|t| {
+            let sz = t.components.text_input.size_style(self.control_size);
+            (self.overrides.padding.unwrap_or(sz.padding), sz.min_height)
+        });
         let line_h = self
             .display_layout
             .as_ref()
             .map_or(f64::from(self.style.font_size), |l| {
                 l.height().max(l.fallback_line_height())
             });
-        self.height.unwrap_or(line_h + self.padding.vertical())
+        self.overrides
+            .height
+            .unwrap_or_else(|| (line_h + padding.vertical()).max(min_height))
     }
 
     // 单行输入在固定高度或行高未变化时仅标 PAINT, 跳过整树重排.
     fn text_change_dirty_flags(&self) -> DirtyFlags {
-        if self.height.is_some() || (self.desired_height() - self.last_desired_height).abs() < 1e-3
+        if self.overrides.height.is_some()
+            || (self.desired_height() - self.last_desired_height).abs() < 1e-3
         {
             DirtyFlags::PAINT
         } else {
@@ -137,6 +195,7 @@ impl TextInputWidget {
     }
 
     fn ensure_layout(&mut self) {
+        self.sync_themed_typography();
         if self.display_layout.is_some() {
             return;
         }
@@ -154,15 +213,16 @@ impl TextInputWidget {
     }
 
     fn caret_rect_in_text_space(&self) -> Rect {
+        let caret_width = self.effective_caret_width();
         let Some(layout) = &self.display_layout else {
-            return Rect::new(0.0, 0.0, CARET_WIDTH, f64::from(self.style.font_size));
+            return Rect::new(0.0, 0.0, caret_width, f64::from(self.style.font_size));
         };
         if self.is_showing_placeholder() {
             let line_h = layout.height().max(layout.fallback_line_height());
-            return Rect::new(0.0, 0.0, CARET_WIDTH, line_h);
+            return Rect::new(0.0, 0.0, caret_width, line_h);
         }
         let (_, _, display_caret) = self.composed_display();
-        layout.caret_rect(display_caret, CARET_WIDTH)
+        layout.caret_rect(display_caret, caret_width)
     }
 
     fn update_scroll(&mut self, inner_width: f64) {
@@ -170,6 +230,7 @@ impl TextInputWidget {
             self.scroll_x = 0.0;
             return;
         }
+        let caret_width = self.effective_caret_width();
         let caret_rect = self.caret_rect_in_text_space();
         if caret_rect.x1 > self.scroll_x + inner_width {
             self.scroll_x = (caret_rect.x1 - inner_width + SCROLL_MARGIN).max(0.0);
@@ -178,7 +239,7 @@ impl TextInputWidget {
         }
 
         let text_width = self.display_layout.as_ref().map_or(0.0, TextLayout::width);
-        let max_scroll = (text_width + CARET_WIDTH + SCROLL_MARGIN - inner_width).max(0.0);
+        let max_scroll = (text_width + caret_width + SCROLL_MARGIN - inner_width).max(0.0);
         self.scroll_x = self.scroll_x.min(max_scroll);
     }
 
@@ -194,18 +255,19 @@ impl TextInputWidget {
 
     fn emit_ime_area(&mut self, cx: &mut EventCx<'_>) {
         self.ensure_layout();
+        let padding = self.effective_padding();
         let bounds = cx.bounds();
-        let inner_width = (bounds.width() - self.padding.horizontal()).max(0.0);
-        let inner_height = (bounds.height() - self.padding.vertical()).max(0.0);
+        let inner_width = (bounds.width() - padding.horizontal()).max(0.0);
+        let inner_height = (bounds.height() - padding.vertical()).max(0.0);
         self.last_inner_width = inner_width;
         self.update_scroll(inner_width);
 
         let caret = self.caret_rect_in_text_space();
-        let origin_x = bounds.x0 + self.padding.left - self.scroll_x;
-        let origin_y = bounds.y0 + self.padding.top + self.text_vertical_offset(inner_height);
+        let origin_x = bounds.x0 + padding.left - self.scroll_x;
+        let origin_y = bounds.y0 + padding.top + self.text_vertical_offset(inner_height);
 
-        let min_x = bounds.x0 + self.padding.left;
-        let max_x = (bounds.x1 - self.padding.right).max(min_x);
+        let min_x = bounds.x0 + padding.left;
+        let max_x = (bounds.x1 - padding.right).max(min_x);
         let x0 = (origin_x + caret.x0).clamp(min_x, max_x);
         let y0 = origin_y + caret.y0;
         let area = Rect::new(
@@ -249,7 +311,7 @@ impl TextInputWidget {
         if key.state != ElementState::Pressed {
             return;
         }
-        // Tab 交由 UiTree 焦点遍历处理, 组合快捷键留待 M4/M5 选区与剪贴板扩展.
+        // Tab 交由 UiTree 焦点遍历处理, 组合快捷键留待 M5 选区与剪贴板扩展.
         if key.logical_key == LogicalKey::Named(NamedKey::Tab) {
             return;
         }
@@ -383,12 +445,16 @@ impl TextInputWidget {
 impl Widget for TextInputWidget {
     fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
         self.ensure_layout();
-        let desired_w = self.width.unwrap_or(DEFAULT_INPUT_WIDTH);
+        let padding = self.effective_padding();
+        let desired_w = self
+            .overrides
+            .width
+            .unwrap_or_else(|| self.theme.with(|t| t.components.text_input.default_width));
         let desired_h = self.desired_height();
         self.last_desired_height = desired_h;
         let size = bc.constrain(Size::new(desired_w, desired_h));
 
-        self.last_inner_width = (size.width - self.padding.horizontal()).max(0.0);
+        self.last_inner_width = (size.width - padding.horizontal()).max(0.0);
         self.update_scroll(self.last_inner_width);
         size
     }
@@ -396,26 +462,79 @@ impl Widget for TextInputWidget {
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         self.ensure_layout();
         let bounds = cx.bounds();
-        let show_focused = self.focused && !self.palette.disabled;
-        let border = if show_focused {
-            self.palette.focus_border
-        } else {
-            self.palette.border
-        };
+        let is_disabled = cx.is_disabled();
+        let show_focused = self.focused && !is_disabled;
+        let padding = self.effective_padding();
+
+        let (rounded, background, border, text_color, placeholder_color, caret_color) =
+            self.theme.with(|t| {
+                let ti = &t.components.text_input;
+                let sz = ti.size_style(self.control_size);
+                let rounded = self.overrides.rounded.unwrap_or(sz.radius);
+                let background = if is_disabled {
+                    self.overrides
+                        .background
+                        .map_or(ti.background_disabled, |c| {
+                            c.resolve(&t.colors).with_alpha(0.55)
+                        })
+                } else {
+                    self.overrides
+                        .background
+                        .map_or(ti.background, |c| c.resolve(&t.colors))
+                };
+                let border = if show_focused {
+                    self.overrides
+                        .focus_border
+                        .map_or(ti.focus_border, |(w, c)| (w, c.resolve(&t.colors)))
+                } else if is_disabled {
+                    ti.border_disabled
+                } else {
+                    self.overrides
+                        .border
+                        .map_or(ti.border, |(w, c)| (w, c.resolve(&t.colors)))
+                };
+                let text_color = if is_disabled {
+                    ti.text_disabled
+                } else {
+                    self.overrides
+                        .color
+                        .map_or(ti.text, |c| c.resolve(&t.colors))
+                };
+                let placeholder_color = if is_disabled {
+                    ti.text_disabled
+                } else {
+                    self.overrides
+                        .placeholder_color
+                        .map_or(ti.placeholder, |c| c.resolve(&t.colors))
+                };
+                let caret_color = self
+                    .overrides
+                    .caret_color
+                    .map_or(ti.caret, |c| c.resolve(&t.colors));
+                (
+                    rounded,
+                    background,
+                    border,
+                    text_color,
+                    placeholder_color,
+                    caret_color,
+                )
+            });
+
         paint_rounded_box(
             cx.scene(),
             bounds,
-            self.palette.rounded,
+            rounded,
             None,
-            Some(self.palette.background),
+            Some(background),
             Some(border),
         );
 
         let inner = Rect::new(
-            bounds.x0 + self.padding.left,
-            bounds.y0 + self.padding.top,
-            (bounds.x1 - self.padding.right).max(bounds.x0 + self.padding.left),
-            (bounds.y1 - self.padding.bottom).max(bounds.y0 + self.padding.top),
+            bounds.x0 + padding.left,
+            bounds.y0 + padding.top,
+            (bounds.x1 - padding.right).max(bounds.x0 + padding.left),
+            (bounds.y1 - padding.bottom).max(bounds.y0 + padding.top),
         );
         if inner.width() <= 0.0 || inner.height() <= 0.0 {
             return;
@@ -431,9 +550,9 @@ impl Widget for TextInputWidget {
         cx.scene().push_clip_rect(inner);
         if let Some(layout) = &self.display_layout {
             let brush_color = if self.is_showing_placeholder() {
-                self.palette.placeholder_color
+                placeholder_color
             } else {
-                self.palette.color
+                text_color
             };
             layout.paint(cx.scene(), text_origin, brush_color);
 
@@ -446,7 +565,7 @@ impl Widget for TextInputWidget {
                         text_origin.x + seg.x1,
                         text_origin.y + seg.y1,
                     );
-                    cx.scene().fill_rect(underline, self.palette.caret_color);
+                    cx.scene().fill_rect(underline, caret_color);
                 }
             }
         }
@@ -458,7 +577,7 @@ impl Widget for TextInputWidget {
                 text_origin.x + caret_rect.x1,
                 text_origin.y + caret_rect.y1,
             );
-            cx.scene().fill_rect(draw_caret, self.palette.caret_color);
+            cx.scene().fill_rect(draw_caret, caret_color);
         }
         cx.scene().pop_layer();
     }
@@ -492,11 +611,12 @@ impl Widget for TextInputWidget {
                     self.display_layout = None;
                 }
                 self.ensure_layout();
+                let padding = self.effective_padding();
                 let local = cx.to_local(*position);
-                let inner_height = (cx.bounds().height() - self.padding.vertical()).max(0.0);
+                let inner_height = (cx.bounds().height() - padding.vertical()).max(0.0);
                 let text_pt = Point::new(
-                    local.x - self.padding.left + self.scroll_x,
-                    local.y - self.padding.top - self.text_vertical_offset(inner_height),
+                    local.x - padding.left + self.scroll_x,
+                    local.y - padding.top - self.text_vertical_offset(inner_height),
                 );
                 if self.text.is_empty() {
                     self.caret = 0;
@@ -559,30 +679,16 @@ impl Widget for TextInputWidget {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct InputOverrides {
-    color: Option<Color>,
-    placeholder_color: Option<Color>,
-    caret_color: Option<Color>,
-    background: Option<Color>,
-    border: Option<(f64, Color)>,
-    focus_border: Option<(f64, Color)>,
-    rounded: Option<f64>,
-}
-
 /// Declarative single-line editable text input bound directly to a writable [`Signal<String>`].
 ///
 /// Supports pointer caret placement, keyboard editing (`Backspace`, `Delete`,
 /// `ArrowLeft`, `ArrowRight`, `Home`, `End`, `Enter`), horizontal scroll clipping,
-/// and full IME composition (`Preedit` / `Commit` / `SetImeAllowed` / `SetImeArea`).
+/// semantic [`ControlSize`]s, and full IME composition with zero theme effects.
 pub struct TextInput {
     value: Signal<String>,
     placeholder: String,
-    style: TextStyle,
+    control_size: ControlSize,
     overrides: InputOverrides,
-    padding: EdgeInsets,
-    width: Option<f64>,
-    height: Option<f64>,
     aria_label: Option<String>,
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
@@ -590,17 +696,14 @@ pub struct TextInput {
 
 /// Create a single-line [`TextInput`] bound two-way to `value`.
 ///
-/// Colors and corner radius follow the active [`Theme`] and [`use_disabled`](crate::style::use_disabled)
-/// automatically unless explicitly overridden.
+/// Colors, padding, min-height, font size, and corner radius follow `theme.components.text_input`
+/// and `PaintCx::is_disabled()` automatically unless explicitly overridden.
 pub fn text_input(value: Signal<String>) -> TextInput {
     TextInput {
         value,
         placeholder: String::new(),
-        style: TextStyle::default().with_align(TextAlign::Start),
+        control_size: ControlSize::Md,
         overrides: InputOverrides::default(),
-        padding: EdgeInsets::symmetric(12.0, 9.0),
-        width: Some(DEFAULT_INPUT_WIDTH),
-        height: None,
         aria_label: None,
         on_change: None,
         on_submit: None,
@@ -614,81 +717,106 @@ impl TextInput {
         self
     }
 
-    /// Set the font size in logical pixels.
+    /// Select a semantic [`ControlSize`] resolved from `theme.components.text_input`.
+    pub const fn control_size(mut self, size: ControlSize) -> Self {
+        self.control_size = size;
+        self
+    }
+
+    /// Convenience shortcut for [`ControlSize::Sm`] (compact input).
+    pub const fn sm(self) -> Self {
+        self.control_size(ControlSize::Sm)
+    }
+
+    /// Convenience shortcut for [`ControlSize::Md`] (standard input).
+    pub const fn md(self) -> Self {
+        self.control_size(ControlSize::Md)
+    }
+
+    /// Convenience shortcut for [`ControlSize::Lg`] (prominent input).
+    pub const fn lg(self) -> Self {
+        self.control_size(ControlSize::Lg)
+    }
+
+    /// Override the font size in logical pixels.
     pub fn font_size(mut self, size: f32) -> Self {
-        self.style = self.style.with_font_size(size);
+        self.overrides.font_size = Some(if size.is_finite() {
+            size.max(1.0)
+        } else {
+            14.0
+        });
         self
     }
 
-    /// Set the primary font family.
+    /// Override the primary font family.
     pub fn family(mut self, family: FontFamily) -> Self {
-        self.style = self.style.with_family(family);
+        self.overrides.family = Some(family);
         self
     }
 
-    /// Set the font weight.
+    /// Override the font weight.
     pub const fn weight(mut self, weight: FontWeight) -> Self {
-        self.style.weight = weight;
+        self.overrides.weight = Some(weight);
         self
     }
 
-    /// Set the text foreground color.
-    pub const fn color(mut self, color: Color) -> Self {
-        self.overrides.color = Some(color);
+    /// Override the text foreground color (`Color` or [`ColorToken`](crate::style::ColorToken)).
+    pub fn color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.overrides.color = Some(color.into());
         self
     }
 
-    /// Set the placeholder text color.
-    pub const fn placeholder_color(mut self, color: Color) -> Self {
-        self.overrides.placeholder_color = Some(color);
+    /// Override the placeholder text color (`Color` or [`ColorToken`](crate::style::ColorToken)).
+    pub fn placeholder_color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.overrides.placeholder_color = Some(color.into());
         self
     }
 
-    /// Set the caret and IME preedit underline color.
-    pub const fn caret_color(mut self, color: Color) -> Self {
-        self.overrides.caret_color = Some(color);
+    /// Override the caret and IME preedit underline color.
+    pub fn caret_color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.overrides.caret_color = Some(color.into());
         self
     }
 
-    /// Set the input box background fill color.
-    pub const fn background(mut self, color: Color) -> Self {
-        self.overrides.background = Some(color);
+    /// Override the input box background fill color.
+    pub fn background(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.overrides.background = Some(color.into());
         self
     }
 
-    /// Set the unfocused border width and color.
-    pub fn border(mut self, width: f64, color: Color) -> Self {
-        self.overrides.border = Some((sanitize_non_negative(width), color));
+    /// Override the unfocused border width and color.
+    pub fn border(mut self, width: f64, color: impl Into<ColorSpec>) -> Self {
+        self.overrides.border = Some((sanitize_non_negative(width), color.into()));
         self
     }
 
-    /// Set the focused border width and color.
-    pub fn focus_border(mut self, width: f64, color: Color) -> Self {
-        self.overrides.focus_border = Some((sanitize_non_negative(width), color));
+    /// Override the focused border width and color.
+    pub fn focus_border(mut self, width: f64, color: impl Into<ColorSpec>) -> Self {
+        self.overrides.focus_border = Some((sanitize_non_negative(width), color.into()));
         self
     }
 
-    /// Set corner radius in logical pixels (defaults to `theme.radii.md`).
+    /// Override corner radius in logical pixels.
     pub fn rounded(mut self, radius: f64) -> Self {
         self.overrides.rounded = Some(sanitize_non_negative(radius));
         self
     }
 
-    /// Set inner padding around the text area (`f64`, `(h, v)`, or [`EdgeInsets`]).
+    /// Override inner padding around the text area (`f64`, `(h, v)`, or [`EdgeInsets`]).
     pub fn padding(mut self, insets: impl Into<EdgeInsets>) -> Self {
-        self.padding = insets.into();
+        self.overrides.padding = Some(insets.into());
         self
     }
 
     /// Set a fixed logical width.
     pub fn width(mut self, width: f64) -> Self {
-        self.width = Some(sanitize_non_negative(width));
+        self.overrides.width = Some(sanitize_non_negative(width));
         self
     }
 
     /// Set a fixed logical height.
     pub fn height(mut self, height: f64) -> Self {
-        self.height = Some(sanitize_non_negative(height));
+        self.overrides.height = Some(sanitize_non_negative(height));
         self
     }
 
@@ -718,21 +846,18 @@ impl TextInput {
 
 impl View for TextInput {
     fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
-        let theme = use_theme();
-        let disabled = use_disabled();
+        let theme = use_theme_store();
         let initial_text = self.value.get_untracked();
         let initial_caret = initial_text.len();
         let synced_text = Rc::new(RefCell::new(initial_text.clone()));
-
-        let overrides = self.overrides;
-        let resolve_palette = move || {
-            let is_disabled = disabled.is_some_and(|d| d.get());
-            theme.with(|t| resolve_input_palette(t, is_disabled, overrides))
-        };
-        let initial_palette = untracked(resolve_palette);
+        let style = theme.with(|t| self.overrides.resolve_text_style(t, self.control_size));
+        let cached_theme_layout_version = theme.layout_version();
 
         let widget = TextInputWidget {
             text_system: cx.text_system(),
+            theme,
+            control_size: self.control_size,
+            overrides: self.overrides,
             value: self.value,
             synced_text: Rc::clone(&synced_text),
             text: initial_text.clone(),
@@ -741,11 +866,8 @@ impl View for TextInput {
             preedit: None,
             focused: false,
             scroll_x: 0.0,
-            style: self.style,
-            palette: initial_palette,
-            padding: self.padding,
-            width: self.width,
-            height: self.height,
+            style,
+            cached_theme_layout_version,
             on_change: self.on_change,
             on_submit: self.on_submit,
             display_layout: None,
@@ -761,16 +883,6 @@ impl View for TextInput {
             initial_semantics = initial_semantics.with_label(label.clone());
         }
         cx.tree_mut().set_semantics(node, initial_semantics);
-
-        // 主题与禁用态变化仅更新绘制色板 (PAINT), 零重排且跳过挂载首帧冗余补丁.
-        cx.bind_paint_with_initial(
-            node,
-            initial_palette,
-            resolve_palette,
-            |w: &mut TextInputWidget, palette| {
-                w.palette = palette;
-            },
-        );
 
         // 监听外部对 Signal<String> 的变更并同步语义值与文本缓冲区;
         // 首次挂载与自身编辑回显已与 synced_text/initial_semantics 一致, 跳过冗余补丁.
@@ -818,38 +930,10 @@ impl View for TextInput {
     }
 }
 
-fn resolve_input_palette(
-    theme: &Theme,
-    is_disabled: bool,
-    overrides: InputOverrides,
-) -> TextInputPalette {
-    let c = &theme.colors;
-    TextInputPalette {
-        disabled: is_disabled,
-        color: if is_disabled {
-            c.text_disabled
-        } else {
-            overrides.color.unwrap_or(c.text)
-        },
-        placeholder_color: if is_disabled {
-            c.text_disabled
-        } else {
-            overrides.placeholder_color.unwrap_or(c.text_muted)
-        },
-        caret_color: overrides.caret_color.unwrap_or(c.caret),
-        background: if is_disabled {
-            c.surface_elevated.with_alpha(0.55)
-        } else {
-            overrides.background.unwrap_or(c.backdrop)
-        },
-        border: if is_disabled {
-            (1.0, c.border)
-        } else {
-            overrides.border.unwrap_or((1.0, c.border_strong))
-        },
-        focus_border: overrides.focus_border.unwrap_or((1.5, c.focus_ring)),
-        rounded: overrides.rounded.unwrap_or(theme.radii.md),
-    }
+fn sanitize_single_line(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect()
 }
 
 fn clamp_char_boundary(s: &str, idx: usize) -> usize {
@@ -861,22 +945,18 @@ fn clamp_char_boundary(s: &str, idx: usize) -> usize {
 }
 
 fn prev_char_boundary(s: &str, idx: usize) -> usize {
-    let clamped = clamp_char_boundary(s, idx);
-    s[..clamped]
-        .char_indices()
-        .next_back()
-        .map_or(0, |(i, _)| i)
+    let i = clamp_char_boundary(s, idx);
+    if i == 0 {
+        return 0;
+    }
+    s[..i].char_indices().next_back().map_or(0, |(pos, _)| pos)
 }
 
 fn next_char_boundary(s: &str, idx: usize) -> usize {
-    let clamped = clamp_char_boundary(s, idx);
-    s[clamped..]
-        .chars()
-        .next()
-        .map_or(s.len(), |ch| clamped + ch.len_utf8())
-}
-
-// 单行输入过滤换行与 ASCII 控制字符, 保留空格与所有可打印 Unicode 字符.
-fn sanitize_single_line(raw: &str) -> String {
-    raw.chars().filter(|ch| !ch.is_control()).collect()
+    let i = clamp_char_boundary(s, idx);
+    if i >= s.len() {
+        return s.len();
+    }
+    let ch_len = s[i..].chars().next().map_or(0, char::len_utf8);
+    i + ch_len
 }

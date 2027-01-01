@@ -19,7 +19,7 @@ use opale::geometry::Point;
 use opale::layout::Alignment;
 use opale::prelude::*;
 use opale::reactive::ReactiveRuntime;
-use opale::style::{Theme, theme_provider, use_theme};
+use opale::style::{Theme, theme_provider};
 use opale::text::FontFamily;
 use opale::window::{PhysicalSize, Viewport, WindowId};
 use opale_render::{Frame, OffscreenId, RenderTarget, Renderer, RgbaImage};
@@ -544,16 +544,13 @@ fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
     let tree = mount_root_view(&rt, &patches, move || {
         theme_provider(
             move || Theme::for_dark(is_dark.get()),
-            move || {
-                let theme = use_theme();
-                container()
-                    .background(move || theme.with(|t| t.colors.backdrop))
-                    .child(
-                        rect()
-                            .size(60.0, 60.0)
-                            .background(Color::from_rgb8(255, 0, 0))
-                            .clip_rounded(20.0),
-                    )
+            || {
+                container().background(ColorToken::Backdrop).child(
+                    rect()
+                        .size(60.0, 60.0)
+                        .background(Color::from_rgb8(255, 0, 0))
+                        .clip_rounded(20.0),
+                )
             },
         )
     });

@@ -32,6 +32,16 @@ pub enum TreePatch {
         /// New semantic metadata.
         semantics: Semantics,
     },
+    /// Mark `node` and all of its descendants dirty with `dirty` flags in one pass.
+    ///
+    /// Used by subtree-scoped state changes (such as theme switches or toggling
+    /// [`Disabled`](crate::widget::Disabled)) to avoid per-widget reactive subscriptions.
+    InvalidateSubtree {
+        /// Subtree root node identifier.
+        node: NodeId,
+        /// Pipeline facets to invalidate across the entire subtree.
+        dirty: DirtyFlags,
+    },
     /// Execute a structural mutation directly on `&mut UiTree` (e.g. dynamic `Show`/`ForEach` mount).
     MutateTree(TreeMutator),
 }
@@ -83,6 +93,12 @@ impl PatchQueue {
     pub fn set_semantics(&mut self, node: NodeId, semantics: Semantics) {
         self.patches
             .push(TreePatch::SetSemantics { node, semantics });
+    }
+
+    /// Enqueue a subtree-wide invalidation targeting `node` and all its descendants.
+    pub fn invalidate_subtree(&mut self, node: NodeId, dirty: DirtyFlags) {
+        self.patches
+            .push(TreePatch::InvalidateSubtree { node, dirty });
     }
 
     /// Enqueue a structural tree mutation closure.

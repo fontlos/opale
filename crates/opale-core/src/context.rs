@@ -95,11 +95,16 @@ impl<'a> LayoutCx<'a> {
 pub struct PaintCx<'a> {
     scene: &'a mut Scene,
     bounds: Rect,
+    disabled: bool,
 }
 
 impl<'a> PaintCx<'a> {
-    pub(crate) fn new(scene: &'a mut Scene, bounds: Rect) -> Self {
-        Self { scene, bounds }
+    pub(crate) fn new(scene: &'a mut Scene, bounds: Rect, disabled: bool) -> Self {
+        Self {
+            scene,
+            bounds,
+            disabled,
+        }
     }
 
     /// The scene being built for the current frame.
@@ -114,6 +119,14 @@ impl<'a> PaintCx<'a> {
     /// valid even when a subtree moves.
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// Whether this node or any ancestor is currently disabled.
+    ///
+    /// Propagated top-down during `UiTree::paint` so themed controls can render
+    /// disabled visuals without per-widget reactive subscriptions.
+    pub const fn is_disabled(&self) -> bool {
+        self.disabled
     }
 }
 

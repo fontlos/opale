@@ -1,10 +1,10 @@
-//! Unified static-or-reactive property conversion (`Prop<T>` and `IntoProp<T>`).
+//! Unified static-or-reactive property conversions (`Prop<T>`, `IntoProp<T>`,
+//! `IntoColorProp`, and `IntoShadowProp`).
 
 use opale_core::layout::EdgeInsets;
 use opale_reactive::{Memo, ReadSignal, Signal};
 use opale_scene::{BoxShadow, Color};
-
-use crate::theme::Theme;
+use opale_theme::{ColorSpec, ColorToken, Elevation, ShadowSpec, Theme};
 
 /// A property value that is either fixed at mount time or driven by a reactive getter.
 ///
@@ -68,11 +68,154 @@ macro_rules! impl_static_prop {
     };
 }
 
-impl_static_prop!(Color, BoxShadow, f64, f32, bool, EdgeInsets, String, Theme);
+impl_static_prop!(
+    Color, ColorToken, ColorSpec, BoxShadow, Elevation, ShadowSpec, f64, f32, bool, EdgeInsets,
+    String, Theme
+);
 
 impl IntoProp<String> for &'static str {
     fn into_prop(self) -> Prop<String> {
         Prop::Static(self.to_owned())
+    }
+}
+
+/// Converts a static or reactive color (`Color`, [`ColorToken`], [`ColorSpec`],
+/// reactive signals, or closures returning any of them) into [`Prop<ColorSpec>`].
+///
+/// Static [`Color`] and [`ColorToken`] inputs produce `Prop::Static(...)` with
+/// zero reactive effect allocation; themed tokens resolve against the active
+/// scoped [`Theme`] during painting.
+pub trait IntoColorProp {
+    /// Convert `self` into a [`Prop<ColorSpec>`].
+    fn into_color_prop(self) -> Prop<ColorSpec>;
+}
+
+impl IntoColorProp for Prop<ColorSpec> {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        self
+    }
+}
+
+impl IntoColorProp for Prop<Color> {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        match self {
+            Prop::Static(c) => Prop::Static(ColorSpec::Fixed(c)),
+            Prop::Reactive(getter) => Prop::Reactive(Box::new(move || ColorSpec::Fixed(getter()))),
+        }
+    }
+}
+
+impl IntoColorProp for Color {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Static(ColorSpec::Fixed(self))
+    }
+}
+
+impl IntoColorProp for ColorToken {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Static(ColorSpec::Token(self))
+    }
+}
+
+impl IntoColorProp for ColorSpec {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Static(self)
+    }
+}
+
+impl<U: Clone + Into<ColorSpec> + 'static> IntoColorProp for Signal<U> {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Reactive(Box::new(move || self.get().into()))
+    }
+}
+
+impl<U: Clone + Into<ColorSpec> + 'static> IntoColorProp for ReadSignal<U> {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Reactive(Box::new(move || self.get().into()))
+    }
+}
+
+impl<U: Clone + Into<ColorSpec> + 'static> IntoColorProp for Memo<U> {
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Reactive(Box::new(move || self.get().into()))
+    }
+}
+
+impl<F, U> IntoColorProp for F
+where
+    F: Fn() -> U + 'static,
+    U: Into<ColorSpec>,
+{
+    fn into_color_prop(self) -> Prop<ColorSpec> {
+        Prop::Reactive(Box::new(move || self().into()))
+    }
+}
+
+/// Converts a static or reactive shadow ([`BoxShadow`], [`Elevation`], [`ShadowSpec`],
+/// reactive signals, or closures returning any of them) into [`Prop<ShadowSpec>`].
+pub trait IntoShadowProp {
+    /// Convert `self` into a [`Prop<ShadowSpec>`].
+    fn into_shadow_prop(self) -> Prop<ShadowSpec>;
+}
+
+impl IntoShadowProp for Prop<ShadowSpec> {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        self
+    }
+}
+
+impl IntoShadowProp for Prop<BoxShadow> {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        match self {
+            Prop::Static(s) => Prop::Static(ShadowSpec::Fixed(s)),
+            Prop::Reactive(getter) => Prop::Reactive(Box::new(move || ShadowSpec::Fixed(getter()))),
+        }
+    }
+}
+
+impl IntoShadowProp for BoxShadow {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Static(ShadowSpec::Fixed(self))
+    }
+}
+
+impl IntoShadowProp for Elevation {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Static(ShadowSpec::Token(self))
+    }
+}
+
+impl IntoShadowProp for ShadowSpec {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Static(self)
+    }
+}
+
+impl<U: Clone + Into<ShadowSpec> + 'static> IntoShadowProp for Signal<U> {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Reactive(Box::new(move || self.get().into()))
+    }
+}
+
+impl<U: Clone + Into<ShadowSpec> + 'static> IntoShadowProp for ReadSignal<U> {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Reactive(Box::new(move || self.get().into()))
+    }
+}
+
+impl<U: Clone + Into<ShadowSpec> + 'static> IntoShadowProp for Memo<U> {
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Reactive(Box::new(move || self.get().into()))
+    }
+}
+
+impl<F, U> IntoShadowProp for F
+where
+    F: Fn() -> U + 'static,
+    U: Into<ShadowSpec>,
+{
+    fn into_shadow_prop(self) -> Prop<ShadowSpec> {
+        Prop::Reactive(Box::new(move || self().into()))
     }
 }
 
@@ -87,6 +230,14 @@ mod tests {
         assert!(matches!(Color::WHITE.into_prop(), Prop::Static(_)));
         assert!(matches!(42.0_f64.into_prop(), Prop::Static(v) if v == 42.0));
         assert!(matches!("hello".into_prop(), Prop::Static(s) if s == "hello"));
+        assert!(matches!(
+            ColorToken::Surface.into_color_prop(),
+            Prop::Static(ColorSpec::Token(ColorToken::Surface))
+        ));
+        assert!(matches!(
+            Elevation::Lg.into_shadow_prop(),
+            Prop::Static(ShadowSpec::Token(Elevation::Lg))
+        ));
 
         let rt = ReactiveRuntime::new();
         rt.enter(|| {
@@ -114,6 +265,14 @@ mod tests {
             match (move || sig.get() + 1.0).into_prop() {
                 Prop::Reactive(getter) => assert_eq!(getter(), 11.0),
                 Prop::Static(_) => panic!("Closure should convert into Prop::Reactive"),
+            }
+
+            let tok = rt.root_scope().create_signal(ColorToken::Primary);
+            match tok.into_color_prop() {
+                Prop::Reactive(getter) => {
+                    assert_eq!(getter(), ColorSpec::Token(ColorToken::Primary))
+                }
+                Prop::Static(_) => panic!("Signal<ColorToken> should convert into Prop::Reactive"),
             }
         });
     }
