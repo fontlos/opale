@@ -1,4 +1,5 @@
-//! The application driver: host, reactive runtime, headless engine, and renderer composition.
+//! The application driver: pluggable host, reactive runtime, headless engine,
+//! and renderer composition.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,18 +10,14 @@ use std::sync::Arc;
 use opale_async::AsyncRuntime;
 use opale_core::tree::DirtyFlags;
 use opale_core::{Engine, PatchQueue, UiTree};
-use opale_host_winit::{HostHandler, INITIAL_WINDOW_ID};
 use opale_platform::event::Appearance;
 use opale_platform::{
-    HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
+    Host, HostCommand, HostHandler, INITIAL_WINDOW_ID, NativeWindow, PlatformEvent, Viewport,
+    WakeHandle, WindowDescriptor, WindowId,
 };
 use opale_reactive::ReactiveRuntime;
-use opale_text::TextSystem;
-
-#[cfg(feature = "render-vello-cpu")]
 use opale_render::{Frame, RenderError, RenderTarget, Renderer, SurfaceId};
-#[cfg(feature = "render-vello-cpu")]
-use opale_render_vello_cpu::CpuRenderer;
+use opale_text::TextSystem;
 
 use crate::mount::{
     SharedPatchQueue, SharedTextSystem, View, drain_patches_until_quiescent,
@@ -28,11 +25,30 @@ use crate::mount::{
 };
 use crate::theme::{Theme, ThemeController, ThemeMode};
 
-/// Upload any newly discovered fonts queued by `text` to `renderer`.
+/// Default platform [`Host`] selected by crate features (`WinitHost` when `host-winit`
+/// is enabled, otherwise [`NoopHost`](opale_platform::NoopHost)).
+#[cfg(feature = "host-winit")]
+pub type DefaultHost = opale_host_winit::WinitHost;
+
+/// Default platform [`Host`] selected by crate features (`WinitHost` when `host-winit`
+/// is enabled, otherwise [`NoopHost`](opale_platform::NoopHost)).
+#[cfg(not(feature = "host-winit"))]
+pub type DefaultHost = opale_platform::NoopHost;
+
+/// Default [`Renderer`] selected by crate features (`CpuRenderer` when `render-vello-cpu`
+/// is enabled, otherwise [`NoopRenderer`](opale_render::NoopRenderer)).
 #[cfg(feature = "render-vello-cpu")]
-pub fn sync_pending_fonts(
+pub type DefaultRenderer = opale_render_vello_cpu::CpuRenderer;
+
+/// Default [`Renderer`] selected by crate features (`CpuRenderer` when `render-vello-cpu`
+/// is enabled, otherwise [`NoopRenderer`](opale_render::NoopRenderer)).
+#[cfg(not(feature = "render-vello-cpu"))]
+pub type DefaultRenderer = opale_render::NoopRenderer;
+
+/// Upload any newly discovered fonts queued by `text` to `renderer`.
+pub fn sync_pending_fonts<R: Renderer + ?Sized>(
     text: &SharedTextSystem,
-    renderer: &mut dyn Renderer,
+    renderer: &mut R,
 ) -> Result<(), RenderError> {
     let pending = text.borrow_mut().drain_pending_fonts();
     for (font_id, font_data) in pending {
@@ -41,14 +57,7 @@ pub fn sync_pending_fonts(
     Ok(())
 }
 
-/// The application entry point.
-///
-/// `App` is the composition root wiring the platform host, [`ReactiveRuntime`],
-/// deferred [`PatchQueue`], [`TextSystem`], multi-window headless [`Engine`],
-/// and the rendering backend. Call [`App::run`] for declarative reactive UIs or
-/// [`App::run_tree`] for a low-level prebuilt [`UiTree`].
-pub struct App {
-    window: WindowDescriptor,
+struct AppRunner<R> {
     runtime: ReactiveRuntime,
     async_rt: AsyncRuntime,
     theme_controller: ThemeController,
@@ -56,15 +65,12 @@ pub struct App {
     text: SharedTextSystem,
     initial_tree: Option<UiTree>,
     engine: Engine,
-    #[cfg(feature = "render-vello-cpu")]
-    renderer: CpuRenderer,
-    #[cfg(feature = "render-vello-cpu")]
+    renderer: R,
     surfaces: HashMap<WindowId, SurfaceId>,
 }
 
-impl App {
-    /// Create a new application with a default window descriptor.
-    pub fn new() -> Self {
+impl<R> AppRunner<R> {
+    fn new(renderer: R) -> Self {
         let runtime = ReactiveRuntime::new();
         let async_rt = AsyncRuntime::new();
         // 将 AsyncRuntime 与根 Theme / ThemeController 挂到根作用域上下文, 供所有视图直接读取与切换.
@@ -75,7 +81,6 @@ impl App {
         });
 
         Self {
-            window: WindowDescriptor::default(),
             runtime,
             async_rt,
             theme_controller,
@@ -83,62 +88,23 @@ impl App {
             text: Rc::new(RefCell::new(TextSystem::default())),
             initial_tree: None,
             engine: Engine::new(),
-            #[cfg(feature = "render-vello-cpu")]
-            renderer: CpuRenderer::new(),
-            #[cfg(feature = "render-vello-cpu")]
+            renderer,
             surfaces: HashMap::new(),
         }
     }
 
-    /// Replace the initial window descriptor.
-    pub fn with_window(mut self, window: WindowDescriptor) -> Self {
-        self.window = window;
-        self
-    }
-
-    /// Set the application's theme selection mode (`Dark`, `Light`, or `System`).
-    ///
-    /// When set to [`ThemeMode::System`], OS appearance changes (`PlatformEvent::ThemeChanged`)
-    /// automatically hot-swap the root [`Theme`] signal without rebuilding the view tree.
-    pub fn with_theme_mode(self, mode: ThemeMode) -> Self {
-        self.runtime.enter(|| {
-            self.theme_controller.set_mode(mode);
-        });
-        self
-    }
-
-    /// Set an explicit custom root [`Theme`] (disabling automatic OS dark/light overrides).
-    pub fn with_theme(self, theme: Theme) -> Self {
-        self.runtime.enter(|| {
-            self.theme_controller.set_theme(theme);
-        });
-        self
-    }
-
-    /// Register custom in-memory OpenType/TrueType font bytes (`ttf`, `otf`, `ttc`, `otc`).
-    pub fn with_font_bytes(self, bytes: impl Into<Arc<[u8]>>) -> Self {
-        self.text.borrow_mut().register_font_bytes(bytes);
-        self
-    }
-
-    /// Mount a declarative reactive [`View`] and run the platform event loop.
-    ///
-    /// `builder` runs inside the runtime's root scope so implicit reactive
-    /// constructors (`create_signal`, `create_memo`, `create_effect`) bind automatically.
-    pub fn run<V: View>(mut self, builder: impl FnOnce() -> V) -> Result<(), Box<dyn Error>> {
-        let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let tree = mount_root_view_with_text(&self.runtime, &patches, &self.text, builder);
-        self.window_patches.insert(INITIAL_WINDOW_ID, patches);
-        self.initial_tree = Some(tree);
-        let descriptor = self.window.clone();
-        opale_host_winit::run_with(descriptor, self)
-    }
-
-    /// Run the event loop with a low-level prebuilt [`UiTree`] for the initial window.
-    pub fn run_tree(mut self, tree: UiTree) -> Result<(), Box<dyn Error>> {
-        self.initial_tree = Some(tree);
-        let descriptor = self.window.clone();
-        opale_host_winit::run_with(descriptor, self)
+    fn with_renderer<R2>(self, renderer: R2) -> AppRunner<R2> {
+        AppRunner {
+            runtime: self.runtime,
+            async_rt: self.async_rt,
+            theme_controller: self.theme_controller,
+            window_patches: self.window_patches,
+            text: self.text,
+            initial_tree: self.initial_tree,
+            engine: self.engine,
+            renderer,
+            surfaces: HashMap::new(),
+        }
     }
 
     fn pump_async_and_patches(&mut self, commands: &mut Vec<HostCommand>) {
@@ -179,13 +145,7 @@ impl App {
     }
 }
 
-impl Default for App {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl HostHandler for App {
+impl<R: Renderer> HostHandler for AppRunner<R> {
     fn on_ready(&mut self, wake: WakeHandle) {
         self.async_rt.attach_wake(wake);
     }
@@ -203,29 +163,21 @@ impl HostHandler for App {
             self.engine.add_window(window_id, tree, viewport);
         }
 
-        #[cfg(feature = "render-vello-cpu")]
-        {
-            if let Some(previous) = self.surfaces.remove(&window_id) {
-                self.renderer.destroy_surface(previous);
-            }
-            let surface_id = self
-                .renderer
-                .create_surface(window, viewport.physical_size())?;
-            self.surfaces.insert(window_id, surface_id);
+        if let Some(previous) = self.surfaces.remove(&window_id) {
+            self.renderer.destroy_surface(previous);
         }
-        #[cfg(not(feature = "render-vello-cpu"))]
-        let _ = window;
+        let surface_id = self
+            .renderer
+            .create_surface(window, viewport.physical_size())?;
+        self.surfaces.insert(window_id, surface_id);
 
         Ok(())
     }
 
     fn on_window_surface_destroyed(&mut self, window_id: WindowId) {
-        #[cfg(feature = "render-vello-cpu")]
         if let Some(surface) = self.surfaces.remove(&window_id) {
             self.renderer.destroy_surface(surface);
         }
-        #[cfg(not(feature = "render-vello-cpu"))]
-        let _ = window_id;
     }
 
     fn on_event(
@@ -233,14 +185,11 @@ impl HostHandler for App {
         event: PlatformEvent,
         commands: &mut Vec<HostCommand>,
     ) -> Result<(), Box<dyn Error>> {
-        if let PlatformEvent::WindowResized { window, viewport } = &event {
-            #[cfg(feature = "render-vello-cpu")]
-            if let Some(&surface) = self.surfaces.get(window) {
-                self.renderer
-                    .resize_surface(surface, viewport.physical_size())?;
-            }
-            #[cfg(not(feature = "render-vello-cpu"))]
-            let _ = (window, viewport);
+        if let PlatformEvent::WindowResized { window, viewport } = &event
+            && let Some(&surface) = self.surfaces.get(window)
+        {
+            self.renderer
+                .resize_surface(surface, viewport.physical_size())?;
         }
 
         if let PlatformEvent::TimerFired(timer_id) = &event {
@@ -270,26 +219,162 @@ impl HostHandler for App {
         window_id: WindowId,
         _viewport: Viewport,
     ) -> Result<(), Box<dyn Error>> {
-        #[cfg(feature = "render-vello-cpu")]
-        {
-            let Some(&surface) = self.surfaces.get(&window_id) else {
-                return Ok(());
-            };
-            let Some((scene, viewport)) = self.engine.prepare_frame(window_id) else {
-                return Ok(());
-            };
-            // 按需将本帧排版首次命中的字体上传到渲染器, 再提交渲染.
-            sync_pending_fonts(&self.text, &mut self.renderer)?;
+        let Some(&surface) = self.surfaces.get(&window_id) else {
+            return Ok(());
+        };
+        let Some((scene, viewport)) = self.engine.prepare_frame(window_id) else {
+            return Ok(());
+        };
+        // 按需将本帧排版首次命中的字体上传到渲染器, 再提交渲染.
+        sync_pending_fonts(&self.text, &mut self.renderer)?;
 
-            let frame = Frame::new(scene, None, viewport.scale_factor(), None);
-            self.renderer
-                .render(RenderTarget::Window(surface), &frame)?;
-            self.renderer.present(surface)?;
-        }
-        #[cfg(not(feature = "render-vello-cpu"))]
-        let _ = window_id;
+        let frame = Frame::new(scene, None, viewport.scale_factor(), None);
+        self.renderer
+            .render(RenderTarget::Window(surface), &frame)?;
+        self.renderer.present(surface)?;
 
         Ok(())
+    }
+}
+
+/// The application entry point parameterized by a pluggable [`Host`] and [`Renderer`].
+///
+/// `App` is the composition root wiring the platform host, [`ReactiveRuntime`],
+/// deferred [`PatchQueue`], [`TextSystem`], multi-window headless [`Engine`],
+/// and a rendering backend via zero-cost static dispatch. By default it uses
+/// [`DefaultHost`] and [`DefaultRenderer`]; call [`App::with_backend`],
+/// [`App::with_host`], or [`App::with_renderer`] to plug in custom backends
+/// (including `Box<dyn Renderer>` when runtime backend selection is desired).
+pub struct App<H = DefaultHost, R = DefaultRenderer> {
+    window: WindowDescriptor,
+    host: H,
+    runner: AppRunner<R>,
+}
+
+impl App<DefaultHost, DefaultRenderer> {
+    /// Create a new application using the feature-selected default [`Host`] and [`Renderer`].
+    pub fn new() -> Self {
+        Self::with_backend(DefaultHost::default(), DefaultRenderer::default())
+    }
+}
+
+impl Default for App<DefaultHost, DefaultRenderer> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<H: Host, R: Renderer> App<H, R> {
+    /// Create a new application with explicit pluggable `host` and `renderer` backends.
+    pub fn with_backend(host: H, renderer: R) -> Self {
+        Self {
+            window: WindowDescriptor::default(),
+            host,
+            runner: AppRunner::new(renderer),
+        }
+    }
+
+    /// Replace the platform [`Host`] backend without virtual dispatch overhead.
+    pub fn with_host<H2: Host>(self, host: H2) -> App<H2, R> {
+        App {
+            window: self.window,
+            host,
+            runner: self.runner,
+        }
+    }
+
+    /// Replace the [`Renderer`] backend without virtual dispatch overhead.
+    pub fn with_renderer<R2: Renderer>(self, renderer: R2) -> App<H, R2> {
+        App {
+            window: self.window,
+            host: self.host,
+            runner: self.runner.with_renderer(renderer),
+        }
+    }
+
+    /// Replace the initial window descriptor.
+    pub fn with_window(mut self, window: WindowDescriptor) -> Self {
+        self.window = window;
+        self
+    }
+
+    /// Set the application's theme selection mode (`Dark`, `Light`, or `System`).
+    ///
+    /// When set to [`ThemeMode::System`], OS appearance changes (`PlatformEvent::ThemeChanged`)
+    /// automatically hot-swap the root [`Theme`] signal without rebuilding the view tree.
+    pub fn with_theme_mode(self, mode: ThemeMode) -> Self {
+        self.runner.runtime.enter(|| {
+            self.runner.theme_controller.set_mode(mode);
+        });
+        self
+    }
+
+    /// Set an explicit custom root [`Theme`] (disabling automatic OS dark/light overrides).
+    pub fn with_theme(self, theme: Theme) -> Self {
+        self.runner.runtime.enter(|| {
+            self.runner.theme_controller.set_theme(theme);
+        });
+        self
+    }
+
+    /// Register custom in-memory OpenType/TrueType font bytes (`ttf`, `otf`, `ttc`, `otc`).
+    pub fn with_font_bytes(self, bytes: impl Into<Arc<[u8]>>) -> Self {
+        self.runner.text.borrow_mut().register_font_bytes(bytes);
+        self
+    }
+
+    /// Mount a declarative reactive [`View`] and run the configured [`Host`] event loop.
+    ///
+    /// `builder` runs inside the runtime's root scope so implicit reactive
+    /// constructors (`create_signal`, `create_memo`, `create_effect`) bind automatically.
+    pub fn run<V: View>(mut self, builder: impl FnOnce() -> V) -> Result<(), Box<dyn Error>> {
+        let patches = Rc::new(RefCell::new(PatchQueue::new()));
+        let tree =
+            mount_root_view_with_text(&self.runner.runtime, &patches, &self.runner.text, builder);
+        self.runner
+            .window_patches
+            .insert(INITIAL_WINDOW_ID, patches);
+        self.runner.initial_tree = Some(tree);
+        self.host.run(self.window, self.runner)
+    }
+
+    /// Run the configured [`Host`] event loop with a low-level prebuilt [`UiTree`]
+    /// for the initial window.
+    pub fn run_tree(mut self, tree: UiTree) -> Result<(), Box<dyn Error>> {
+        self.runner.initial_tree = Some(tree);
+        self.host.run(self.window, self.runner)
+    }
+}
+
+impl<H, R: Renderer> HostHandler for App<H, R> {
+    fn on_ready(&mut self, wake: WakeHandle) {
+        self.runner.on_ready(wake);
+    }
+
+    fn on_window_surface_created(
+        &mut self,
+        window_id: WindowId,
+        window: Arc<dyn NativeWindow>,
+        viewport: Viewport,
+    ) -> Result<(), Box<dyn Error>> {
+        self.runner
+            .on_window_surface_created(window_id, window, viewport)
+    }
+
+    fn on_window_surface_destroyed(&mut self, window_id: WindowId) {
+        self.runner.on_window_surface_destroyed(window_id);
+    }
+
+    fn on_event(
+        &mut self,
+        event: PlatformEvent,
+        commands: &mut Vec<HostCommand>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.runner.on_event(event, commands)
+    }
+
+    fn on_redraw(&mut self, window_id: WindowId, viewport: Viewport) -> Result<(), Box<dyn Error>> {
+        self.runner.on_redraw(window_id, viewport)
     }
 }
 
@@ -303,26 +388,29 @@ mod tests {
     use opale_platform::event::{Appearance, SystemTheme};
     use opale_platform::window::PhysicalSize;
     use opale_reactive::create_signal;
+    use opale_render::{Capabilities, NoopRenderer, OffscreenId, RgbaImage};
     use opale_scene::Color;
+    use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
 
     use super::*;
     use crate::style::{use_theme, use_theme_controller};
     use crate::task::{create_signal_sender, sleep, spawn_local};
     use crate::view::{Styled, rect};
 
-    fn mount_app_window_with_id<V: View>(
-        app: &mut App,
+    fn mount_app_window_with_id<H, R, V: View>(
+        app: &mut App<H, R>,
         window_id: WindowId,
         builder: impl FnOnce() -> V,
     ) {
         let patches = Rc::new(RefCell::new(PatchQueue::new()));
-        let tree = mount_root_view_with_text(&app.runtime, &patches, &app.text, builder);
+        let tree =
+            mount_root_view_with_text(&app.runner.runtime, &patches, &app.runner.text, builder);
         let vp = Viewport::new(PhysicalSize::new(200, 100), 1.0);
-        app.window_patches.insert(window_id, patches);
-        app.engine.add_window(window_id, tree, vp);
+        app.runner.window_patches.insert(window_id, patches);
+        app.runner.engine.add_window(window_id, tree, vp);
     }
 
-    fn mount_app_window<V: View>(app: &mut App, builder: impl FnOnce() -> V) {
+    fn mount_app_window<H, R, V: View>(app: &mut App<H, R>, builder: impl FnOnce() -> V) {
         mount_app_window_with_id(app, INITIAL_WINDOW_ID, builder);
     }
 
@@ -350,16 +438,19 @@ mod tests {
         // 1. ThemeMode::System 收到系统浅色通知 -> 切换为浅色主题并请求重绘.
         let mut commands = Vec::new();
         app.on_event(light_event.clone(), &mut commands).unwrap();
-        assert!(!app.runtime.enter(|| use_theme().with(|t| t.is_dark)));
+        assert!(!app.runner.runtime.enter(|| use_theme().with(|t| t.is_dark)));
         assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
 
         // 2. 切换为显式 ThemeMode::Dark 后, 系统浅色事件不再覆盖主题.
-        app.runtime
+        app.runner
+            .runtime
             .enter(|| use_theme_controller().set_mode(ThemeMode::Dark));
-        let _ = app.flush_reactive_patches(INITIAL_WINDOW_ID, &mut commands);
+        let _ = app
+            .runner
+            .flush_reactive_patches(INITIAL_WINDOW_ID, &mut commands);
         commands.clear();
         app.on_event(light_event.clone(), &mut commands).unwrap();
-        assert!(app.runtime.enter(|| use_theme().with(|t| t.is_dark)));
+        assert!(app.runner.runtime.enter(|| use_theme().with(|t| t.is_dark)));
         assert!(commands.is_empty());
 
         // 3. 自定义主题也不受系统深/浅色通知覆盖.
@@ -371,6 +462,7 @@ mod tests {
         custom_app.on_event(dark_event, &mut commands).unwrap();
         assert_eq!(
             custom_app
+                .runner
                 .runtime
                 .enter(|| use_theme().with(|t| t.colors.primary)),
             Color::from_rgb8(12, 34, 56)
@@ -429,7 +521,7 @@ mod tests {
         commands.clear();
         app.on_event(PlatformEvent::TimerFired(timer_id), &mut commands)
             .unwrap();
-        assert_eq!(app.runtime.enter(|| count.get()), 10);
+        assert_eq!(app.runner.runtime.enter(|| count.get()), 10);
         assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
 
         // 3. 跨线程 SignalSender 推送 -> 触发 WakeHandle, 派发 PlatformEvent::Wake 后落盘并重绘.
@@ -437,7 +529,7 @@ mod tests {
         assert!(tx.send(42));
         assert!(wakes.load(Ordering::SeqCst) >= 1);
         app.on_event(PlatformEvent::Wake, &mut commands).unwrap();
-        assert_eq!(app.runtime.enter(|| count.get()), 42);
+        assert_eq!(app.runner.runtime.enter(|| count.get()), 42);
     }
 
     #[test]
@@ -471,5 +563,197 @@ mod tests {
 
         assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
         assert!(commands.contains(&HostCommand::RequestRedraw(second_win)));
+    }
+
+    #[test]
+    fn app_runs_end_to_end_with_custom_pluggable_host_and_renderer() {
+        use raw_window_handle::{
+            DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+        };
+
+        struct DummyNativeWindow;
+        impl HasWindowHandle for DummyNativeWindow {
+            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+                Err(HandleError::Unavailable)
+            }
+        }
+        impl HasDisplayHandle for DummyNativeWindow {
+            fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+                Err(HandleError::Unavailable)
+            }
+        }
+
+        #[derive(Default)]
+        struct RenderCounters {
+            surfaces_created: AtomicUsize,
+            surfaces_resized: AtomicUsize,
+            surfaces_destroyed: AtomicUsize,
+            frames_rendered: AtomicUsize,
+            frames_presented: AtomicUsize,
+            last_scene_ops: AtomicUsize,
+        }
+
+        struct RecordingRenderer(Arc<RenderCounters>);
+        impl Renderer for RecordingRenderer {
+            fn create_surface(
+                &mut self,
+                _window: Arc<dyn NativeWindow>,
+                _size: PhysicalSize,
+            ) -> Result<SurfaceId, RenderError> {
+                self.0.surfaces_created.fetch_add(1, Ordering::SeqCst);
+                Ok(SurfaceId::new(7))
+            }
+
+            fn resize_surface(
+                &mut self,
+                _id: SurfaceId,
+                _size: PhysicalSize,
+            ) -> Result<(), RenderError> {
+                self.0.surfaces_resized.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn destroy_surface(&mut self, _id: SurfaceId) {
+                self.0.surfaces_destroyed.fetch_add(1, Ordering::SeqCst);
+            }
+
+            fn create_offscreen(
+                &mut self,
+                _size: PhysicalSize,
+            ) -> Result<OffscreenId, RenderError> {
+                Ok(OffscreenId::new(1))
+            }
+
+            fn resize_offscreen(
+                &mut self,
+                _id: OffscreenId,
+                _size: PhysicalSize,
+            ) -> Result<(), RenderError> {
+                Ok(())
+            }
+
+            fn readback_rgba(&self, _id: OffscreenId) -> Result<RgbaImage, RenderError> {
+                Err(RenderError::Unsupported("mock".to_owned()))
+            }
+
+            fn destroy_offscreen(&mut self, _id: OffscreenId) {}
+
+            fn upload_image(
+                &mut self,
+                _id: ImageId,
+                _image: &ImageData,
+            ) -> Result<(), RenderError> {
+                Ok(())
+            }
+
+            fn drop_image(&mut self, _id: ImageId) {}
+
+            fn upload_font(&mut self, _id: FontId, _font: &FontData) -> Result<(), RenderError> {
+                Ok(())
+            }
+
+            fn drop_font(&mut self, _id: FontId) {}
+
+            fn render(
+                &mut self,
+                _target: RenderTarget,
+                frame: &Frame<'_>,
+            ) -> Result<(), RenderError> {
+                self.0.frames_rendered.fetch_add(1, Ordering::SeqCst);
+                self.0
+                    .last_scene_ops
+                    .store(frame.scene.ops().len(), Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn present(&mut self, _id: SurfaceId) -> Result<(), RenderError> {
+                self.0.frames_presented.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn capabilities(&self) -> Capabilities {
+                Capabilities::default()
+            }
+        }
+
+        struct ScriptedHost {
+            seen_title: Rc<RefCell<String>>,
+        }
+
+        impl Host for ScriptedHost {
+            fn run<H: HostHandler>(
+                self,
+                initial_window: WindowDescriptor,
+                mut handler: H,
+            ) -> Result<(), Box<dyn Error>> {
+                *self.seen_title.borrow_mut() = initial_window.title().to_owned();
+                let vp = Viewport::new(PhysicalSize::new(320, 200), 1.0);
+                let resized_vp = Viewport::new(PhysicalSize::new(640, 400), 2.0);
+                let win: Arc<dyn NativeWindow> = Arc::new(DummyNativeWindow);
+
+                handler.on_window_surface_created(INITIAL_WINDOW_ID, win, vp)?;
+                let mut commands = Vec::new();
+                handler.on_event(
+                    PlatformEvent::WindowCreated {
+                        window: INITIAL_WINDOW_ID,
+                        viewport: vp,
+                    },
+                    &mut commands,
+                )?;
+                handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+                handler.on_event(
+                    PlatformEvent::WindowResized {
+                        window: INITIAL_WINDOW_ID,
+                        viewport: resized_vp,
+                    },
+                    &mut commands,
+                )?;
+                handler.on_redraw(INITIAL_WINDOW_ID, resized_vp)?;
+                handler.on_window_surface_destroyed(INITIAL_WINDOW_ID);
+                Ok(())
+            }
+        }
+
+        // 1. 静态泛型插拔 (零虚表开销): 自定义 Host + 自定义 Renderer.
+        let counters = Arc::new(RenderCounters::default());
+        let seen_title = Rc::new(RefCell::new(String::new()));
+        App::with_backend(
+            ScriptedHost {
+                seen_title: Rc::clone(&seen_title),
+            },
+            RecordingRenderer(Arc::clone(&counters)),
+        )
+        .with_window(WindowDescriptor::new().with_title("Custom Backend"))
+        .run(|| rect().size(80.0, 40.0).background(Color::WHITE))
+        .unwrap();
+
+        assert_eq!(seen_title.borrow().as_str(), "Custom Backend");
+        assert_eq!(counters.surfaces_created.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.surfaces_resized.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.surfaces_destroyed.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.frames_rendered.load(Ordering::SeqCst), 2);
+        assert_eq!(counters.frames_presented.load(Ordering::SeqCst), 2);
+        assert!(counters.last_scene_ops.load(Ordering::SeqCst) > 0);
+
+        // 2. 动态分发回退: Box<dyn Renderer> 与 with_host / with_renderer 链式替换.
+        let boxed_counters = Arc::new(RenderCounters::default());
+        let boxed_renderer: Box<dyn Renderer> =
+            Box::new(RecordingRenderer(Arc::clone(&boxed_counters)));
+        App::new()
+            .with_host(ScriptedHost {
+                seen_title: Rc::new(RefCell::new(String::new())),
+            })
+            .with_renderer(boxed_renderer)
+            .run(|| rect().size(20.0, 20.0).background(Color::BLACK))
+            .unwrap();
+        assert_eq!(boxed_counters.frames_presented.load(Ordering::SeqCst), 2);
+
+        // 3. NoopRenderer 默认可用于纯无头事件测试.
+        let noop_host = ScriptedHost {
+            seen_title: Rc::new(RefCell::new(String::new())),
+        };
+        App::with_backend(noop_host, NoopRenderer::new())
+            .run(|| rect().size(10.0, 10.0))
+            .unwrap();
     }
 }

@@ -1,27 +1,24 @@
 //! The winit host adapter for Opale.
 //!
 //! This crate bridges `winit` and [`opale_platform`] exclusively: it translates
-//! OS events into [`PlatformEvent`] values, executes [`HostCommand`] outputs,
-//! and exposes native windows as [`Arc<dyn NativeWindow>`] without leaking any
-//! `winit` types to upper layers.
+//! OS events into [`opale_platform::PlatformEvent`] values, executes
+//! [`opale_platform::HostCommand`] outputs, and exposes native windows as
+//! `Arc<dyn NativeWindow>` ([`opale_platform::NativeWindow`]) without leaking
+//! any `winit` types to upper layers.
 
 mod event;
 mod host;
 mod keymap;
 
 use std::error::Error;
-use std::sync::Arc;
 
 use opale_platform::wake::WakeBackend;
-use opale_platform::{
-    HostCommand, NativeWindow, PlatformEvent, Viewport, WakeHandle, WindowDescriptor, WindowId,
-};
+use opale_platform::{WakeHandle, WindowDescriptor};
 use winit::event_loop::{ControlFlow, EventLoop, EventLoopProxy};
 
-use host::WinitHost;
+pub use opale_platform::{Host, HostHandler, INITIAL_WINDOW_ID};
 
-/// Default identifier assigned to the initial window created on startup.
-pub const INITIAL_WINDOW_ID: WindowId = WindowId::new(1);
+use host::WinitApp;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum UserEvent {
@@ -39,34 +36,25 @@ impl WakeBackend for WinitWakeBackend {
     }
 }
 
-/// Application callbacks invoked by the winit host.
-///
-/// All methods execute on the UI thread and communicate purely through
-/// `opale-platform` types.
-pub trait HostHandler {
-    /// Called once before the event loop starts, supplying a cross-thread wake handle.
-    fn on_ready(&mut self, _wake: WakeHandle) {}
+/// Pluggable [`Host`] implementation backed by `winit`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WinitHost;
 
-    /// Called after a native OS window has been created and is ready for surface creation.
-    fn on_window_surface_created(
-        &mut self,
-        window_id: WindowId,
-        window: Arc<dyn NativeWindow>,
-        viewport: Viewport,
-    ) -> Result<(), Box<dyn Error>>;
+impl WinitHost {
+    /// Create a new `winit` platform host.
+    pub const fn new() -> Self {
+        Self
+    }
+}
 
-    /// Called before a native OS window is dropped (e.g. close or app suspension).
-    fn on_window_surface_destroyed(&mut self, window_id: WindowId);
-
-    /// Deliver a normalized platform event and collect commands for the host to execute.
-    fn on_event(
-        &mut self,
-        event: PlatformEvent,
-        commands: &mut Vec<HostCommand>,
-    ) -> Result<(), Box<dyn Error>>;
-
-    /// Render and present a frame for `window_id`.
-    fn on_redraw(&mut self, window_id: WindowId, viewport: Viewport) -> Result<(), Box<dyn Error>>;
+impl Host for WinitHost {
+    fn run<H: HostHandler>(
+        self,
+        initial_window: WindowDescriptor,
+        handler: H,
+    ) -> Result<(), Box<dyn Error>> {
+        run_with(initial_window, handler)
+    }
 }
 
 /// Run the winit event loop with an initial window descriptor and a [`HostHandler`].
@@ -83,7 +71,7 @@ pub fn run_with<H: HostHandler>(
     });
     handler.on_ready(wake);
 
-    let mut host = WinitHost::new(initial_window, handler);
+    let mut host = WinitApp::new(initial_window, handler);
     event_loop.run_app(&mut host)?;
 
     if let Some(error) = host.take_error() {

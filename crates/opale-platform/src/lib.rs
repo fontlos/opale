@@ -10,12 +10,14 @@
 
 pub mod command;
 pub mod event;
+pub mod host;
 pub mod service;
 pub mod wake;
 pub mod window;
 
 pub use command::HostCommand;
 pub use event::PlatformEvent;
+pub use host::{Host, HostHandler, INITIAL_WINDOW_ID, NoopHost};
 pub use kurbo::{Point, Rect, Size};
 pub use service::PlatformServices;
 pub use wake::WakeHandle;

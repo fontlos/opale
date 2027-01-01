@@ -73,7 +73,7 @@ impl TimerQueue {
     }
 }
 
-pub(crate) struct WinitHost<H> {
+pub(crate) struct WinitApp<H> {
     initial_window: WindowDescriptor,
     handler: H,
     windows: HashMap<WindowId, WindowEntry>,
@@ -84,7 +84,7 @@ pub(crate) struct WinitHost<H> {
     error: Option<Box<dyn Error>>,
 }
 
-impl<H: HostHandler> WinitHost<H> {
+impl<H: HostHandler> WinitApp<H> {
     pub(crate) fn new(initial_window: WindowDescriptor, handler: H) -> Self {
         Self {
             initial_window,
@@ -283,7 +283,7 @@ impl<H: HostHandler> WinitHost<H> {
     }
 }
 
-impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitHost<H> {
+impl<H: HostHandler> ApplicationHandler<UserEvent> for WinitApp<H> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.dispatch_event(event_loop, PlatformEvent::Resumed);
         if self.should_stop() {

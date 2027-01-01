@@ -90,9 +90,27 @@ pub mod a11y {
     pub use opale_core::a11y::{Role, Semantics};
 }
 
+/// Pluggable platform host contracts and optional built-in host backends.
+pub mod host {
+    pub use crate::app::DefaultHost;
+    #[cfg(feature = "host-winit")]
+    pub use opale_host_winit::WinitHost;
+    pub use opale_platform::{Host, HostHandler, INITIAL_WINDOW_ID, NoopHost};
+}
+
+/// Pluggable renderer contracts and optional built-in rendering backends.
+pub mod render {
+    pub use crate::app::DefaultRenderer;
+    pub use opale_render::{
+        Capabilities, Frame, NoopRenderer, OffscreenId, RenderError, RenderTarget, Renderer,
+        RgbaImage, SurfaceId,
+    };
+    #[cfg(feature = "render-vello-cpu")]
+    pub use opale_render_vello_cpu::CpuRenderer;
+}
+
 /// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
 pub mod engine {
-    #[cfg(feature = "render-vello-cpu")]
     pub use crate::app::sync_pending_fonts;
     pub use crate::mount::{
         MountCx, SharedPatchQueue, SharedTextSystem, drain_patches_until_quiescent,
