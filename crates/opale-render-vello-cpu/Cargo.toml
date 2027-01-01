@@ -17,8 +17,8 @@ multithreading = ["vello_cpu/multithreading"]
 [dependencies]
 opale-render = { workspace = true }
 opale-scene = { workspace = true }
-softbuffer = { workspace = true }
-vello_cpu = { workspace = true, default-features = false, features = ["std", "u8_pipeline", "text"] }
+softbuffer = "0.4.8"
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline", "text"] }
 
 [lints]
 workspace = true

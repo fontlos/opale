@@ -12,7 +12,7 @@ rust-version.workspace = true
 
 [dependencies]
 opale-platform = { workspace = true }
-winit = { workspace = true }
+winit = "0.30.13"
 
 [lints]
 workspace = true

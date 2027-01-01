@@ -36,16 +36,8 @@ rust-version = "1.96.0"
 kurbo = "0.13"
 peniko = "0.6"
 
-# render
+# window handle contracts
 raw-window-handle = "0.6"
-softbuffer = "0.4.8"
-vello_cpu = "0.5"
-
-# text
-parley = { version = "0.14", default-features = false, features = ["std"] }
-
-# host
-winit = "0.30.13"
 
 # workspace crates
 opale = { path = "crates/opale" }

@@ -17,7 +17,7 @@ complex-scripts = ["parley/complex-scripts"]
 
 [dependencies]
 opale-scene = { workspace = true }
-parley = { workspace = true }
+parley = { version = "0.14", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true
