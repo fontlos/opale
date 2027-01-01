@@ -21,19 +21,19 @@ fn empty_card() -> impl View {
         .gap(8.0)
         .align_center()
         .child(
-            rect()
+            container()
                 .size(12.0, 12.0)
                 .rounded(6.0)
                 .background(ColorToken::Danger),
         )
         .child(
-            rect()
+            container()
                 .size(12.0, 12.0)
                 .rounded(6.0)
                 .background(ColorToken::Warning),
         )
         .child(
-            rect()
+            container()
                 .size(12.0, 12.0)
                 .rounded(6.0)
                 .background(ColorToken::Success),

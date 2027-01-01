@@ -37,7 +37,7 @@ pub mod view {
     pub use opale_view::views::{
         Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match,
         Show, Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label,
-        match_view, rect, row, show, spacer, stack, text_input,
+        match_view, row, show, spacer, stack, text_input,
     };
 }
 
@@ -142,8 +142,8 @@ pub mod prelude {
     pub use crate::style::{ColorSpec, ColorToken, ControlSize, Elevation, TextRole};
     pub use crate::view::{
         AnyView, FlexLayout, Interactive, IntoColorProp, IntoProp, IntoShadowProp, Prop, Styled,
-        View, ViewExt, button, column, container, for_each, label, match_view, rect, row, show,
-        spacer, stack, text_input,
+        View, ViewExt, button, column, container, for_each, label, match_view, row, show, spacer,
+        stack, text_input,
     };
     pub use crate::window::WindowDescriptor;
 }

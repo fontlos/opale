@@ -292,12 +292,12 @@ fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
                 column()
                     .gap(10.0)
                     .child(
-                        rect()
+                        container()
                             .size(80.0, 40.0)
                             .background(move || if active.get() { green } else { blue }),
                     )
                     .child(
-                        button(rect().size(20.0, 20.0))
+                        button(container().size(20.0, 20.0))
                             .size(80.0, 40.0)
                             .on_click(move || active.update(|v| *v = !*v)),
                     ),
@@ -492,7 +492,7 @@ fn headless_opacity_and_visible_modifiers_change_offscreen_pixels() {
 
     let tree = mount_root_view(&rt, &patches, move || {
         container().background(Color::BLACK).child(
-            rect()
+            container()
                 .size(40.0, 40.0)
                 .background(Color::from_rgb8(255, 0, 0))
                 .opacity(alpha)
@@ -546,7 +546,7 @@ fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
             move || Theme::for_dark(is_dark.get()),
             || {
                 container().background(ColorToken::Backdrop).child(
-                    rect()
+                    container()
                         .size(60.0, 60.0)
                         .background(Color::from_rgb8(255, 0, 0))
                         .clip_rounded(20.0),

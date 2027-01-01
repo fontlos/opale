@@ -170,13 +170,18 @@ fn header(
         .min_height(26.0)
         .gap(10.0)
         .align_center()
-        .child(rect().size(10.0, 10.0).rounded(5.0).background(move || {
-            if loading.get() {
-                ColorToken::Warning
-            } else {
-                ColorToken::Success
-            }
-        }))
+        .child(
+            container()
+                .size(10.0, 10.0)
+                .rounded(5.0)
+                .background(move || {
+                    if loading.get() {
+                        ColorToken::Warning
+                    } else {
+                        ColorToken::Success
+                    }
+                }),
+        )
         .child(
             label("OPALE ASYNC DASHBOARD")
                 .caption()

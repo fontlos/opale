@@ -19,11 +19,6 @@ pub fn container() -> Container {
     Container::default()
 }
 
-/// Semantic alias for an empty leaf [`Container`] (useful for styled bars, dots, dividers, and icons).
-pub fn rect() -> Container {
-    Container::default()
-}
-
 impl Container {
     /// Attach a single child view inside this container.
     pub fn child(mut self, child: impl View) -> Self {

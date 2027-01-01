@@ -75,7 +75,7 @@ fn header(items: ReadSignal<Vec<TodoItem>>) -> impl View {
         .gap(10.0)
         .align_center()
         .child(
-            rect()
+            container()
                 .size(10.0, 10.0)
                 .rounded(5.0)
                 .background(ColorToken::Primary),

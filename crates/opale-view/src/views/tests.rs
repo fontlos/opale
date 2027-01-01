@@ -250,7 +250,7 @@ fn reactive_background_updates_only_paint_facet_without_dirtying_layout() {
                     Color::from_rgb8(0, 0, 255)
                 }
             })
-            .child(rect().size(40.0, 40.0))
+            .child(container().size(40.0, 40.0))
     });
 
     tree.layout(vp());
@@ -277,8 +277,8 @@ fn unstyled_flex_creates_single_node_while_styled_flex_wraps_with_box() {
     let plain_tree = mount_root_view(&rt, &patches, || {
         row()
             .gap(8.0)
-            .child(rect().size(10.0, 10.0))
-            .child(rect().size(10.0, 10.0))
+            .child(container().size(10.0, 10.0))
+            .child(container().size(10.0, 10.0))
     });
     assert_eq!(plain_tree.len(), 4);
 
@@ -288,7 +288,7 @@ fn unstyled_flex_creates_single_node_while_styled_flex_wraps_with_box() {
             .gap(8.0)
             .padding(12.0)
             .background(hex(0x1e1e2e))
-            .children((0..2).map(|_| rect().size(10.0, 10.0)))
+            .children((0..2).map(|_| container().size(10.0, 10.0)))
     });
     assert_eq!(styled_tree.len(), 5);
 }
@@ -312,7 +312,7 @@ fn show_mounts_unmounts_and_disposes_implicit_branch_scope_cleanly() {
                 *sig_slot.borrow_mut() = Some(local);
                 let c = Rc::clone(&cleanups_ref);
                 on_cleanup(move || c.set(c.get() + 1));
-                rect().size(20.0, 20.0)
+                container().size(20.0, 20.0)
             },
         )
     });
@@ -351,7 +351,7 @@ fn for_each_reuses_surviving_nodes_and_disposes_implicit_item_scopes() {
             move |id| {
                 let log = Rc::clone(&disposed_ref);
                 on_cleanup(move || log.borrow_mut().push(id));
-                rect().size(16.0, 16.0)
+                container().size(16.0, 16.0)
             },
         )
         .gap(4.0)
@@ -383,11 +383,11 @@ fn view_ext_modifiers_and_option_view_layout_cleanly() {
 
     let mut tree = mount_root_view(&rt, &patches, || {
         let maybe_none: Option<Container> = None;
-        let maybe_some = Some(rect().size(20.0, 20.0));
+        let maybe_some = Some(container().size(20.0, 20.0));
         row()
             .child(maybe_none)
             .child(maybe_some.margin((10.0, 5.0)))
-            .child(rect().size(30.0, 10.0).clip().centered().expanded(1.0))
+            .child(container().size(30.0, 10.0).clip().centered().expanded(1.0))
     });
 
     tree.layout(vp());
@@ -423,7 +423,7 @@ fn show_fallback_swaps_branches_and_disposes_each_scope() {
                 l.borrow_mut().push("mount:then");
                 let c = Rc::clone(&log_then);
                 on_cleanup(move || c.borrow_mut().push("drop:then"));
-                rect().size(40.0, 20.0)
+                container().size(40.0, 20.0)
             },
         )
         .fallback(move || {
@@ -431,7 +431,7 @@ fn show_fallback_swaps_branches_and_disposes_each_scope() {
             l.borrow_mut().push("mount:else");
             let c = Rc::clone(&log_else);
             on_cleanup(move || c.borrow_mut().push("drop:else"));
-            rect().size(20.0, 20.0)
+            container().size(20.0, 20.0)
         })
     });
 
@@ -501,19 +501,19 @@ fn match_view_deduplicates_equal_keys_and_disposes_previous_arm_scope() {
                         l.borrow_mut().push("mount:home");
                         let c = Rc::clone(&log);
                         on_cleanup(move || c.borrow_mut().push("drop:home"));
-                        rect().size(10.0, 10.0).into_any()
+                        container().size(10.0, 10.0).into_any()
                     }
                     Tab::Settings => {
                         l.borrow_mut().push("mount:settings");
                         let c = Rc::clone(&log);
                         on_cleanup(move || c.borrow_mut().push("drop:settings"));
-                        row().child(rect().size(10.0, 10.0)).into_any()
+                        row().child(container().size(10.0, 10.0)).into_any()
                     }
                     Tab::About => {
                         l.borrow_mut().push("mount:about");
                         let c = Rc::clone(&log);
                         on_cleanup(move || c.borrow_mut().push("drop:about"));
-                        rect().size(30.0, 10.0).into_any()
+                        container().size(30.0, 10.0).into_any()
                     }
                 }
             },
@@ -665,7 +665,7 @@ fn text_input_focus_keyboard_editing_and_click_outside_blur() {
                     .on_change(move |s| changes_cb.borrow_mut().push(s.to_owned()))
                     .on_submit(move |s| submitted_cb.borrow_mut().push(s.to_owned())),
             )
-            .child(rect().size(180.0, 36.0).background(hex(0x313244)))
+            .child(container().size(180.0, 36.0).background(hex(0x313244)))
     });
 
     let win = WindowId::new(1);
@@ -900,7 +900,7 @@ fn box_min_max_and_fill_constraints_clamp_layout_cleanly() {
                     .min_height(min_h)
                     .min_width(80.0)
                     .max_width(120.0)
-                    .child(rect().size(30.0, 12.0)),
+                    .child(container().size(30.0, 12.0)),
             )
             .child(container().fill_width().max_width(150.0).height(10.0))
     });
@@ -934,13 +934,13 @@ fn reactive_opacity_and_visible_dirty_only_paint_and_preserve_layout() {
     let mut tree = mount_root_view(&rt, &patches, move || {
         row()
             .child(
-                button(rect().size(20.0, 20.0))
+                button(container().size(20.0, 20.0))
                     .size(40.0, 30.0)
                     .on_click(move || clicks_cb.set(clicks_cb.get() + 1))
                     .visible(shown)
                     .opacity(alpha),
             )
-            .child(rect().size(20.0, 20.0))
+            .child(container().size(20.0, 20.0))
     });
 
     let win = WindowId::new(1);
@@ -1156,7 +1156,7 @@ fn theme_provider_hot_swaps_paint_only_and_supports_nested_overrides() {
 
                 column()
                     .child(
-                        rect()
+                        container()
                             .size(40.0, 20.0)
                             .background(move || outer_t.with(|th| th.colors.surface)),
                     )
@@ -1164,7 +1164,7 @@ fn theme_provider_hot_swaps_paint_only_and_supports_nested_overrides() {
                         let inner_t = use_theme();
                         let flag = Rc::clone(&inner_flag);
                         create_effect(move || flag.set(inner_t.with(|th| th.is_dark)));
-                        rect()
+                        container()
                             .size(40.0, 20.0)
                             .background(move || inner_t.with(|th| th.colors.surface))
                     }))
@@ -1213,7 +1213,7 @@ fn reactive_disabled_and_clip_rounded_modifiers_preserve_layout_and_block_intera
                         let obs = Rc::clone(&obs_cb);
                         create_effect(move || obs.set(eff.get()));
                         let c = Rc::clone(&clicks_cb);
-                        button(rect().size(20.0, 20.0))
+                        button(container().size(20.0, 20.0))
                             .size(100.0, 100.0)
                             .on_click(move || c.set(c.get() + 1))
                     },
@@ -1303,7 +1303,7 @@ fn button_supports_keyboard_enter_space_and_focus_ring() {
     let clicks_cb = Rc::clone(&clicks);
 
     let mut tree = mount_root_view(&rt, &patches, move || {
-        button(rect().size(20.0, 12.0))
+        button(container().size(20.0, 12.0))
             .primary()
             .size(100.0, 40.0)
             .on_click(move || clicks_cb.set(clicks_cb.get() + 1))
@@ -1390,7 +1390,7 @@ fn theme_controller_toggles_root_theme_paint_only_without_theme_provider() {
         container()
             .background(move || theme.with(|t| t.colors.backdrop))
             .child(
-                button(rect().size(20.0, 20.0))
+                button(container().size(20.0, 20.0))
                     .size(80.0, 40.0)
                     .on_click(move || ctrl.toggle()),
             )
@@ -1460,7 +1460,7 @@ fn primary_focus_ring_contrasts_fill_and_disabled_buttons_use_muted_surface() {
     let mut disabled = rt.enter(|| create_signal(false));
 
     let mut tree = mount_root_view(&rt, &patches, move || {
-        button(rect().size(20.0, 12.0))
+        button(container().size(20.0, 12.0))
             .primary()
             .size(100.0, 40.0)
             .disabled(disabled)
@@ -1641,7 +1641,7 @@ fn theme_memo_shared_controller_zero_disabled_wrapper_and_zero_initial_patches()
             },
             || {
                 let theme = use_theme();
-                rect()
+                container()
                     .size(10.0, 10.0)
                     .background(move || theme.with(|t| t.colors.surface))
             },
@@ -1652,7 +1652,9 @@ fn theme_memo_shared_controller_zero_disabled_wrapper_and_zero_initial_patches()
     // 3. 静态 .disabled(false) 零额外 Disabled 包装节点 (整棵树仅 RootHost + Container = 2 节点).
     let rt2 = ReactiveRuntime::new();
     let patches2 = Rc::new(RefCell::new(PatchQueue::new()));
-    let tree2 = mount_root_view(&rt2, &patches2, || rect().size(10.0, 10.0).disabled(false));
+    let tree2 = mount_root_view(&rt2, &patches2, || {
+        container().size(10.0, 10.0).disabled(false)
+    });
     assert_eq!(tree2.len(), 2);
 
     // 4. 主题化 Label / TextInput / .disabled(sig) / .clip_rounded(sig) 挂载首帧不投递冗余 UpdateWidget 补丁.
@@ -1936,9 +1938,9 @@ fn show_and_match_slot_widget_forward_expanded_flex_factor() {
     let visible = rt.enter(|| create_signal(true));
 
     let mut tree = mount_root_view(&rt, &patches, move || {
-        row().child(rect().size(50.0, 20.0)).child(show(
+        row().child(container().size(50.0, 20.0)).child(show(
             move || visible.get(),
-            || rect().height(20.0).expanded(1.0),
+            || container().height(20.0).expanded(1.0),
         ))
     });
 
@@ -1989,9 +1991,13 @@ fn styled_container_and_label_emit_zero_redundant_initial_patches_and_for_each_p
     // 验证 ForEach 先 .gap(10.0) 再 .horizontal() 不会丢弃已设间距.
     let items = rt.enter(|| create_signal(vec![1_u32, 2]));
     let mut fe_tree = mount_root_view(&rt, &patches, move || {
-        for_each(move || items.get(), |&x| x, |_| rect().size(20.0, 10.0))
-            .gap(10.0)
-            .horizontal()
+        for_each(
+            move || items.get(),
+            |&x| x,
+            |_| container().size(20.0, 10.0),
+        )
+        .gap(10.0)
+        .horizontal()
     });
     fe_tree.layout(vp());
     let fe_id = fe_tree.children(fe_tree.root_id()).expect("root")[0];
@@ -2019,7 +2025,7 @@ fn color_token_elevation_and_theme_override_hot_swap_with_zero_widget_effects() 
                 move |t| {
                     t.colors.primary = custom_primary;
                 },
-                || button(rect().size(20.0, 10.0)).primary().sm(),
+                || button(container().size(20.0, 10.0)).primary().sm(),
             ))
     });
 

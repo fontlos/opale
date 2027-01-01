@@ -402,7 +402,7 @@ mod tests {
     use super::*;
     use crate::style::{use_theme, use_theme_controller};
     use crate::task::{create_signal_sender, sleep, spawn_local};
-    use crate::view::{Styled, rect};
+    use crate::view::{Styled, container};
 
     fn mount_app_window_with_id<H, R, V: View>(
         app: &mut App<H, R>,
@@ -426,7 +426,7 @@ mod tests {
         let mut app = App::new().with_theme_mode(ThemeMode::System);
         mount_app_window(&mut app, || {
             let theme = use_theme();
-            rect()
+            container()
                 .size(40.0, 40.0)
                 .background(move || theme.with(|t| t.colors.surface))
         });
@@ -464,7 +464,7 @@ mod tests {
         let mut custom = Theme::light();
         custom.colors.primary = Color::from_rgb8(12, 34, 56);
         let mut custom_app = App::new().with_theme(custom);
-        mount_app_window(&mut custom_app, || rect().size(20.0, 20.0));
+        mount_app_window(&mut custom_app, || container().size(20.0, 20.0));
         commands.clear();
         custom_app.on_event(dark_event, &mut commands).unwrap();
         assert_eq!(
@@ -502,7 +502,7 @@ mod tests {
                 count.set(10);
             });
 
-            rect().size(40.0, 40.0).background(move || {
+            container().size(40.0, 40.0).background(move || {
                 if count.get() > 0 {
                     Color::WHITE
                 } else {
@@ -546,13 +546,13 @@ mod tests {
 
         mount_app_window_with_id(&mut app, INITIAL_WINDOW_ID, || {
             let theme = use_theme();
-            rect()
+            container()
                 .size(40.0, 40.0)
                 .background(move || theme.with(|t| t.colors.surface))
         });
         mount_app_window_with_id(&mut app, second_win, || {
             let theme = use_theme();
-            rect()
+            container()
                 .size(40.0, 40.0)
                 .background(move || theme.with(|t| t.colors.surface))
         });
@@ -733,7 +733,7 @@ mod tests {
             RecordingRenderer(Rc::clone(&counters)),
         )
         .with_window(WindowDescriptor::new().with_title("Custom Backend"))
-        .run(|| rect().size(80.0, 40.0).background(Color::WHITE))
+        .run(|| container().size(80.0, 40.0).background(Color::WHITE))
         .unwrap();
 
         assert_eq!(seen_title.borrow().as_str(), "Custom Backend");
@@ -758,7 +758,7 @@ mod tests {
                 seen_title: Rc::new(RefCell::new(String::new())),
             })
             .with_renderer(boxed_renderer)
-            .run(|| rect().size(20.0, 20.0).background(Color::BLACK))
+            .run(|| container().size(20.0, 20.0).background(Color::BLACK))
             .unwrap();
         assert_eq!(boxed_counters.frames_presented.load(Ordering::SeqCst), 2);
         assert_eq!(*boxed_counters.last_clear.borrow(), None);
@@ -768,7 +768,7 @@ mod tests {
             seen_title: Rc::new(RefCell::new(String::new())),
         };
         App::with_backend(noop_host, NoopRenderer::new())
-            .run(|| rect().size(10.0, 10.0))
+            .run(|| container().size(10.0, 10.0))
             .unwrap();
     }
 }

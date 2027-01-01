@@ -16,7 +16,7 @@ mod text_input;
 mod tests;
 
 pub use button::{Button, ButtonVariant, button};
-pub use container::{Container, container, rect};
+pub use container::{Container, container};
 pub use control_flow::{Match, Show, match_view, show};
 pub use ext::ViewExt;
 pub use for_each::{ForEach, for_each};

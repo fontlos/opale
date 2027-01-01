@@ -55,7 +55,7 @@ fn status_bar(count: ReadSignal<usize>, accent: ReadSignal<ColorToken>) -> impl 
         .height(24.0)
         .gap(10.0)
         .align_center()
-        .child(rect().size(10.0, 10.0).rounded(5.0).background(accent))
+        .child(container().size(10.0, 10.0).rounded(5.0).background(accent))
         .child(
             label("COUNTER")
                 .caption()
@@ -109,7 +109,7 @@ fn progress_bar(count: ReadSignal<usize>, accent: ReadSignal<ColorToken>) -> imp
         .border(1.0, ColorToken::Border)
         .align(Alignment::CENTER_LEFT)
         .child(
-            rect()
+            container()
                 .height(10.0)
                 .width(move || (count.get() as f64 / MAX_STEPS as f64) * 358.0)
                 .background(accent),
@@ -128,7 +128,7 @@ fn tally_strip(count: ReadSignal<usize>) -> impl View {
                 7..=10 => ColorToken::Success,
                 _ => ColorToken::Primary,
             };
-            rect().size(20.0, 42.0).rounded(7.0).background(color)
+            container().size(20.0, 42.0).rounded(7.0).background(color)
         },
     )
     .horizontal()

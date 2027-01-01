@@ -21,6 +21,6 @@ pub use theme::{
 };
 pub use views::{
     Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match, Show,
-    Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label, match_view,
-    rect, row, show, spacer, stack, text_input,
+    Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label, match_view, row,
+    show, spacer, stack, text_input,
 };
