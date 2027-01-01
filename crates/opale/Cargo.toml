@@ -28,8 +28,5 @@ opale-text = { workspace = true }
 opale-theme = { workspace = true }
 opale-view = { workspace = true }
 
-[dev-dependencies]
-raw-window-handle = { workspace = true }
-
 [lints]
 workspace = true

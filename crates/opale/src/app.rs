@@ -574,22 +574,6 @@ mod tests {
 
     #[test]
     fn app_runs_end_to_end_with_custom_pluggable_host_and_renderer() {
-        use raw_window_handle::{
-            DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
-        };
-
-        struct DummyNativeWindow;
-        impl HasWindowHandle for DummyNativeWindow {
-            fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-                Err(HandleError::Unavailable)
-            }
-        }
-        impl HasDisplayHandle for DummyNativeWindow {
-            fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-                Err(HandleError::Unavailable)
-            }
-        }
-
         #[derive(Default)]
         struct RenderCounters {
             surfaces_created: AtomicUsize,
@@ -698,7 +682,7 @@ mod tests {
                 *self.seen_title.borrow_mut() = initial_window.title().to_owned();
                 let vp = Viewport::new(PhysicalSize::new(320, 200), 1.0);
                 let resized_vp = Viewport::new(PhysicalSize::new(640, 400), 2.0);
-                let win: Arc<dyn NativeWindow> = Arc::new(DummyNativeWindow);
+                let win: Arc<dyn NativeWindow> = Arc::new(opale_platform::HeadlessWindow);
 
                 handler.on_window_surface_created(INITIAL_WINDOW_ID, win, vp)?;
                 let mut commands = Vec::new();

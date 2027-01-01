@@ -1,7 +1,9 @@
 //! Window identifiers, viewports, descriptors, and native handle contracts.
 
 use kurbo::{Point, Size};
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
 
 /// A stable identifier for a window managed across the host and engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -249,6 +251,25 @@ impl Default for WindowDescriptor {
 pub trait NativeWindow: HasWindowHandle + HasDisplayHandle {}
 
 impl<T: HasWindowHandle + HasDisplayHandle + ?Sized> NativeWindow for T {}
+
+/// A placeholder [`NativeWindow`] backed by no OS window handle.
+///
+/// Useful for headless [`Host`](crate::Host) implementations, mock renderers,
+/// and tests that drive surface lifecycle callbacks
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HeadlessWindow;
+
+impl HasWindowHandle for HeadlessWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+impl HasDisplayHandle for HeadlessWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
 
 fn sanitize_dimension(value: f64) -> f64 {
     if value.is_finite() && value > 0.0 {

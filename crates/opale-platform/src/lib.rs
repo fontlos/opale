@@ -21,4 +21,6 @@ pub use host::{Host, HostHandler, INITIAL_WINDOW_ID, NoopHost};
 pub use kurbo::{Point, Rect, Size};
 pub use service::PlatformServices;
 pub use wake::WakeHandle;
-pub use window::{NativeWindow, PhysicalSize, Viewport, WindowDescriptor, WindowId};
+pub use window::{
+    HeadlessWindow, NativeWindow, PhysicalSize, Viewport, WindowDescriptor, WindowId,
+};

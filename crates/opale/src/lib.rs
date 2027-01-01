@@ -102,7 +102,7 @@ pub mod host {
     pub use crate::app::DefaultHost;
     #[cfg(feature = "host-winit")]
     pub use opale_host_winit::WinitHost;
-    pub use opale_platform::{Host, HostHandler, INITIAL_WINDOW_ID, NoopHost};
+    pub use opale_platform::{HeadlessWindow, Host, HostHandler, INITIAL_WINDOW_ID, NoopHost};
 }
 
 /// Pluggable renderer contracts and optional built-in rendering backends.
