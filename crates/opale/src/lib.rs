@@ -1,21 +1,21 @@
 //! Opale, a fine-grained reactive GUI framework.
 //!
+//! `opale` is the thin composition root and user-facing facade wiring the
+//! headless engine (`opale-core`), declarative view layer (`opale-view`),
+//! layered theme data (`opale-theme`), reactive/async runtimes, text engine,
+//! and pluggable host/renderer backends behind [`App`].
+//!
 //! Applications typically import [`prelude`] (`use opale::prelude::*;`) for
-//! declarative views, reactive state, and core color constructors, while
-//! specialized types are organized into focused domain modules ([`view`],
-//! [`reactive`], [`task`], [`color`], [`text`], [`layout`], [`style`],
-//! [`geometry`], [`event`], [`window`], [`a11y`], and the low-level
-//! [`engine`] escape hatch).
+//! declarative views, reactive state, semantic tokens, and core color
+//! constructors, while specialized types are organized into focused domain
+//! modules ([`view`], [`reactive`], [`task`], [`color`], [`text`], [`layout`],
+//! [`style`], [`geometry`], [`event`], [`window`], [`a11y`], [`host`],
+//! [`render`], and the low-level [`engine`] escape hatch).
 
 mod app;
-mod mount;
-mod prop;
-mod theme;
-mod views;
 
 pub use app::App;
-pub use mount::{AnyView, View};
-pub use views::{FlexLayout, Interactive, Styled, ViewExt};
+pub use opale_view::{AnyView, FlexLayout, Interactive, Styled, View, ViewExt};
 
 /// Fine-grained reactive primitives (`Signal`, `Memo`, `ScopeId`, `batch`, and implicit constructors).
 pub use opale_reactive as reactive;
@@ -32,9 +32,9 @@ pub mod task {
 
 /// Declarative `View` protocol, unified reactive properties, styling traits, and built-in views.
 pub mod view {
-    pub use crate::mount::{AnyView, Empty, View};
-    pub use crate::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
-    pub use crate::views::{
+    pub use opale_view::mount::{AnyView, Empty, View};
+    pub use opale_view::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
+    pub use opale_view::views::{
         Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match,
         Show, Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label,
         match_view, rect, row, show, spacer, stack, text_input,
@@ -58,16 +58,19 @@ pub mod layout {
 
 /// Visual and interaction styling primitives (box shadows, cursors, interaction states, and layered themes).
 pub mod style {
-    pub use crate::theme::{
-        ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
-        ColorSpec, ColorToken, ComponentThemes, ControlSize, ControlState, Elevation, ShadowSpec,
-        TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle, Theme, ThemeColors,
-        ThemeController, ThemeDiff, ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode,
-        ThemeRadii, ThemeShadows, ThemeSpacing, ThemeTypography, theme_override, theme_provider,
-        use_disabled, use_theme, use_theme_controller,
-    };
     pub use opale_platform::command::CursorIcon;
     pub use opale_scene::BoxShadow;
+    pub use opale_theme::{
+        ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
+        ColorSpec, ColorToken, ComponentThemes, ControlSize, ControlState, Elevation, ShadowSpec,
+        TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle, Theme, ThemeColors, ThemeDiff,
+        ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode, ThemeRadii, ThemeShadows,
+        ThemeSpacing, ThemeTypography,
+    };
+    pub use opale_view::theme::{
+        ThemeController, theme_override, theme_provider, use_disabled, use_theme,
+        use_theme_controller,
+    };
 }
 
 /// 2D logical-pixel geometry primitives.
@@ -116,16 +119,16 @@ pub mod render {
 /// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
 pub mod engine {
     pub use crate::app::sync_pending_fonts;
-    pub use crate::mount::{
-        MountCx, SharedPatchQueue, SharedTextSystem, drain_patches_until_quiescent,
-        mount_root_view, mount_root_view_with_text,
-    };
     pub use opale_async::AsyncRuntime;
     pub use opale_core::layout::BoxConstraints;
     pub use opale_core::{Engine, NodeId, PatchQueue, UiTree, Widget, patch, tree, widget};
     pub use opale_platform::{HostCommand, PlatformEvent};
     pub use opale_scene::{Scene, SceneFragment};
     pub use opale_text::{LineMetrics, ShapedRun, TextLayout, TextSystem};
+    pub use opale_view::mount::{
+        MountCx, SharedPatchQueue, SharedTextSystem, drain_patches_until_quiescent,
+        mount_root_view, mount_root_view_with_text,
+    };
 }
 
 /// Curated high-level imports for declarative Opale applications.

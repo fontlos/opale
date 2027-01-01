@@ -1,4 +1,4 @@
-//! Scoped zero-effect [`ThemeStore`], [`ThemeController`], [`theme_provider`],
+//! Scoped zero-effect theme store, [`ThemeController`], [`theme_provider`],
 //! [`theme_override`], and context hooks (`use_theme`, `use_theme_controller`,
 //! `use_disabled`) wired over [`opale_theme`].
 
@@ -118,10 +118,11 @@ struct ControllerFlags {
 
 /// Controller handle for updating the active root [`Theme`] and [`ThemeMode`] at runtime.
 ///
-/// Provided automatically on the root scope by [`App`](crate::App) and retrieved anywhere
-/// in the tree via [`use_theme_controller`]. Updating the root theme triggers a single
-/// subtree invalidation (`PAINT`-only for color/shadow switches, `LAYOUT | PAINT` for
-/// typography/spacing changes) without rebuilding the UI tree.
+/// Installed on the root scope via [`ThemeController::new_on_scope`] (automatically by
+/// `opale::App` or [`mount_root_view`](crate::mount::mount_root_view)) and retrieved
+/// anywhere in the tree via [`use_theme_controller`]. Updating the root theme triggers a
+/// single subtree invalidation (`PAINT`-only for color/shadow switches, `LAYOUT | PAINT`
+/// for typography/spacing changes) without rebuilding the UI tree.
 #[derive(Clone)]
 pub struct ThemeController {
     store: ThemeStore,
@@ -141,7 +142,8 @@ impl std::fmt::Debug for ThemeController {
 }
 
 impl ThemeController {
-    pub(crate) fn new_on_scope(scope: ScopeId) -> Self {
+    /// Install a root [`ThemeController`] and its backing theme store on `scope`.
+    pub fn new_on_scope(scope: ScopeId) -> Self {
         let initial = Theme::dark();
         let theme = scope.create_signal(initial.clone());
         let mode = scope.create_signal(ThemeMode::Dark);
@@ -170,8 +172,8 @@ impl ThemeController {
         self.mode.read_only()
     }
 
-    /// Current root backdrop color used by [`App`](crate::App) as the default window clear color.
-    pub(crate) fn backdrop_color(&self) -> Color {
+    /// Current root backdrop color suitable as the default window clear color.
+    pub fn backdrop_color(&self) -> Color {
         self.store.with(|t| t.colors.backdrop)
     }
 
@@ -230,7 +232,8 @@ impl ThemeController {
         });
     }
 
-    pub(crate) fn apply_system_appearance(&self, dark: bool) {
+    /// Synchronize an OS light/dark appearance notification when in [`ThemeMode::System`].
+    pub fn apply_system_appearance(&self, dark: bool) {
         let mut flags = self.flags.get();
         flags.os_is_dark = dark;
         self.flags.set(flags);
@@ -279,8 +282,8 @@ pub fn use_theme() -> ReadSignal<Theme> {
     use_theme_store().signal()
 }
 
-/// Retrieve the root [`ThemeController`] provided by [`App`](crate::App) or
-/// [`mount_root_view`](crate::engine::mount_root_view).
+/// Retrieve the root [`ThemeController`] installed on the root scope (e.g. by `opale::App`
+/// or [`mount_root_view`](crate::mount::mount_root_view)).
 ///
 /// Use this to switch the global theme (`toggle`, `set_mode`, `set_theme`, `update`)
 /// from any descendant callback without wrapping the root view in [`theme_provider`].

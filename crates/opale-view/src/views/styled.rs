@@ -646,7 +646,7 @@ pub trait Styled: Sized {
     #[doc(hidden)]
     fn box_style_mut(&mut self) -> &mut BoxStyle;
 
-    /// Set a static (`Color` / [`ColorToken`](crate::style::ColorToken)) or reactive fill color.
+    /// Set a static (`Color` / [`ColorToken`](opale_theme::ColorToken)) or reactive fill color.
     ///
     /// Theme tokens resolve at paint time with zero reactive effects; reactive updates
     /// invalidate only `PAINT`, skipping layout.
@@ -661,7 +661,7 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Set a static (`Color` / [`ColorToken`](crate::style::ColorToken)) or reactive border.
+    /// Set a static (`Color` / [`ColorToken`](opale_theme::ColorToken)) or reactive border.
     ///
     /// Reactive updates invalidate only `PAINT`.
     fn border(mut self, width: f64, color: impl IntoColorProp) -> Self {
@@ -669,7 +669,7 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Attach a static ([`BoxShadow`] / [`Elevation`](crate::style::Elevation)) or reactive shadow.
+    /// Attach a static ([`BoxShadow`] / [`Elevation`](opale_theme::Elevation)) or reactive shadow.
     ///
     /// Reactive updates invalidate only `PAINT`.
     fn shadow(mut self, shadow: impl IntoShadowProp) -> Self {

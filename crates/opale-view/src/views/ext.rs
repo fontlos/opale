@@ -74,8 +74,8 @@ pub trait ViewExt: View + Sized {
     /// Disable pointer hit-testing, keyboard focus, and input events for this view
     /// and its entire subtree while preserving layout and painting.
     ///
-    /// Also propagates the effective disabled state through [`use_disabled`](crate::style::use_disabled)
-    /// so descendant themed controls switch to [`ControlState::Disabled`](crate::style::ControlState::Disabled).
+    /// Also propagates the effective disabled state through [`use_disabled`](crate::theme::use_disabled)
+    /// so descendant themed controls switch to [`ControlState::Disabled`](opale_theme::ControlState::Disabled).
     /// Reactive updates invalidate only `PAINT | A11Y`.
     fn disabled(self, disabled: impl IntoProp<bool>) -> impl View {
         DisabledView {

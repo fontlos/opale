@@ -1,5 +1,5 @@
 //! Interactive declarative [`Button`] view backed by a dedicated zero-effect
-//! `ButtonWidget` driven by [`ButtonTheme`](crate::style::ButtonTheme),
+//! `ButtonWidget` driven by [`ButtonTheme`](opale_theme::ButtonTheme),
 //! [`ControlSize`], [`ControlState`], and keyboard `Enter`/`Space` activation.
 
 use std::any::Any;
@@ -267,7 +267,7 @@ impl Widget for ButtonWidget {
     }
 }
 
-/// Interactive tactile button builder driven by [`ButtonTheme`](crate::style::ButtonTheme),
+/// Interactive tactile button builder driven by [`ButtonTheme`](opale_theme::ButtonTheme),
 /// [`ControlSize`], and [`ControlState`].
 ///
 /// Uses a dedicated retained `ButtonWidget` with zero per-button reactive signals or
@@ -288,7 +288,7 @@ pub struct Button {
     label: Option<String>,
 }
 
-/// Create an interactive [`Button`] wrapping `child` with defaults from [`ButtonTheme`](crate::style::ButtonTheme).
+/// Create an interactive [`Button`] wrapping `child` with defaults from [`ButtonTheme`](opale_theme::ButtonTheme).
 pub fn button(child: impl View) -> Button {
     Button {
         child: child.into_any(),
@@ -367,13 +367,13 @@ impl Button {
         self
     }
 
-    /// Set an explicit unfocused border width and color (`Color` or [`ColorToken`](crate::style::ColorToken)).
+    /// Set an explicit unfocused border width and color (`Color` or [`ColorToken`](opale_theme::ColorToken)).
     pub fn border(mut self, width: f64, color: impl Into<ColorSpec>) -> Self {
         self.border = Some((sanitize_non_negative(width), color.into()));
         self
     }
 
-    /// Attach a static ([`BoxShadow`](opale_scene::BoxShadow) / [`Elevation`](crate::style::Elevation))
+    /// Attach a static ([`BoxShadow`](opale_scene::BoxShadow) / [`Elevation`](opale_theme::Elevation))
     /// or reactive shadow to the button.
     pub fn shadow(mut self, shadow: impl IntoShadowProp) -> Self {
         self.shadow = Some(shadow.into_shadow_prop());

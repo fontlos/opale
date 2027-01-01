@@ -19,11 +19,11 @@ use opale_reactive::ReactiveRuntime;
 use opale_render::{Frame, RenderError, RenderTarget, Renderer, SurfaceId};
 use opale_text::TextSystem;
 
-use crate::mount::{
+use opale_view::mount::{
     SharedPatchQueue, SharedTextSystem, View, drain_patches_until_quiescent,
     mount_root_view_with_text,
 };
-use crate::theme::{Theme, ThemeController, ThemeMode};
+use opale_view::theme::{Theme, ThemeController, ThemeMode};
 
 /// Default platform [`Host`] selected by crate features (`WinitHost` when `host-winit`
 /// is enabled, otherwise [`NoopHost`](opale_platform::NoopHost)).

@@ -11,6 +11,7 @@ members = [
     "crates/opale-scene",
     "crates/opale-text",
     "crates/opale-theme",
+    "crates/opale-view",
 
     "examples/async_demo",
     "examples/counter",
@@ -58,6 +59,7 @@ opale-render-vello-cpu = { path = "crates/opale-render-vello-cpu" }
 opale-scene = { path = "crates/opale-scene" }
 opale-text = { path = "crates/opale-text" }
 opale-theme = { path = "crates/opale-theme" }
+opale-view = { path = "crates/opale-view" }
 
 [workspace.lints.rust]
 missing_docs = "warn"

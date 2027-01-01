@@ -1,0 +1,26 @@
+//! Headless declarative `View` layer, reactive property bindings, scoped theme
+//! wiring, styling traits, and built-in UI controls for Opale.
+//!
+//! `opale-view` sits strictly below `opale` and has zero dependency on platform
+//! hosts (`winit`), rendering backends (`vello_cpu`, `softbuffer`), or `App`.
+//! Third-party component libraries can depend directly on `opale-view` and
+//! `opale-theme` without compiling any windowing or rasterization stack.
+
+pub mod mount;
+pub mod prop;
+pub mod theme;
+pub mod views;
+
+pub use mount::{
+    AnyView, Empty, MountCx, SharedPatchQueue, SharedTextSystem, View,
+    drain_patches_until_quiescent, mount_root_view, mount_root_view_with_text,
+};
+pub use prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
+pub use theme::{
+    ThemeController, theme_override, theme_provider, use_disabled, use_theme, use_theme_controller,
+};
+pub use views::{
+    Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match, Show,
+    Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label, match_view,
+    rect, row, show, spacer, stack, text_input,
+};

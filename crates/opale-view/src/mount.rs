@@ -16,7 +16,7 @@ use crate::theme::{diff_to_dirty, ensure_default_theme_on_scope, use_theme_store
 /// Shared deferred patch queue populated by reactive effects and drained by the engine.
 pub type SharedPatchQueue = Rc<RefCell<PatchQueue>>;
 
-/// Shared text shaping and font discovery runtime owned by [`App`](crate::App) or a headless test.
+/// Shared text shaping and font discovery runtime owned by an application driver or headless test.
 pub type SharedTextSystem = Rc<RefCell<TextSystem>>;
 
 /// Context provided while mounting a [`View`] into a retained [`UiTree`].

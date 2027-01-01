@@ -1,5 +1,5 @@
 //! Single-line editable declarative [`TextInput`] view with keyboard, IME support,
-//! and zero-effect [`TextInputTheme`](crate::style::TextInputTheme) resolution.
+//! and zero-effect [`TextInputTheme`](opale_theme::TextInputTheme) resolution.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -760,13 +760,13 @@ impl TextInput {
         self
     }
 
-    /// Override the text foreground color (`Color` or [`ColorToken`](crate::style::ColorToken)).
+    /// Override the text foreground color (`Color` or [`ColorToken`](opale_theme::ColorToken)).
     pub fn color(mut self, color: impl Into<ColorSpec>) -> Self {
         self.overrides.color = Some(color.into());
         self
     }
 
-    /// Override the placeholder text color (`Color` or [`ColorToken`](crate::style::ColorToken)).
+    /// Override the placeholder text color (`Color` or [`ColorToken`](opale_theme::ColorToken)).
     pub fn placeholder_color(mut self, color: impl Into<ColorSpec>) -> Self {
         self.overrides.placeholder_color = Some(color.into());
         self

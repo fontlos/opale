@@ -1114,7 +1114,7 @@ fn container_clears_pressed_state_on_window_blur() {
 fn theme_provider_hot_swaps_paint_only_and_supports_nested_overrides() {
     use opale_reactive::create_effect;
 
-    use crate::style::{ControlState, Theme, theme_provider, use_theme};
+    use crate::theme::{ControlState, Theme, theme_provider, use_theme};
 
     // 验证 ControlState 优先级: Disabled > Active > Hover > Focus > Normal.
     assert_eq!(
@@ -1190,7 +1190,7 @@ fn reactive_disabled_and_clip_rounded_modifiers_preserve_layout_and_block_intera
     use opale_core::UiTree;
     use opale_reactive::create_effect;
 
-    use crate::style::use_disabled;
+    use crate::theme::use_disabled;
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -1379,7 +1379,7 @@ fn button_supports_keyboard_enter_space_and_focus_ring() {
 
 #[test]
 fn theme_controller_toggles_root_theme_paint_only_without_theme_provider() {
-    use crate::style::{ThemeMode, use_theme, use_theme_controller};
+    use crate::theme::{ThemeMode, use_theme, use_theme_controller};
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -1453,7 +1453,7 @@ fn primary_focus_ring_contrasts_fill_and_disabled_buttons_use_muted_surface() {
     use opale_platform::event::KeyEvent;
     use opale_scene::{Brush, DrawOp, Scene};
 
-    use crate::style::Theme;
+    use crate::theme::Theme;
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -1533,7 +1533,7 @@ fn primary_focus_ring_contrasts_fill_and_disabled_buttons_use_muted_surface() {
 fn disabled_text_input_suppresses_focus_visuals_and_keystroke_is_paint_only() {
     use opale_scene::{Brush, DrawOp, Scene};
 
-    use crate::style::Theme;
+    use crate::theme::Theme;
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -1615,7 +1615,7 @@ fn disabled_text_input_suppresses_focus_visuals_and_keystroke_is_paint_only() {
 #[test]
 fn theme_memo_shared_controller_zero_disabled_wrapper_and_zero_initial_patches() {
     use crate::mount::MountCx;
-    use crate::style::{Theme, theme_provider, use_theme, use_theme_controller};
+    use crate::theme::{Theme, theme_provider, use_theme, use_theme_controller};
 
     // 1. 在独立 ReactiveRuntime 中先调 use_theme() 再调 use_theme_controller() 必须共享同一底层信号.
     let standalone_rt = ReactiveRuntime::new();
@@ -1690,7 +1690,7 @@ fn theme_memo_shared_controller_zero_disabled_wrapper_and_zero_initial_patches()
 fn reactive_shadow_updates_paint_only_on_theme_switch() {
     use opale_scene::{BoxShadow, DrawOp, Scene};
 
-    use crate::style::{Theme, use_theme, use_theme_controller};
+    use crate::theme::{Theme, use_theme, use_theme_controller};
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -1734,7 +1734,7 @@ fn reactive_shadow_updates_paint_only_on_theme_switch() {
 fn button_drag_outside_cancels_click_repeat_keys_ignored_and_foreground_propagates() {
     use opale_scene::{Brush, DrawOp, Scene};
 
-    use crate::style::Theme;
+    use crate::theme::Theme;
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -2004,7 +2004,7 @@ fn styled_container_and_label_emit_zero_redundant_initial_patches_and_for_each_p
 fn color_token_elevation_and_theme_override_hot_swap_with_zero_widget_effects() {
     use opale_scene::{Brush, DrawOp, Scene};
 
-    use crate::style::{ColorToken, Elevation, Theme, theme_override, use_theme_controller};
+    use crate::theme::{ColorToken, Elevation, Theme, theme_override, use_theme_controller};
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
@@ -2094,7 +2094,7 @@ fn color_token_elevation_and_theme_override_hot_swap_with_zero_widget_effects() 
 
 #[test]
 fn theme_controller_update_distinguishes_layout_metrics_from_paint_only_changes() {
-    use crate::style::use_theme_controller;
+    use crate::theme::use_theme_controller;
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
