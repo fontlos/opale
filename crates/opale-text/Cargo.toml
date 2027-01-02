@@ -9,14 +9,8 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-[features]
-default = ["system-fonts", "complex-scripts"]
-system-fonts = ["parley/system"]
-complex-scripts = ["parley/complex-scripts"]
-
 [dependencies]
 opale-scene = { workspace = true }
-parley = { version = "0.14", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

@@ -1,13 +1,6 @@
-//! Opale-owned typography and paragraph styling types hiding `parley` internals.
+//! Backend-agnostic typography and paragraph styling descriptors.
 
 use std::borrow::Cow;
-
-use parley::{
-    Alignment as ParleyAlignment, FontFamily as ParleyFontFamily,
-    FontFamilyName as ParleyFontFamilyName, FontStyle as ParleyFontStyle,
-    FontWeight as ParleyFontWeight, GenericFamily as ParleyGenericFamily,
-    LineHeight as ParleyLineHeight,
-};
 
 /// Font weight on the standard OpenType 1..=1000 scale (`400` normal, `700` bold).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,10 +39,6 @@ impl FontWeight {
     pub const fn value(self) -> f32 {
         self.0
     }
-
-    pub(crate) fn to_parley(self) -> ParleyFontWeight {
-        ParleyFontWeight::new(self.0)
-    }
 }
 
 impl Default for FontWeight {
@@ -68,16 +57,6 @@ pub enum FontStyle {
     Italic,
     /// Oblique slant with optional angle in degrees.
     Oblique(Option<f32>),
-}
-
-impl FontStyle {
-    pub(crate) fn to_parley(self) -> ParleyFontStyle {
-        match self {
-            Self::Normal => ParleyFontStyle::Normal,
-            Self::Italic => ParleyFontStyle::Italic,
-            Self::Oblique(angle) => ParleyFontStyle::Oblique(angle.filter(|a| a.is_finite())),
-        }
-    }
 }
 
 /// Primary font family selection.
@@ -101,24 +80,6 @@ impl FontFamily {
     pub fn named(name: impl Into<Cow<'static, str>>) -> Self {
         Self::Named(name.into())
     }
-
-    pub(crate) fn to_parley(&self) -> ParleyFontFamily<'_> {
-        match self {
-            Self::SystemUi => ParleyFontFamily::Single(ParleyFontFamilyName::Generic(
-                ParleyGenericFamily::SystemUi,
-            )),
-            Self::SansSerif => ParleyFontFamily::Single(ParleyFontFamilyName::Generic(
-                ParleyGenericFamily::SansSerif,
-            )),
-            Self::Serif => {
-                ParleyFontFamily::Single(ParleyFontFamilyName::Generic(ParleyGenericFamily::Serif))
-            }
-            Self::Monospace => ParleyFontFamily::Single(ParleyFontFamilyName::Generic(
-                ParleyGenericFamily::Monospace,
-            )),
-            Self::Named(name) => ParleyFontFamily::named(name.as_ref()),
-        }
-    }
 }
 
 /// Horizontal text alignment within the layout width.
@@ -131,16 +92,6 @@ pub enum TextAlign {
     Center,
     /// Align to the logical end edge (right for LTR, left for RTL).
     End,
-}
-
-impl TextAlign {
-    pub(crate) const fn to_parley(self) -> ParleyAlignment {
-        match self {
-            Self::Start => ParleyAlignment::Start,
-            Self::Center => ParleyAlignment::Center,
-            Self::End => ParleyAlignment::End,
-        }
-    }
 }
 
 /// Line height specification in relative or absolute logical units.
@@ -159,7 +110,8 @@ impl Default for LineHeight {
 }
 
 impl LineHeight {
-    fn sanitized(self) -> Self {
+    /// Clamp non-finite or non-positive values to safe layout defaults.
+    pub fn sanitized(self) -> Self {
         match self {
             Self::Multiple(factor) => Self::Multiple(if factor.is_finite() {
                 factor.max(0.1)
@@ -170,16 +122,15 @@ impl LineHeight {
         }
     }
 
-    pub(crate) fn to_parley(self) -> ParleyLineHeight {
+    /// Resolve a fallback single-line height in logical pixels for empty or degenerate text.
+    pub fn resolve_fallback(self, font_size: f32) -> f32 {
+        let size = if font_size.is_finite() {
+            font_size.max(1.0)
+        } else {
+            14.0
+        };
         match self.sanitized() {
-            Self::Multiple(factor) => ParleyLineHeight::FontSizeRelative(factor),
-            Self::Px(px) => ParleyLineHeight::Absolute(px),
-        }
-    }
-
-    pub(crate) fn resolve_fallback(self, font_size: f32) -> f32 {
-        match self.sanitized() {
-            Self::Multiple(factor) => (font_size * factor).max(1.0),
+            Self::Multiple(factor) => (size * factor).max(1.0),
             Self::Px(px) => px,
         }
     }
@@ -225,6 +176,15 @@ impl TextStyle {
     /// Create a default `TextStyle` (`14.0px`, `NORMAL`, `SystemUi`).
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Return `font_size` clamped to a finite positive logical size (`>= 1.0`, defaulting to `14.0`).
+    pub fn sanitized_font_size(&self) -> f32 {
+        if self.font_size.is_finite() {
+            self.font_size.max(1.0)
+        } else {
+            14.0
+        }
     }
 
     /// Set font size in logical pixels.

@@ -1,0 +1,23 @@
+[package]
+name = "opale-text-parley"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["system-fonts", "complex-scripts"]
+system-fonts = ["parley/system"]
+complex-scripts = ["parley/complex-scripts"]
+
+[dependencies]
+opale-scene = { workspace = true }
+opale-text = { workspace = true }
+parley = { version = "0.14", default-features = false, features = ["std"] }
+
+[lints]
+workspace = true

@@ -2,9 +2,10 @@
 //! wiring, styling traits, and built-in UI controls for Opale.
 //!
 //! `opale-view` sits strictly below `opale` and has zero dependency on platform
-//! hosts (`winit`), rendering backends (`vello_cpu`, `softbuffer`), or `App`.
-//! Third-party component libraries can depend directly on `opale-view` and
-//! `opale-theme` without compiling any windowing or rasterization stack.
+//! hosts (`winit`), rendering backends (`vello_cpu`, `softbuffer`), text shaping
+//! backends (`parley`), or `App`. Third-party component libraries can depend
+//! directly on `opale-view` and `opale-theme` without compiling any windowing,
+//! shaping, or rasterization stack.
 
 pub mod mount;
 pub mod prop;
@@ -13,7 +14,7 @@ pub mod views;
 
 pub use mount::{
     AnyView, Empty, MountCx, SharedPatchQueue, SharedTextSystem, View,
-    drain_patches_until_quiescent, mount_root_view, mount_root_view_with_text,
+    drain_patches_until_quiescent, mount_root_view, mount_root_view_with_text, shared_text_system,
 };
 pub use prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
 pub use theme::{

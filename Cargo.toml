@@ -10,6 +10,7 @@ members = [
     "crates/opale-render-vello-cpu",
     "crates/opale-scene",
     "crates/opale-text",
+    "crates/opale-text-parley",
     "crates/opale-theme",
     "crates/opale-view",
 
@@ -49,6 +50,7 @@ opale-render = { path = "crates/opale-render" }
 opale-render-vello-cpu = { path = "crates/opale-render-vello-cpu" }
 opale-scene = { path = "crates/opale-scene" }
 opale-text = { path = "crates/opale-text" }
+opale-text-parley = { path = "crates/opale-text-parley" }
 opale-theme = { path = "crates/opale-theme" }
 opale-view = { path = "crates/opale-view" }
 

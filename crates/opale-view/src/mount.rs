@@ -9,15 +9,20 @@ use opale_core::widget::LayoutCx;
 use opale_core::{NodeId, PatchQueue, UiTree, Widget};
 use opale_reactive::{ReactiveRuntime, ScopeId};
 use opale_scene::{Point, Rect, Size};
-use opale_text::TextSystem;
+use opale_text::{NoopTextSystem, TextSystem};
 
 use crate::theme::{diff_to_dirty, ensure_default_theme_on_scope, use_theme_store};
 
 /// Shared deferred patch queue populated by reactive effects and drained by the engine.
 pub type SharedPatchQueue = Rc<RefCell<PatchQueue>>;
 
-/// Shared text shaping and font discovery runtime owned by an application driver or headless test.
-pub type SharedTextSystem = Rc<RefCell<TextSystem>>;
+/// Shared pluggable text shaping and font discovery runtime owned by an application driver or headless test.
+pub type SharedTextSystem = Rc<RefCell<dyn TextSystem>>;
+
+/// Wrap a concrete [`TextSystem`] implementation into a [`SharedTextSystem`] handle.
+pub fn shared_text_system(system: impl TextSystem + 'static) -> SharedTextSystem {
+    Rc::new(RefCell::new(system))
+}
 
 /// Context provided while mounting a [`View`] into a retained [`UiTree`].
 ///
@@ -298,16 +303,16 @@ impl Widget for RootHostWidget {
     }
 }
 
-/// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime` using an
-/// isolated empty [`TextSystem`] (no OS font scan), draining initial patches.
+/// Mount a root [`View`] into a fresh [`UiTree`] inside `runtime` using a
+/// zero-dependency [`NoopTextSystem`] (no OS font scan), draining initial patches.
 ///
-/// For apps or tests that render text, prefer [`mount_root_view_with_text`].
+/// For apps or tests that shape or render text, prefer [`mount_root_view_with_text`].
 pub fn mount_root_view<V: View>(
     runtime: &ReactiveRuntime,
     patches: &SharedPatchQueue,
     builder: impl FnOnce() -> V,
 ) -> UiTree {
-    let text = Rc::new(RefCell::new(TextSystem::empty()));
+    let text = shared_text_system(NoopTextSystem::new());
     mount_root_view_with_text(runtime, patches, &text, builder)
 }
 

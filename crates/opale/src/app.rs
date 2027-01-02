@@ -21,7 +21,7 @@ use opale_text::TextSystem;
 
 use opale_view::mount::{
     SharedPatchQueue, SharedTextSystem, View, drain_patches_until_quiescent,
-    mount_root_view_with_text,
+    mount_root_view_with_text, shared_text_system,
 };
 use opale_view::theme::{Theme, ThemeController, ThemeMode};
 
@@ -44,6 +44,16 @@ pub type DefaultRenderer = opale_render_vello_cpu::CpuRenderer;
 /// is enabled, otherwise [`NoopRenderer`](opale_render::NoopRenderer)).
 #[cfg(not(feature = "render-vello-cpu"))]
 pub type DefaultRenderer = opale_render::NoopRenderer;
+
+/// Default [`TextSystem`] selected by crate features (`ParleyTextSystem` when `text-parley`
+/// is enabled, otherwise [`NoopTextSystem`](opale_text::NoopTextSystem)).
+#[cfg(feature = "text-parley")]
+pub type DefaultTextSystem = opale_text_parley::ParleyTextSystem;
+
+/// Default [`TextSystem`] selected by crate features (`ParleyTextSystem` when `text-parley`
+/// is enabled, otherwise [`NoopTextSystem`](opale_text::NoopTextSystem)).
+#[cfg(not(feature = "text-parley"))]
+pub type DefaultTextSystem = opale_text::NoopTextSystem;
 
 /// Upload any newly discovered fonts queued by `text` to `renderer`.
 pub fn sync_pending_fonts<R: Renderer + ?Sized>(
@@ -86,7 +96,7 @@ impl<R> AppRunner<R> {
             async_rt,
             theme_controller,
             window_patches: HashMap::new(),
-            text: Rc::new(RefCell::new(TextSystem::default())),
+            text: shared_text_system(DefaultTextSystem::default()),
             initial_tree: None,
             engine: Engine::new(),
             renderer,
@@ -322,9 +332,18 @@ impl<H: Host, R: Renderer> App<H, R> {
         self
     }
 
+    /// Replace the [`TextSystem`] backend used for text shaping and font discovery.
+    pub fn with_text_system(mut self, text: impl TextSystem + 'static) -> Self {
+        self.runner.text = shared_text_system(text);
+        self
+    }
+
     /// Register custom in-memory OpenType/TrueType font bytes (`ttf`, `otf`, `ttc`, `otc`).
     pub fn with_font_bytes(self, bytes: impl Into<Arc<[u8]>>) -> Self {
-        self.runner.text.borrow_mut().register_font_bytes(bytes);
+        self.runner
+            .text
+            .borrow_mut()
+            .register_font_bytes(bytes.into());
         self
     }
 
@@ -747,12 +766,52 @@ mod tests {
         assert_eq!(boxed_counters.frames_presented.load(Ordering::SeqCst), 2);
         assert_eq!(*boxed_counters.last_clear.borrow(), None);
 
-        // 3. NoopRenderer 默认可用于纯无头事件测试.
+        // 3. NoopRenderer + 自定义 TextSystem 插拔验证.
+        #[derive(Debug, Default)]
+        struct CountingTextSystem {
+            layouts: Arc<AtomicUsize>,
+        }
+        impl TextSystem for CountingTextSystem {
+            fn register_font_bytes(&mut self, _bytes: Arc<[u8]>) -> usize {
+                0
+            }
+            fn layout(
+                &mut self,
+                _text: &str,
+                style: &opale_text::TextStyle,
+                _max_width: Option<f32>,
+            ) -> opale_text::TextLayout {
+                self.layouts.fetch_add(1, Ordering::SeqCst);
+                opale_text::TextLayout::empty(
+                    style
+                        .line_height
+                        .resolve_fallback(style.sanitized_font_size()),
+                )
+            }
+            fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)> {
+                Vec::new()
+            }
+            fn registered_fonts(&self) -> &[(FontId, FontData)] {
+                &[]
+            }
+            fn has_pending_fonts(&self) -> bool {
+                false
+            }
+            fn font_count(&self) -> usize {
+                0
+            }
+        }
+
+        let text_layouts = Arc::new(AtomicUsize::new(0));
         let noop_host = ScriptedHost {
             seen_title: Rc::new(RefCell::new(String::new())),
         };
         App::with_backend(noop_host, NoopRenderer::new())
-            .run(|| container().size(10.0, 10.0))
+            .with_text_system(CountingTextSystem {
+                layouts: Arc::clone(&text_layouts),
+            })
+            .run(|| crate::view::label("Custom Text Backend"))
             .unwrap();
+        assert!(text_layouts.load(Ordering::SeqCst) >= 1);
     }
 }

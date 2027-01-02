@@ -1,7 +1,10 @@
-//! Text shaping, line layout, font discovery, and hit-testing for Opale.
+//! Pure-data typography descriptors and pluggable text shaping contract for Opale.
 //!
-//! Wraps `parley` behind an Opale-owned API ([`TextSystem`], [`TextStyle`],
-//! [`TextLayout`]) with no global mutable singletons and lazy font upload tracking.
+//! `opale-text` intentionally has zero dependency on any concrete shaping or font
+//! discovery engine (`parley`, `fontique`, `cosmic-text`, or OS text APIs), so
+//! pure-data crates (`opale-theme`) and headless declarative views (`opale-view`)
+//! stay completely backend-agnostic. Concrete backends such as `opale-text-parley`
+//! implement [`TextSystem`] and [`TextHitTest`].
 
 mod layout;
 mod style;
@@ -10,6 +13,6 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{LineMetrics, ShapedRun, TextLayout};
+pub use layout::{LineMetrics, ShapedRun, TextHitTest, TextLayout};
 pub use style::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextStyle};
-pub use system::TextSystem;
+pub use system::{NoopTextSystem, TextSystem};

@@ -12,12 +12,13 @@ use opale_platform::window::PhysicalSize;
 use opale_platform::{HostCommand, PlatformEvent, Point, Rect, Viewport, WindowId};
 use opale_reactive::{ReactiveRuntime, create_signal, on_cleanup};
 use opale_scene::color::{Color, hex};
-use opale_text::{FontFamily, TextSystem};
+use opale_text::{FontFamily, NoopTextSystem};
+use opale_text_parley::ParleyTextSystem;
 
 use super::*;
 use crate::mount::{
     SharedTextSystem, View, drain_patches_until_quiescent, mount_root_view,
-    mount_root_view_with_text,
+    mount_root_view_with_text, shared_text_system,
 };
 
 // 构造纯内存确定性 ASCII TrueType 字体 ("OpaleTest", 1000 UPEM, 可见字符 600 宽), 无 OS 系统字体依赖.
@@ -225,10 +226,10 @@ fn build_deterministic_text_system() -> SharedTextSystem {
         }
     }
 
-    let mut system = TextSystem::empty();
+    let mut system = ParleyTextSystem::empty();
     let count = system.register_font_bytes(out);
     assert!(count >= 1);
-    Rc::new(RefCell::new(system))
+    shared_text_system(system)
 }
 
 fn vp() -> Viewport {
@@ -1959,7 +1960,7 @@ fn styled_container_and_label_emit_zero_redundant_initial_patches_and_for_each_p
 
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
-    let text_sys = Rc::new(RefCell::new(TextSystem::empty()));
+    let text_sys = shared_text_system(NoopTextSystem::new());
     let bg = rt.enter(|| create_signal(Color::from_rgb8(10, 20, 30)));
     let width = rt.enter(|| create_signal(120.0_f64));
     let title = rt.enter(|| create_signal("Hello".to_owned()));

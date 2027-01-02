@@ -10,9 +10,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["host-winit", "render-vello-cpu"]
+default = ["host-winit", "render-vello-cpu", "text-parley"]
 host-winit = ["dep:opale-host-winit"]
 render-vello-cpu = ["dep:opale-render-vello-cpu"]
+text-parley = ["dep:opale-text-parley"]
 
 [dependencies]
 opale-async = { workspace = true }
@@ -24,6 +25,7 @@ opale-render = { workspace = true }
 opale-render-vello-cpu = { workspace = true, optional = true }
 opale-scene = { workspace = true }
 opale-text = { workspace = true }
+opale-text-parley = { workspace = true, optional = true }
 opale-theme = { workspace = true }
 opale-view = { workspace = true }
 

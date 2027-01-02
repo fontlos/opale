@@ -1,16 +1,16 @@
-//! Cached shaped text layout, `Scene` glyph painting, and caret/selection hit-testing.
+//! Cached shaped text layout, `Scene` glyph painting, and backend-pluggable hit-testing.
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use opale_scene::resource::{FontId, GlyphRunOptions, PositionedGlyph};
 use opale_scene::{Affine, Brush, Point, Rect, Scene, Size};
-use parley::{Affinity, BoundingBox, Cursor, Layout, Selection};
 
 /// A pre-shaped run of positioned glyphs sharing one font face and size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapedRun {
-    /// Registered font identifier resolved by [`TextSystem`](crate::TextSystem).
+    /// Registered font identifier resolved by a [`TextSystem`](crate::TextSystem).
     pub font: FontId,
     /// Font size in logical pixels.
     pub font_size: f32,
@@ -44,14 +44,27 @@ impl LineMetrics {
     }
 }
 
-/// Cached text shaping and line-breaking result produced by [`TextSystem`](crate::TextSystem).
+/// Backend-specific hit-testing, caret geometry, and selection range queries
+/// attached to a [`TextLayout`].
+pub trait TextHitTest: fmt::Debug + Send + Sync {
+    /// Map a layout-local logical point to the nearest valid UTF-8 cluster byte offset.
+    fn hit_test(&self, point: Point) -> usize;
+
+    /// Compute the logical caret rectangle for `byte_index` with stroke width `caret_width`.
+    fn caret_rect(&self, byte_index: usize, caret_width: f64) -> Rect;
+
+    /// Compute highlight rectangles covering `range` (UTF-8 byte offsets).
+    fn range_rects(&self, range: Range<usize>) -> Vec<Rect>;
+}
+
+/// Cached text shaping and line-breaking result produced by a [`TextSystem`](crate::TextSystem).
 ///
 /// Paint color is supplied at [`paint`](Self::paint) time so pure color updates
-/// never re-shape or re-break lines. Caret and hit-testing queries delegate to
-/// the underlying Unicode cluster layout while hiding `parley` internals.
+/// never re-shape or re-break lines. Interactive caret and selection queries
+/// delegate to an optional backend-provided [`TextHitTest`] implementation.
 #[derive(Clone)]
 pub struct TextLayout {
-    inner: Layout<()>,
+    hit_test: Option<Arc<dyn TextHitTest>>,
     text_len: usize,
     runs: Vec<ShapedRun>,
     lines: Vec<LineMetrics>,
@@ -71,22 +84,41 @@ impl fmt::Debug for TextLayout {
 }
 
 impl TextLayout {
-    pub(crate) fn new(
-        inner: Layout<()>,
+    /// Construct a [`TextLayout`] from backend-produced shaped runs, line metrics,
+    /// bounding size, fallback line height, and optional [`TextHitTest`] handle.
+    pub fn new(
         text_len: usize,
         runs: Vec<ShapedRun>,
         lines: Vec<LineMetrics>,
         size: Size,
         fallback_line_height: f32,
+        hit_test: Option<Arc<dyn TextHitTest>>,
     ) -> Self {
+        let fallback_line_height = if fallback_line_height.is_finite() {
+            fallback_line_height.max(1.0)
+        } else {
+            16.0
+        };
         Self {
-            inner,
+            hit_test,
             text_len,
             runs,
             lines,
             size,
             fallback_line_height,
         }
+    }
+
+    /// Construct an empty [`TextLayout`] carrying only a fallback single-line height.
+    pub fn empty(fallback_line_height: f32) -> Self {
+        Self::new(
+            0,
+            Vec::new(),
+            Vec::new(),
+            Size::ZERO,
+            fallback_line_height,
+            None,
+        )
     }
 
     /// Logical bounding box size of the laid-out text.
@@ -163,8 +195,9 @@ impl TextLayout {
         if self.text_len == 0 {
             return 0;
         }
-        let cursor = Cursor::from_point(&self.inner, point.x as f32, point.y as f32);
-        cursor.index().min(self.text_len)
+        self.hit_test
+            .as_deref()
+            .map_or(0, |ht| ht.hit_test(point).min(self.text_len))
     }
 
     /// Compute the logical caret rectangle for `byte_index` with stroke width `caret_width`.
@@ -183,9 +216,10 @@ impl TextLayout {
         }
 
         let clamped = byte_index.min(self.text_len);
-        let cursor = Cursor::from_byte_index(&self.inner, clamped, Affinity::Downstream);
-        let bbox = cursor.geometry(&self.inner, width as f32);
-        let rect = bbox_to_rect(bbox);
+        let Some(ht) = self.hit_test.as_deref() else {
+            return Rect::new(0.0, 0.0, width, f64::from(self.fallback_line_height));
+        };
+        let rect = ht.caret_rect(clamped, width);
 
         // 若空行或退化度量导致高度为 0, 使用回退行高保证光标可见.
         if rect.height() <= 0.0 {
@@ -208,18 +242,8 @@ impl TextLayout {
         if start >= end || self.text_len == 0 {
             return Vec::new();
         }
-
-        let anchor = Cursor::from_byte_index(&self.inner, start, Affinity::Downstream);
-        let focus = Cursor::from_byte_index(&self.inner, end, Affinity::Downstream);
-        let selection = Selection::new(anchor, focus);
-        selection
-            .geometry(&self.inner)
-            .into_iter()
-            .map(|(bbox, _line)| bbox_to_rect(bbox))
-            .collect()
+        self.hit_test
+            .as_deref()
+            .map_or_else(Vec::new, |ht| ht.range_rects(start..end))
     }
-}
-
-fn bbox_to_rect(bbox: BoundingBox) -> Rect {
-    Rect::new(bbox.x0, bbox.y0, bbox.x1, bbox.y1)
 }

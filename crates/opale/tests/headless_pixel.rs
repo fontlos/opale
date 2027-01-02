@@ -1,6 +1,6 @@
 //! End-to-end headless offscreen pixel regression tests exercising the public `opale` API.
 
-#![cfg(feature = "render-vello-cpu")]
+#![cfg(all(feature = "render-vello-cpu", feature = "text-parley"))]
 #![allow(clippy::unwrap_used)]
 
 use std::cell::RefCell;
@@ -8,8 +8,9 @@ use std::rc::Rc;
 
 use opale::engine::tree::DirtyFlags;
 use opale::engine::{
-    Engine, PatchQueue, PlatformEvent, SharedTextSystem, TextSystem, drain_patches_until_quiescent,
-    mount_root_view, mount_root_view_with_text, sync_pending_fonts,
+    Engine, ParleyTextSystem, PatchQueue, PlatformEvent, SharedTextSystem,
+    drain_patches_until_quiescent, mount_root_view, mount_root_view_with_text, shared_text_system,
+    sync_pending_fonts,
 };
 use opale::event::{
     ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PointerButton, PointerId,
@@ -270,9 +271,9 @@ fn build_deterministic_text_system() -> SharedTextSystem {
         }
     }
 
-    let mut system = TextSystem::empty();
+    let mut system = ParleyTextSystem::empty();
     assert!(system.register_font_bytes(out) >= 1);
-    Rc::new(RefCell::new(system))
+    shared_text_system(system)
 }
 
 #[test]

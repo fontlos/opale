@@ -118,16 +118,20 @@ pub mod render {
 
 /// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
 pub mod engine {
-    pub use crate::app::sync_pending_fonts;
+    pub use crate::app::{DefaultTextSystem, sync_pending_fonts};
     pub use opale_async::AsyncRuntime;
     pub use opale_core::layout::BoxConstraints;
     pub use opale_core::{Engine, NodeId, PatchQueue, UiTree, Widget, patch, tree, widget};
     pub use opale_platform::{HostCommand, PlatformEvent};
     pub use opale_scene::{Scene, SceneFragment};
-    pub use opale_text::{LineMetrics, ShapedRun, TextLayout, TextSystem};
+    pub use opale_text::{
+        LineMetrics, NoopTextSystem, ShapedRun, TextHitTest, TextLayout, TextSystem,
+    };
+    #[cfg(feature = "text-parley")]
+    pub use opale_text_parley::ParleyTextSystem;
     pub use opale_view::mount::{
         MountCx, SharedPatchQueue, SharedTextSystem, drain_patches_until_quiescent,
-        mount_root_view, mount_root_view_with_text,
+        mount_root_view, mount_root_view_with_text, shared_text_system,
     };
 }
 
