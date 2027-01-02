@@ -62,6 +62,15 @@ impl Node {
     }
 }
 
+#[derive(Default)]
+pub(super) struct TreeScratch {
+    pub(super) world_sync: Vec<(NodeId, Point, bool)>,
+    pub(super) node_stack: Vec<NodeId>,
+    pub(super) dispatch_path: Vec<NodeId>,
+    pub(super) hover_path: Vec<NodeId>,
+    pub(super) focusables: Vec<NodeId>,
+}
+
 /// The retained node tree backed by a generational arena.
 ///
 /// Owns layout caching, Z-order hit-testing, keyboard focus, pointer capture,
@@ -73,6 +82,8 @@ pub struct UiTree {
     pointer_captures: HashMap<PointerId, NodeId>,
     hovered_path: Vec<NodeId>,
     active_cursor: CursorIcon,
+    // 复用遍历与事件路由临时缓冲, 消除稳态帧每趟堆分配.
+    scratch: TreeScratch,
 }
 
 impl UiTree {
@@ -92,6 +103,7 @@ impl UiTree {
             pointer_captures: HashMap::new(),
             hovered_path: Vec::new(),
             active_cursor: CursorIcon::Default,
+            scratch: TreeScratch::default(),
         }
     }
 
@@ -359,8 +371,9 @@ impl UiTree {
             parent_node.children.retain(|&child| child != id);
         }
 
-        let mut stack = vec![id];
-        while let Some(current) = stack.pop() {
+        self.scratch.node_stack.clear();
+        self.scratch.node_stack.push(id);
+        while let Some(current) = self.scratch.node_stack.pop() {
             if let Some(node) = self.nodes.remove(current) {
                 if self.focused == Some(current) {
                     self.focused = None;
@@ -368,7 +381,7 @@ impl UiTree {
                 self.pointer_captures
                     .retain(|_, &mut target| target != current);
                 self.hovered_path.retain(|&hovered| hovered != current);
-                stack.extend(node.children);
+                self.scratch.node_stack.extend(node.children);
             }
         }
 
@@ -419,15 +432,18 @@ impl UiTree {
             return false;
         }
         let bubble = flags.subtree_bubble();
-        let mut stack = vec![id];
-        while let Some(cur) = stack.pop() {
+        self.scratch.node_stack.clear();
+        self.scratch.node_stack.push(id);
+        while let Some(cur) = self.scratch.node_stack.pop() {
             let Some(node) = self.nodes.get_mut(cur) else {
                 continue;
             };
             node.dirty.insert(flags);
             if !node.children.is_empty() {
                 node.dirty.insert(bubble);
-                stack.extend(node.children.iter().copied());
+                self.scratch
+                    .node_stack
+                    .extend(node.children.iter().copied());
             }
         }
         // 将子树根以上的祖先链路同步标上 SUBTREE_* 脏位.

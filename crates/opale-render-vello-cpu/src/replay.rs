@@ -23,6 +23,7 @@ pub(crate) fn replay_scene(
     fonts: &HashMap<FontId, VelloFontData>,
     scene: &Scene,
     scale_factor: f64,
+    layer_stack: &mut Vec<bool>,
 ) {
     let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
         scale_factor
@@ -30,6 +31,7 @@ pub(crate) fn replay_scene(
         1.0
     };
     let scale = Affine::scale(safe_scale);
+    layer_stack.clear();
     replay_fragment(
         context,
         resources,
@@ -38,9 +40,11 @@ pub(crate) fn replay_scene(
         scene.as_fragment(),
         scale,
         0,
+        layer_stack,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn replay_fragment(
     context: &mut RenderContext,
     resources: &mut Resources,
@@ -49,13 +53,14 @@ fn replay_fragment(
     source: &SceneFragment,
     outer_transform: Affine,
     depth: usize,
+    layer_stack: &mut Vec<bool>,
 ) {
     if depth > MAX_FRAGMENT_DEPTH {
         return;
     }
 
-    // 记录每个 PushLayer 是否实际压栈, 保证 PopLayer 一一配对.
-    let mut layer_stack: Vec<bool> = Vec::new();
+    // 记录进入当前片段时的图层栈基准深度, 复用共享栈且确保子片段无法越界弹出父图层.
+    let base_len = layer_stack.len();
 
     for op in source.ops() {
         match op {
@@ -203,7 +208,7 @@ fn replay_fragment(
                 }
             }
             DrawOp::PopLayer => {
-                if layer_stack.pop() == Some(true) {
+                if layer_stack.len() > base_len && layer_stack.pop() == Some(true) {
                     context.pop_layer();
                 }
             }
@@ -219,15 +224,16 @@ fn replay_fragment(
                     fragment.as_ref(),
                     outer_transform * *transform,
                     depth + 1,
+                    layer_stack,
                 );
             }
             _ => {}
         }
     }
 
-    // 兜底关闭未配对的图层, 避免影响后续帧或父片段.
-    while let Some(pushed) = layer_stack.pop() {
-        if pushed {
+    // 兜底关闭当前片段内未配对的图层, 避免影响后续帧或父片段.
+    while layer_stack.len() > base_len {
+        if layer_stack.pop() == Some(true) {
             context.pop_layer();
         }
     }

@@ -33,6 +33,8 @@ pub struct CpuRenderer {
     images: HashMap<ImageId, Arc<Pixmap>>,
     // 字体以零拷贝 Blob 引用共享字节缓冲区, 与 Resources 内的 glyph cache 配合复用.
     fonts: HashMap<FontId, VelloFontData>,
+    // 跨帧复用重放图层栈, 避免嵌套 SceneFragment 每节点分配 Vec.
+    replay_layer_stack: Vec<bool>,
     next_id: u64,
     settings: RenderSettings,
 }
@@ -51,6 +53,7 @@ impl CpuRenderer {
             offscreens: HashMap::new(),
             images: HashMap::new(),
             fonts: HashMap::new(),
+            replay_layer_stack: Vec::new(),
             next_id: 1,
             settings,
         }
@@ -216,6 +219,7 @@ impl Renderer for CpuRenderer {
             &self.fonts,
             frame.scene,
             frame.scale_factor,
+            &mut self.replay_layer_stack,
         );
 
         // 多线程 dispatcher 必须在 rasterize 前 flush.

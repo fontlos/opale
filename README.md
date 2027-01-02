@@ -10,7 +10,7 @@
 
 > **WIP / Not Production Ready.**
 >
-> Requires Rust `1.96.0+` (Edition 2024).
+> Requires Rust `1.100.0+` (Edition 2024).
 
 ## Features
 

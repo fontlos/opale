@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::mem::DropGuard;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -54,28 +55,6 @@ impl<T> Drop for BlockingTask<T> {
     }
 }
 
-struct PanicGuard<T> {
-    state: Arc<Mutex<OneshotState<T>>>,
-    completed: bool,
-}
-
-impl<T> Drop for PanicGuard<T> {
-    fn drop(&mut self) {
-        if self.completed {
-            return;
-        }
-        // 工作线程 panic 时关闭通道并唤醒等待任务返回 None, 避免 UI 侧永久挂起.
-        let waker = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.closed = true;
-            guard.waker.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-}
-
 /// Run a synchronous closure `f` on a background OS thread and await its result.
 ///
 /// Spawns one dedicated OS thread per invocation to avoid global mutable worker-pool
@@ -99,18 +78,25 @@ pub fn spawn_blocking<T: Send + 'static>(
     let spawn_result = thread::Builder::new()
         .name("opale-blocking".to_owned())
         .spawn(move || {
-            let mut panic_guard = PanicGuard {
-                state: Arc::clone(&worker_state),
-                completed: false,
-            };
+            let panic_guard = DropGuard::new(worker_state, |state| {
+                // 工作线程 panic 时关闭通道并唤醒等待任务返回 None, 避免 UI 侧永久挂起.
+                let waker = {
+                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.closed = true;
+                    guard.waker.take()
+                };
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+            });
             let result = f();
+            let worker_state = DropGuard::dismiss(panic_guard);
             let waker = {
                 let mut guard = worker_state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.value = Some(result);
                 guard.closed = true;
                 guard.waker.take()
             };
-            panic_guard.completed = true;
             if let Some(waker) = waker {
                 waker.wake();
             }

@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::mem::DropGuard;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Waker;
@@ -181,9 +182,11 @@ impl RuntimeInner {
         f()
     }
 
-    pub(crate) fn push_owner_scope(&self, scope_key: SlotKey) -> OwnerScopeGuard<'_> {
+    pub(crate) fn push_owner_scope(&self, scope_key: SlotKey) -> impl Drop {
         self.owners.borrow_mut().push(scope_key);
-        OwnerScopeGuard(self)
+        DropGuard::new(self, |rt| {
+            let _ = rt.owners.borrow_mut().pop();
+        })
     }
 
     pub(crate) fn create_signal<T: 'static>(&self, scope: SlotKey, value: T) -> SlotKey {
@@ -228,24 +231,6 @@ impl RuntimeInner {
         // 首次注册 Effect 时若不在 batch/flush 中, 立即执行一次以建立初始依赖订阅.
         self.maybe_flush();
         key
-    }
-}
-
-struct EnterGuard;
-
-impl Drop for EnterGuard {
-    fn drop(&mut self) {
-        ACTIVE_RUNTIMES.with(|stack| {
-            let _ = stack.borrow_mut().pop();
-        });
-    }
-}
-
-pub(crate) struct OwnerScopeGuard<'a>(&'a RuntimeInner);
-
-impl Drop for OwnerScopeGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.owners.borrow_mut().pop();
     }
 }
 
@@ -399,7 +384,11 @@ impl ReactiveRuntime {
         ACTIVE_RUNTIMES.with(|stack| {
             stack.borrow_mut().push(Rc::clone(&self.inner));
         });
-        let _guard = EnterGuard;
+        let _guard = DropGuard::new((), |()| {
+            ACTIVE_RUNTIMES.with(|stack| {
+                let _ = stack.borrow_mut().pop();
+            });
+        });
         f()
     }
 

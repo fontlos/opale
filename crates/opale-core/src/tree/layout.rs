@@ -135,9 +135,10 @@ impl UiTree {
     }
 
     fn sync_world_origins(&mut self, root: NodeId) {
-        // 单栈迭代增量同步世界坐标: 跳过未重排且继承原点未变的干净子树, 避免局部布局退化为全树 O(N) 遍历.
-        let mut stack = vec![(root, Point::ZERO, false)];
-        while let Some((id, parent_world, force_descendants)) = stack.pop() {
+        // 复用持久化单栈迭代增量同步世界坐标: 跳过未重排且继承原点未变的干净子树, 稳态零堆分配.
+        self.scratch.world_sync.clear();
+        self.scratch.world_sync.push((root, Point::ZERO, false));
+        while let Some((id, parent_world, force_descendants)) = self.scratch.world_sync.pop() {
             let Some(node) = self.nodes.get_mut(id) else {
                 continue;
             };
@@ -154,7 +155,7 @@ impl UiTree {
             node.needs_world_sync = false;
             let propagate = force_descendants || moved;
             for &child in node.children.iter().rev() {
-                stack.push((child, world, propagate));
+                self.scratch.world_sync.push((child, world, propagate));
             }
         }
     }

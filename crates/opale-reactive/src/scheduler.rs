@@ -1,5 +1,6 @@
 //! Push-pull reactive scheduling: dependency tracking, memo verification, batching, and effect flushing.
 
+use std::mem::DropGuard;
 use std::rc::Rc;
 
 use crate::arena::SlotKey;
@@ -9,23 +10,14 @@ use crate::runtime::RuntimeInner;
 // 单次 flush 允许的最大微队列迭代轮数, 防止 Effect 循环互相写入导致死循环.
 const MAX_FLUSH_ITERATIONS: usize = 100;
 
-struct TrackGuard<'a>(&'a RuntimeInner);
-
-impl Drop for TrackGuard<'_> {
-    fn drop(&mut self) {
-        let _ = self.0.tracking.borrow_mut().pop();
-    }
-}
-
-struct FlushGuard<'a>(&'a RuntimeInner);
-
-impl Drop for FlushGuard<'_> {
-    fn drop(&mut self) {
-        self.0.graph.borrow_mut().flushing = false;
-    }
-}
-
 impl RuntimeInner {
+    fn push_tracking(&self, observer: Option<ObserverKey>) -> impl Drop {
+        self.tracking.borrow_mut().push(observer);
+        DropGuard::new(self, |rt| {
+            let _ = rt.tracking.borrow_mut().pop();
+        })
+    }
+
     pub(crate) fn track_source(&self, source: SourceKey, version: u64) {
         let active = self.tracking.borrow().last().copied().flatten();
         if let Some(observer) = active {
@@ -36,23 +28,17 @@ impl RuntimeInner {
     }
 
     pub(crate) fn run_untracked<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.tracking.borrow_mut().push(None);
-        let _guard = TrackGuard(self);
+        let _guard = self.push_tracking(None);
         f()
     }
 
     pub(crate) fn run_batch<R>(&self, f: impl FnOnce() -> R) -> R {
         self.graph.borrow_mut().batch_depth += 1;
-        struct BatchGuard<'a>(&'a RuntimeInner);
-        impl Drop for BatchGuard<'_> {
-            fn drop(&mut self) {
-                let mut graph = self.0.graph.borrow_mut();
-                graph.batch_depth = graph.batch_depth.saturating_sub(1);
-            }
-        }
-
         let result = {
-            let _guard = BatchGuard(self);
+            let _guard = DropGuard::new(self, |rt| {
+                let mut graph = rt.graph.borrow_mut();
+                graph.batch_depth = graph.batch_depth.saturating_sub(1);
+            });
             f()
         };
 
@@ -109,10 +95,7 @@ impl RuntimeInner {
 
         let changed = {
             let _owner_guard = self.push_owner_scope(owner_scope);
-            self.tracking
-                .borrow_mut()
-                .push(Some(ObserverKey::Memo(key)));
-            let _guard = TrackGuard(self);
+            let _guard = self.push_tracking(Some(ObserverKey::Memo(key)));
             let mut compute_ref = compute.try_borrow_mut().unwrap_or_else(|_| {
                 panic!("cyclic Memo evaluation detected");
             });
@@ -138,32 +121,37 @@ impl RuntimeInner {
 
     /// Execute queued effects in deterministic creation order until quiescence.
     pub(crate) fn flush(&self) {
-        {
+        let mut batch = {
             let mut graph = self.graph.borrow_mut();
             if graph.flushing {
                 return;
             }
             graph.flushing = true;
-        }
-        let _flush_guard = FlushGuard(self);
+            std::mem::take(&mut graph.flush_batch)
+        };
+        let _flush_guard = DropGuard::new(self, |rt| {
+            rt.graph.borrow_mut().flushing = false;
+        });
 
         let mut iterations = 0usize;
         loop {
-            let batch: Vec<SlotKey> = {
+            {
                 let mut graph = self.graph.borrow_mut();
                 if graph.pending_effects.is_empty() {
+                    batch.clear();
+                    graph.flush_batch = batch;
                     break;
                 }
-                let mut pending = std::mem::take(&mut graph.pending_effects);
+                batch.clear();
+                batch.append(&mut graph.pending_effects);
                 // 按创建顺序稳定执行, 保证同批 Effect 顺序可预测.
-                pending.sort_by_key(|&key| {
+                batch.sort_by_key(|&key| {
                     graph
                         .effects
                         .get(key)
                         .map_or(u64::MAX, |effect| effect.order)
                 });
-                pending
-            };
+            }
 
             iterations += 1;
             if iterations > MAX_FLUSH_ITERATIONS {
@@ -173,7 +161,7 @@ impl RuntimeInner {
                 );
             }
 
-            for effect_key in batch {
+            for effect_key in batch.drain(..) {
                 self.run_effect_if_needed(effect_key);
             }
         }
@@ -217,10 +205,7 @@ impl RuntimeInner {
 
         // 切回 Effect 原始所属作用域, 保证重跑时 use_context() 与新建资源不漂移到 root_scope.
         let _owner_guard = self.push_owner_scope(owner_scope);
-        self.tracking
-            .borrow_mut()
-            .push(Some(ObserverKey::Effect(key)));
-        let _guard = TrackGuard(self);
+        let _guard = self.push_tracking(Some(ObserverKey::Effect(key)));
         let mut cb = callback.try_borrow_mut().unwrap_or_else(|_| {
             panic!("re-entrant execution of the same Effect is not allowed");
         });

@@ -72,24 +72,30 @@ impl UiTree {
         forward: bool,
         commands: &mut Vec<HostCommand>,
     ) -> Option<NodeId> {
-        let mut focusables = Vec::new();
+        let mut focusables = std::mem::take(&mut self.scratch.focusables);
+        focusables.clear();
         self.collect_focusables(self.root, &mut focusables);
-        if focusables.is_empty() {
-            return None;
-        }
-
-        let next = match self
-            .focused
-            .and_then(|cur| focusables.iter().position(|&id| id == cur))
-        {
-            Some(idx) if forward => focusables[(idx + 1) % focusables.len()],
-            Some(idx) => focusables[(idx + focusables.len() - 1) % focusables.len()],
-            None if forward => focusables[0],
-            None => focusables[focusables.len() - 1],
+        let next = if focusables.is_empty() {
+            None
+        } else {
+            let target = match self
+                .focused
+                .and_then(|cur| focusables.iter().position(|&id| id == cur))
+            {
+                Some(idx) if forward => focusables[(idx + 1) % focusables.len()],
+                Some(idx) => focusables[(idx + focusables.len() - 1) % focusables.len()],
+                None if forward => focusables[0],
+                None => focusables[focusables.len() - 1],
+            };
+            Some(target)
         };
+        focusables.clear();
+        self.scratch.focusables = focusables;
 
-        self.set_focus(window_id, viewport, Some(next), commands);
-        Some(next)
+        if let Some(next_id) = next {
+            self.set_focus(window_id, viewport, Some(next_id), commands);
+        }
+        next
     }
 
     /// Reconcile focus, pointer captures, hover path, and active cursor after patches
@@ -458,15 +464,14 @@ impl UiTree {
         }
     }
 
-    fn ancestor_path(&self, target: NodeId) -> Vec<NodeId> {
-        let mut path = Vec::new();
+    fn fill_ancestor_path(&self, target: NodeId, out: &mut Vec<NodeId>) {
+        out.clear();
         let mut cursor = Some(target);
         while let Some(id) = cursor {
-            path.push(id);
+            out.push(id);
             cursor = self.nodes.get(id).and_then(|node| node.parent);
         }
-        path.reverse();
-        path
+        out.reverse();
     }
 
     fn collect_focusables(&self, id: NodeId, out: &mut Vec<NodeId>) {
@@ -497,21 +502,28 @@ impl UiTree {
         target: Option<NodeId>,
         commands: &mut Vec<HostCommand>,
     ) {
-        let new_path = target.map_or_else(Vec::new, |id| self.ancestor_path(id));
-        if self.hovered_path == new_path {
+        // 双缓冲复用 hover 路径 Vec: 悬停路径未变或切换时均稳态零堆分配.
+        let mut next_path = std::mem::take(&mut self.scratch.hover_path);
+        if let Some(id) = target {
+            self.fill_ancestor_path(id, &mut next_path);
+        } else {
+            next_path.clear();
+        }
+        if self.hovered_path == next_path {
+            next_path.clear();
+            self.scratch.hover_path = next_path;
             return;
         }
 
         let common_prefix = self
             .hovered_path
             .iter()
-            .zip(new_path.iter())
+            .zip(next_path.iter())
             .take_while(|(a, b)| a == b)
             .count();
 
-        let left: Vec<NodeId> = self.hovered_path[common_prefix..].to_vec();
-        let entered: Vec<NodeId> = new_path[common_prefix..].to_vec();
-        self.hovered_path = new_path;
+        let mut old_path = std::mem::replace(&mut self.hovered_path, next_path);
+        let new_len = self.hovered_path.len();
 
         // 离开事件按自底向上顺序派发, 进入事件按自顶向下顺序派发.
         let mut dcx = DispatchCx {
@@ -523,7 +535,7 @@ impl UiTree {
             pointer,
             pointer_type,
         };
-        for id in left.into_iter().rev() {
+        for &id in old_path[common_prefix..].iter().rev() {
             self.deliver_single(&mut dcx, id, id, EventPhase::Target, &leave_event);
         }
 
@@ -531,9 +543,15 @@ impl UiTree {
             pointer,
             pointer_type,
         };
-        for id in entered {
+        for idx in common_prefix..new_len {
+            let Some(&id) = self.hovered_path.get(idx) else {
+                break;
+            };
             self.deliver_single(&mut dcx, id, id, EventPhase::Target, &enter_event);
         }
+
+        old_path.clear();
+        self.scratch.hover_path = old_path;
 
         if !self.pointer_captures.contains_key(&PointerId::PRIMARY) {
             self.sync_cursor(window_id, commands);
@@ -578,8 +596,10 @@ impl UiTree {
         event: &UiEvent,
         commands: &mut Vec<HostCommand>,
     ) -> bool {
-        let path = self.ancestor_path(target);
+        let mut path = std::mem::take(&mut self.scratch.dispatch_path);
+        self.fill_ancestor_path(target, &mut path);
         if path.is_empty() {
+            self.scratch.dispatch_path = path;
             return false;
         }
 
@@ -592,33 +612,39 @@ impl UiTree {
         let last_idx = path.len() - 1;
 
         // 阶段 1: Capture (根 -> target 父节点).
+        let mut stopped = false;
         for &node_id in &path[..last_idx] {
-            let (node_handled, stopped) =
+            let (node_handled, stop) =
                 self.deliver_single(&mut dcx, node_id, target, EventPhase::Capture, event);
             handled |= node_handled;
-            if stopped {
-                return handled;
+            if stop {
+                stopped = true;
+                break;
             }
         }
 
         // 阶段 2: Target.
-        let (target_handled, stopped) =
-            self.deliver_single(&mut dcx, target, target, EventPhase::Target, event);
-        handled |= target_handled;
-        if stopped {
-            return handled;
+        if !stopped {
+            let (target_handled, stop) =
+                self.deliver_single(&mut dcx, target, target, EventPhase::Target, event);
+            handled |= target_handled;
+            stopped = stop;
         }
 
         // 阶段 3: Bubble (target 父节点 -> 根).
-        for &node_id in path[..last_idx].iter().rev() {
-            let (node_handled, stopped) =
-                self.deliver_single(&mut dcx, node_id, target, EventPhase::Bubble, event);
-            handled |= node_handled;
-            if stopped {
-                return handled;
+        if !stopped {
+            for &node_id in path[..last_idx].iter().rev() {
+                let (node_handled, stop) =
+                    self.deliver_single(&mut dcx, node_id, target, EventPhase::Bubble, event);
+                handled |= node_handled;
+                if stop {
+                    break;
+                }
             }
         }
 
+        path.clear();
+        self.scratch.dispatch_path = path;
         handled
     }
 

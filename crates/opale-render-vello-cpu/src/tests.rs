@@ -557,3 +557,27 @@ fn draw_glyph_run_in_fragment_and_glyph_transform_render_expected_pixels() {
     assert_eq!(img_shifted.pixel(4, 16), Some(expected_rgba(Color::BLACK)));
     assert_eq!(img_shifted.pixel(22, 16), Some(expected_rgba(red())));
 }
+
+#[test]
+fn nested_fragment_layers_remain_isolated_across_reused_stack() {
+    let mut renderer = test_renderer();
+
+    let mut child = Scene::new();
+    child.push_clip_rect(Rect::new(12.0, 12.0, 20.0, 20.0));
+    child.fill_rect(Rect::new(0.0, 0.0, 40.0, 40.0), blue());
+    child.pop_layer();
+    let child_fragment = child.into_fragment();
+
+    let mut scene = Scene::new();
+    scene.push_clip_rect(Rect::new(8.0, 8.0, 32.0, 32.0));
+    scene.include_fragment(child_fragment);
+    // 子片段结束后父裁切层 [8..32] 仍必须生效, (24, 24) 染绿而 (4, 4) 保持纯黑.
+    scene.fill_rect(Rect::new(0.0, 0.0, 40.0, 40.0), green());
+    scene.pop_layer();
+
+    for _ in 0..2 {
+        let img = render_offscreen(&mut renderer, 40, 40, 1.0, Color::BLACK, &scene);
+        assert_eq!(img.pixel(4, 4), Some(expected_rgba(Color::BLACK)));
+        assert_eq!(img.pixel(24, 24), Some(expected_rgba(green())));
+    }
+}

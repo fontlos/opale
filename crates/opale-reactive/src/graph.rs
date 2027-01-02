@@ -94,6 +94,9 @@ pub(crate) struct DepGraph {
     pub(crate) effects: Arena<EffectNode>,
     pub(crate) subscribers: HashMap<SourceKey, Vec<ObserverKey>>,
     pub(crate) pending_effects: Vec<SlotKey>,
+    // 复用脏位传播与 flush 批次缓冲, 消除信号写入与调度热路径堆分配.
+    dirty_worklist: Vec<(ObserverKey, NodeState)>,
+    pub(crate) flush_batch: Vec<SlotKey>,
     pub(crate) batch_depth: usize,
     pub(crate) flushing: bool,
     next_effect_order: u64,
@@ -106,6 +109,8 @@ impl DepGraph {
             effects: Arena::new(),
             subscribers: HashMap::new(),
             pending_effects: Vec::new(),
+            dirty_worklist: Vec::new(),
+            flush_batch: Vec::new(),
             batch_depth: 0,
             flushing: false,
             next_effect_order: 1,
@@ -203,17 +208,19 @@ impl DepGraph {
         if direct_subs.is_empty() {
             return;
         }
-        let mut worklist: Vec<(ObserverKey, NodeState)> = direct_subs
-            .iter()
-            .copied()
-            .map(|sub| (sub, NodeState::Dirty))
-            .collect();
-        self.mark_worklist(&mut worklist);
+        self.dirty_worklist.clear();
+        self.dirty_worklist.extend(
+            direct_subs
+                .iter()
+                .copied()
+                .map(|sub| (sub, NodeState::Dirty)),
+        );
+        self.drain_dirty_worklist();
     }
 
-    pub(crate) fn mark_worklist(&mut self, worklist: &mut Vec<(ObserverKey, NodeState)>) {
-        // 显式栈迭代传播脏位, 避免深层派生图递归爆栈并减少每跳堆分配.
-        while let Some((observer, target_state)) = worklist.pop() {
+    fn drain_dirty_worklist(&mut self) {
+        // 复用持久化显式栈迭代传播脏位, 避免深层派生图递归爆栈与每次写入堆分配.
+        while let Some((observer, target_state)) = self.dirty_worklist.pop() {
             match observer {
                 ObserverKey::Memo(key) => {
                     let Some(memo) = self.memos.get_mut(key) else {
@@ -233,7 +240,7 @@ impl DepGraph {
                         && let Some(downstream) = self.subscribers.get(&SourceKey::Memo(key))
                     {
                         for &next in downstream {
-                            worklist.push((next, NodeState::Check));
+                            self.dirty_worklist.push((next, NodeState::Check));
                         }
                     }
                 }
