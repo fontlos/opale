@@ -6,18 +6,16 @@ use std::any::Any;
 
 use opale_core::NodeId;
 use opale_core::a11y::{Role, Semantics};
-use opale_core::event::{EventPhase, UiEvent};
+use opale_core::event::UiEvent;
 use opale_core::layout::{Alignment, BoxConstraints, EdgeInsets};
-use opale_core::tree::DirtyFlags;
 use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
-use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
 use opale_reactive::untracked;
 use opale_scene::{Color, Point, Rect, Size};
 pub use opale_theme::ButtonVariant;
 use opale_theme::{ColorSpec, ControlSize, ControlState, ShadowSpec};
 
-use super::styled::{paint_rounded_box, resolve_axis, sanitize_non_negative};
+use super::common::{PressableState, paint_rounded_box, resolve_axis, sanitize_non_negative};
 use crate::mount::{AnyView, MountCx, View};
 use crate::prop::{IntoShadowProp, Prop};
 use crate::theme::{
@@ -36,10 +34,7 @@ struct ButtonWidget {
     width: Option<f64>,
     height: Option<f64>,
     on_click: Option<Box<dyn FnMut()>>,
-    hovered: bool,
-    pressed: bool,
-    focused: bool,
-    space_pressed: bool,
+    pressable: PressableState,
 }
 
 impl ButtonWidget {
@@ -109,8 +104,13 @@ impl Widget for ButtonWidget {
 
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         let is_disabled = cx.is_disabled();
-        let is_focused = self.focused && !is_disabled;
-        let state = ControlState::resolve(is_disabled, self.pressed, self.hovered, self.focused);
+        let is_focused = self.pressable.focused && !is_disabled;
+        let state = ControlState::resolve(
+            is_disabled,
+            self.pressable.pressed,
+            self.pressable.hovered,
+            self.pressable.focused,
+        );
 
         let (rounded, shadow, background, border) = self.theme.with(|t| {
             let btn = &t.components.button;
@@ -172,93 +172,8 @@ impl Widget for ButtonWidget {
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
-        if cx.phase() != EventPhase::Target {
-            return;
-        }
-        match event {
-            UiEvent::PointerEnter { .. } => {
-                if !self.hovered {
-                    self.hovered = true;
-                    cx.mark_dirty(DirtyFlags::PAINT);
-                }
-            }
-            UiEvent::PointerLeave { .. } => {
-                if self.hovered {
-                    self.hovered = false;
-                    cx.mark_dirty(DirtyFlags::PAINT);
-                }
-            }
-            UiEvent::PointerDown {
-                pointer,
-                button: PointerButton::Left,
-                ..
-            } => {
-                self.pressed = true;
-                cx.capture_pointer(*pointer);
-                cx.request_focus();
-                cx.mark_dirty(DirtyFlags::PAINT);
-                cx.stop_propagation();
-            }
-            UiEvent::PointerUp {
-                button: PointerButton::Left,
-                position,
-                ..
-            } if self.pressed => {
-                self.pressed = false;
-                cx.mark_dirty(DirtyFlags::PAINT);
-                if cx.bounds().contains(*position) {
-                    self.trigger_click();
-                }
-                cx.stop_propagation();
-            }
-            UiEvent::WindowFocused(false) if self.pressed || self.space_pressed => {
-                self.pressed = false;
-                self.space_pressed = false;
-                cx.mark_dirty(DirtyFlags::PAINT);
-            }
-            UiEvent::FocusIn => {
-                if !self.focused {
-                    self.focused = true;
-                    cx.mark_dirty(DirtyFlags::PAINT);
-                }
-            }
-            UiEvent::FocusOut => {
-                let changed = self.focused || self.pressed || self.space_pressed;
-                self.focused = false;
-                self.pressed = false;
-                self.space_pressed = false;
-                if changed {
-                    cx.mark_dirty(DirtyFlags::PAINT);
-                }
-            }
-            UiEvent::KeyInput(key) => {
-                if key.modifiers.control || key.modifiers.alt || key.modifiers.meta {
-                    return;
-                }
-                match (&key.logical_key, key.state) {
-                    (LogicalKey::Named(NamedKey::Enter), ElementState::Pressed) if !key.repeat => {
-                        self.trigger_click();
-                        cx.stop_propagation();
-                    }
-                    (LogicalKey::Named(NamedKey::Space), ElementState::Pressed) if !key.repeat => {
-                        self.space_pressed = true;
-                        self.pressed = true;
-                        cx.mark_dirty(DirtyFlags::PAINT);
-                        cx.stop_propagation();
-                    }
-                    (LogicalKey::Named(NamedKey::Space), ElementState::Released)
-                        if self.space_pressed =>
-                    {
-                        self.space_pressed = false;
-                        self.pressed = false;
-                        cx.mark_dirty(DirtyFlags::PAINT);
-                        self.trigger_click();
-                        cx.stop_propagation();
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+        if self.pressable.handle_event(cx, event) {
+            self.trigger_click();
         }
     }
 
@@ -436,10 +351,7 @@ impl View for Button {
             width: self.width,
             height: self.height,
             on_click: self.on_click,
-            hovered: false,
-            pressed: false,
-            focused: false,
-            space_pressed: false,
+            pressable: PressableState::default(),
         };
 
         let node = cx.create_node(widget);

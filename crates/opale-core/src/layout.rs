@@ -2,7 +2,7 @@
 
 use kurbo::Size;
 
-pub use crate::widget::align::Alignment;
+pub use crate::widget::containers::Alignment;
 pub use crate::widget::flex::{AlignItems, Axis, Justify};
 
 /// Logical-pixel padding or margin insets on all four edges.

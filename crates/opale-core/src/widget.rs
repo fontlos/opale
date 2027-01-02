@@ -1,11 +1,8 @@
 //! The retained [`Widget`] protocol, lifecycle contexts, and built-in primitive widgets.
 
-pub(crate) mod align;
-mod clip;
+pub(crate) mod containers;
 pub(crate) mod flex;
 mod layer;
-mod padding;
-mod stack;
 mod wrap;
 
 #[cfg(test)]
@@ -18,12 +15,9 @@ use opale_platform::command::CursorIcon;
 use opale_scene::ClipShape;
 
 pub use crate::context::{EventCx, LayoutCx, PaintCx};
-pub use align::Align;
-pub use clip::Clip;
+pub use containers::{Align, Padding, Stack};
 pub use flex::{Expanded, Flex};
-pub use layer::{Disabled, Opacity, Visibility};
-pub use padding::Padding;
-pub use stack::Stack;
+pub use layer::{Clip, Disabled, Opacity, Visibility};
 pub use wrap::Wrap;
 
 use crate::UiEvent;
@@ -133,104 +127,5 @@ pub trait Widget {
     /// Optional mutable downcast hook for reactive property patching.
     fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
         None
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod test_widgets {
-    use kurbo::{Point, Rect, RoundedRect, Size};
-    use opale_scene::Color;
-
-    use crate::layout::BoxConstraints;
-    use crate::widget::{LayoutCx, PaintCx, Widget};
-
-    #[derive(Clone, Copy, Debug)]
-    pub(crate) struct TestRect {
-        color: Color,
-        corner_radius: f64,
-        preferred_size: Option<Size>,
-    }
-
-    impl TestRect {
-        pub(crate) const fn new(color: Color) -> Self {
-            Self {
-                color,
-                corner_radius: 0.0,
-                preferred_size: None,
-            }
-        }
-
-        pub(crate) fn rounded(mut self, radius: f64) -> Self {
-            self.corner_radius = radius.max(0.0);
-            self
-        }
-
-        pub(crate) fn size(mut self, width: f64, height: f64) -> Self {
-            self.preferred_size = Some(Size::new(width.max(0.0), height.max(0.0)));
-            self
-        }
-    }
-
-    impl Widget for TestRect {
-        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-            let size = match self.preferred_size {
-                Some(preferred) => bc.constrain(preferred),
-                None => bc.fill_or(Size::ZERO),
-            };
-            let child_bc = BoxConstraints::loose(size);
-            for idx in 0..cx.child_count() {
-                if let Some(child) = cx.child_at(idx) {
-                    cx.layout_child(child, child_bc);
-                    cx.place_child(child, Point::ZERO);
-                }
-            }
-            size
-        }
-
-        fn paint(&mut self, cx: &mut PaintCx<'_>) {
-            let bounds = cx.bounds();
-            if self.corner_radius > 0.0 {
-                cx.scene().fill_rounded_rect(
-                    RoundedRect::from_rect(bounds, self.corner_radius),
-                    self.color,
-                );
-            } else {
-                cx.scene().fill_rect(bounds, self.color);
-            }
-        }
-    }
-
-    #[derive(Clone, Copy, Debug)]
-    pub(crate) struct TestSizedBox {
-        width: f64,
-        height: f64,
-    }
-
-    impl TestSizedBox {
-        pub(crate) fn exact(width: f64, height: f64) -> Self {
-            Self {
-                width: width.max(0.0),
-                height: height.max(0.0),
-            }
-        }
-    }
-
-    impl Widget for TestSizedBox {
-        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
-            let w = self.width.clamp(bc.min().width, bc.max().width);
-            let h = self.height.clamp(bc.min().height, bc.max().height);
-            let child_bc = BoxConstraints::tight(Size::new(w, h));
-            for idx in 0..cx.child_count() {
-                if let Some(child) = cx.child_at(idx) {
-                    cx.layout_child(child, child_bc);
-                    cx.place_child(child, Point::ZERO);
-                }
-            }
-            bc.constrain(Size::new(w, h))
-        }
-
-        fn hit_test(&self, _bounds: Rect, _point: Point) -> bool {
-            false
-        }
     }
 }

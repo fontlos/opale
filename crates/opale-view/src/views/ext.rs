@@ -221,7 +221,8 @@ impl<V: View> View for DisabledView<V> {
                     }
                     previous = next;
                     let mut queue = patches.borrow_mut();
-                    queue.update_widget(node, DirtyFlags::PAINT | DirtyFlags::A11Y, move |w| {
+                    // 由紧随其后的 invalidate_subtree 统一标脏整棵子树并单次冒泡, 避免重复标脏.
+                    queue.update_widget(node, DirtyFlags::NONE, move |w| {
                         if let Some(dis) = w.as_any_mut().and_then(|a| a.downcast_mut::<Disabled>())
                         {
                             dis.set_disabled(next);

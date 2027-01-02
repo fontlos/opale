@@ -12,9 +12,10 @@ use opale_core::tree::DirtyFlags;
 use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
 use opale_platform::event::{PointerButton, ScrollDelta};
-use opale_scene::{ClipShape, Point, Rect, RoundedRect, Size, Vec2};
+use opale_scene::{ClipShape, Point, Rect, Size, Vec2};
 use opale_theme::ScrollbarTheme;
 
+use super::common::paint_scrollbar;
 use super::styled::{BoxStyle, Styled};
 use crate::mount::{AnyView, MountCx, View};
 use crate::theme::{ThemeStore, use_theme_store};
@@ -365,31 +366,16 @@ impl Widget for ScrollViewWidget {
             let Some(bar) = bar_opt else {
                 continue;
             };
-            let is_dragging = !disabled && self.dragging.is_some_and(|d| d.axis == axis);
-            let is_hovered = !disabled && self.hovered_bar == Some(axis);
-
-            let track_color = if is_dragging || is_hovered {
-                sb.track_hover.multiply_alpha(disabled_opacity)
-            } else {
-                sb.track.multiply_alpha(disabled_opacity)
-            };
-            if track_color.to_rgba8().a > 0 {
-                let track_rrect = RoundedRect::from_rect(bar.track, sb.radius);
-                scene.fill_rounded_rect(track_rrect, track_color);
-            }
-
-            let thumb_color = if is_dragging {
-                sb.thumb_active
-            } else if is_hovered {
-                sb.thumb_hover
-            } else {
-                sb.thumb
-            }
-            .multiply_alpha(disabled_opacity);
-            if thumb_color.to_rgba8().a > 0 {
-                let thumb_rrect = RoundedRect::from_rect(bar.thumb, sb.radius);
-                scene.fill_rounded_rect(thumb_rrect, thumb_color);
-            }
+            paint_scrollbar(
+                scene,
+                bar.track,
+                bar.thumb,
+                sb,
+                self.hovered_bar == Some(axis),
+                self.dragging.is_some_and(|d| d.axis == axis),
+                disabled,
+                disabled_opacity,
+            );
         }
     }
 

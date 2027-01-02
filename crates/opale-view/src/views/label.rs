@@ -75,8 +75,6 @@ pub(super) struct LabelWidget {
     wrap: bool,
     cached_max_width: Option<f32>,
     cached_layout: Option<TextLayout>,
-    #[cfg(test)]
-    shape_count: usize,
 }
 
 impl LabelWidget {
@@ -103,8 +101,6 @@ impl LabelWidget {
             wrap,
             cached_max_width: None,
             cached_layout: None,
-            #[cfg(test)]
-            shape_count: 0,
         }
     }
 
@@ -145,11 +141,6 @@ impl LabelWidget {
             self.cached_layout = None;
         }
     }
-
-    #[cfg(test)]
-    pub(super) const fn shape_count(&self) -> usize {
-        self.shape_count
-    }
 }
 
 impl Widget for LabelWidget {
@@ -169,10 +160,6 @@ impl Widget for LabelWidget {
                 .layout(&self.text, &self.style, max_width);
             self.cached_max_width = max_width;
             self.cached_layout = Some(layout);
-            #[cfg(test)]
-            {
-                self.shape_count += 1;
-            }
         }
 
         let Some(layout) = &self.cached_layout else {

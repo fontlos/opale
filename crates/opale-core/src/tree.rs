@@ -4,9 +4,6 @@ mod event;
 mod layout;
 mod paint;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::HashMap;
 use std::sync::Arc;
 

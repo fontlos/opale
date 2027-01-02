@@ -10,11 +10,12 @@ use opale_core::tree::DirtyFlags;
 use opale_reactive::{ReadSignal, ScopeId, Signal, batch, current_scope, use_context};
 use opale_scene::Color;
 pub use opale_theme::{
-    ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette, ColorSpec,
-    ColorToken, ComponentThemes, ControlSize, ControlState, Elevation, ShadowSpec,
-    TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle, Theme, ThemeColors, ThemeDiff,
-    ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode, ThemeRadii, ThemeShadows,
-    ThemeSpacing, ThemeTypography,
+    ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
+    CheckboxSizeStyle, CheckboxTheme, ColorSpec, ColorToken, ComponentThemes, ControlSize,
+    ControlState, Elevation, LinearGradient, ScrollbarTheme, ShadowSpec, SliderSizeStyle,
+    SliderTheme, SwitchSizeStyle, SwitchTheme, TextInputSizeStyle, TextInputTheme, TextRole,
+    TextRoleStyle, Theme, ThemeColors, ThemeDiff, ThemeExtension, ThemeExtensions, ThemeMetrics,
+    ThemeMode, ThemeRadii, ThemeShadows, ThemeSpacing, ThemeTypography,
 };
 
 use crate::mount::{MountCx, View};

@@ -8,7 +8,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use opale_core::NodeId;
-use opale_core::a11y::{Role, Semantics};
 use opale_core::event::{EventPhase, UiEvent};
 use opale_core::layout::{BoxConstraints, EdgeInsets};
 use opale_core::tree::DirtyFlags;
@@ -19,13 +18,18 @@ use opale_platform::event::{
     ElementState, ImeEvent, KeyEvent, LogicalKey, NamedKey, PointerButton, ScrollDelta,
 };
 use opale_reactive::Signal;
-use opale_scene::{Point, Rect, RoundedRect, Size, Vec2};
-use opale_text::{FontFamily, FontWeight, LineHeight, TextAlign, TextLayout, TextStyle};
-use opale_theme::{ColorSpec, ControlSize, ScrollbarTheme, Theme};
+use opale_scene::{Point, Rect, Size, Vec2};
+use opale_text::{FontFamily, FontWeight, LineHeight, TextLayout, TextStyle};
+use opale_theme::{ColorSpec, ControlSize, ScrollbarTheme};
 
+use super::common::{paint_scrollbar, sanitize_non_negative};
 use super::scroll_view::{BarGeometry, vertical_bar_geometry};
-use super::styled::{paint_rounded_box, sanitize_non_negative};
 use super::text_edit::TextEditState;
+use super::text_field::{
+    CommonKeyOutcome, TextCallback, TextFieldOverrides, handle_common_text_key,
+    mount_text_field_sync, paint_text_field_contents, push_ime_area_command,
+    resolve_text_field_chrome,
+};
 use crate::mount::{MountCx, SharedTextSystem, View};
 use crate::theme::{ThemeStore, use_theme_store};
 
@@ -34,54 +38,12 @@ const LINE_SCROLL_PX: f64 = 40.0;
 const OVERFLOW_EPSILON: f64 = 0.5;
 const DEFAULT_ROWS: usize = 4;
 
-type TextCallback = Box<dyn FnMut(&str)>;
-
-#[derive(Clone, Default)]
-struct AreaOverrides {
-    color: Option<ColorSpec>,
-    placeholder_color: Option<ColorSpec>,
-    caret_color: Option<ColorSpec>,
-    background: Option<ColorSpec>,
-    border: Option<(f64, ColorSpec)>,
-    focus_border: Option<(f64, ColorSpec)>,
-    rounded: Option<f64>,
-    padding: Option<EdgeInsets>,
-    width: Option<f64>,
-    height: Option<f64>,
-    font_size: Option<f32>,
-    family: Option<FontFamily>,
-    weight: Option<FontWeight>,
-    line_height: Option<LineHeight>,
-}
-
-impl AreaOverrides {
-    fn resolve_text_style(&self, theme: &Theme, size: ControlSize) -> TextStyle {
-        let size_style = theme.components.text_input.size_style(size);
-        let family = self
-            .family
-            .clone()
-            .unwrap_or_else(|| theme.typography.font_family.clone());
-        let font_size = self.font_size.unwrap_or(size_style.font_size);
-        let weight = self.weight.unwrap_or(FontWeight::NORMAL);
-        let line_height = self
-            .line_height
-            .unwrap_or(theme.typography.body.line_height);
-
-        TextStyle::default()
-            .with_align(TextAlign::Start)
-            .with_family(family)
-            .with_font_size(font_size)
-            .with_weight(weight)
-            .with_line_height(line_height)
-    }
-}
-
 /// Internal retained widget backing declarative [`TextArea`].
 pub(super) struct TextAreaWidget {
     text_system: SharedTextSystem,
     theme: ThemeStore,
     control_size: ControlSize,
-    overrides: AreaOverrides,
+    overrides: TextFieldOverrides,
     rows: usize,
     wrap: bool,
     value: Signal<String>,
@@ -126,9 +88,10 @@ impl TextAreaWidget {
             return;
         }
         self.cached_theme_layout_version = version;
-        let next = self
-            .theme
-            .with(|t| self.overrides.resolve_text_style(t, self.control_size));
+        let next = self.theme.with(|t| {
+            self.overrides
+                .resolve_text_style(t, self.control_size, true)
+        });
         if self.style != next {
             self.style = next;
             self.display_layout = None;
@@ -305,27 +268,7 @@ impl TextAreaWidget {
 
         let padding = self.effective_padding();
         let caret = self.caret_rect_in_text_space();
-        let origin_x = bounds.x0 + padding.left - self.scroll.x;
-        let origin_y = bounds.y0 + padding.top - self.scroll.y;
-
-        let min_x = bounds.x0 + padding.left;
-        let max_x = (bounds.x1 - padding.right).max(min_x);
-        let min_y = bounds.y0 + padding.top;
-        let max_y = (bounds.y1 - padding.bottom).max(min_y);
-
-        let x0 = (origin_x + caret.x0).clamp(min_x, max_x);
-        let y0 = (origin_y + caret.y0).clamp(min_y, max_y);
-        let area = Rect::new(
-            x0,
-            y0,
-            x0 + caret.width().max(1.0),
-            y0 + caret.height().max(1.0),
-        );
-
-        cx.push_command(HostCommand::SetImeArea {
-            window: cx.window_id(),
-            area,
-        });
+        push_ime_area_command(cx, bounds, padding, caret, self.scroll, 0.0, true);
     }
 
     fn commit_text_change(&mut self, cx: &mut EventCx<'_>) {
@@ -341,14 +284,6 @@ impl TextAreaWidget {
         cx.mark_dirty(DirtyFlags::PAINT);
     }
 
-    fn insert_text(&mut self, raw: &str, cx: &mut EventCx<'_>) -> bool {
-        if !self.edit.replace_selection(raw) {
-            return false;
-        }
-        self.commit_text_change(cx);
-        true
-    }
-
     fn handle_key(&mut self, key: &KeyEvent, cx: &mut EventCx<'_>) {
         if key.state != ElementState::Pressed {
             return;
@@ -360,51 +295,28 @@ impl TextAreaWidget {
         let inner = self.inner_size_from_bounds(cx.bounds());
         self.ensure_layout(inner.width);
 
-        let primary = key.modifiers.is_primary();
-        let by_word = primary || key.modifiers.alt;
-        let extend = key.modifiers.shift;
-
-        // Ctrl/Cmd + A 全选.
-        if primary
-            && !key.modifiers.alt
-            && let LogicalKey::Character(ch) = &key.logical_key
-            && ch.eq_ignore_ascii_case("a")
-        {
-            if self.edit.select_all() {
+        match handle_common_text_key(&mut self.edit, key) {
+            CommonKeyOutcome::TextChanged => {
+                self.commit_text_change(cx);
+                cx.stop_propagation();
+                return;
+            }
+            CommonKeyOutcome::SelectionChanged => {
                 self.emit_ime_area(cx, true);
                 cx.mark_dirty(DirtyFlags::PAINT);
+                cx.stop_propagation();
+                return;
             }
-            cx.stop_propagation();
-            return;
+            CommonKeyOutcome::Consumed => {
+                cx.stop_propagation();
+                return;
+            }
+            CommonKeyOutcome::Unhandled => {}
         }
 
+        let primary = key.modifiers.is_primary();
+        let extend = key.modifiers.shift;
         match &key.logical_key {
-            LogicalKey::Named(NamedKey::Backspace) => {
-                if self.edit.delete_backward(by_word) {
-                    self.commit_text_change(cx);
-                }
-                cx.stop_propagation();
-            }
-            LogicalKey::Named(NamedKey::Delete) => {
-                if self.edit.delete_forward(by_word) {
-                    self.commit_text_change(cx);
-                }
-                cx.stop_propagation();
-            }
-            LogicalKey::Named(NamedKey::ArrowLeft) => {
-                if self.edit.move_left(by_word, extend) {
-                    self.emit_ime_area(cx, true);
-                    cx.mark_dirty(DirtyFlags::PAINT);
-                }
-                cx.stop_propagation();
-            }
-            LogicalKey::Named(NamedKey::ArrowRight) => {
-                if self.edit.move_right(by_word, extend) {
-                    self.emit_ime_area(cx, true);
-                    cx.mark_dirty(DirtyFlags::PAINT);
-                }
-                cx.stop_propagation();
-            }
             LogicalKey::Named(NamedKey::ArrowUp) if !primary && !key.modifiers.alt => {
                 if let Some(layout) = self.display_layout.as_ref()
                     && self.edit.move_vertical(layout, -1, extend)
@@ -476,30 +388,10 @@ impl TextAreaWidget {
             LogicalKey::Named(NamedKey::Enter)
                 if !key.modifiers.control && !key.modifiers.meta && !key.modifiers.alt =>
             {
-                self.insert_text("\n", cx);
-                cx.stop_propagation();
-            }
-            LogicalKey::Named(NamedKey::Space)
-                if !key.modifiers.control && !key.modifiers.meta && !key.modifiers.alt =>
-            {
-                let text = key.text.as_deref().unwrap_or(" ");
-                self.insert_text(text, cx);
-                cx.stop_propagation();
-            }
-            LogicalKey::Character(ch)
-                if !key.modifiers.control && !key.modifiers.meta && !key.modifiers.alt =>
-            {
-                let text = key.text.as_deref().unwrap_or(ch.as_str());
-                if self.insert_text(text, cx) {
-                    cx.stop_propagation();
+                if self.edit.replace_selection("\n") {
+                    self.commit_text_change(cx);
                 }
-            }
-            _ if !key.modifiers.control && !key.modifiers.meta && !key.modifiers.alt => {
-                if let Some(text) = key.text.as_deref()
-                    && self.insert_text(text, cx)
-                {
-                    cx.stop_propagation();
-                }
+                cx.stop_propagation();
             }
             _ => {}
         }
@@ -519,7 +411,9 @@ impl TextAreaWidget {
             }
             ImeEvent::Commit(text) => {
                 let had_preedit = self.edit.clear_preedit();
-                if !self.insert_text(text, cx) && had_preedit {
+                if self.edit.replace_selection(text) {
+                    self.commit_text_change(cx);
+                } else if had_preedit {
                     self.display_layout = None;
                     self.emit_ime_area(cx, true);
                     cx.mark_dirty(DirtyFlags::PAINT);
@@ -584,174 +478,51 @@ impl Widget for TextAreaWidget {
         let show_focused = self.focused && !is_disabled;
         let padding = self.effective_padding();
 
-        let (
-            rounded,
-            background,
-            border,
-            text_color,
-            placeholder_color,
-            caret_color,
-            selection_color,
-            sb,
-            disabled_opacity,
-        ) = self.theme.with(|t| {
-            let ti = &t.components.text_input;
-            let sz = ti.size_style(self.control_size);
-            let rounded = self.overrides.rounded.unwrap_or(sz.radius);
-            let background = if is_disabled {
-                self.overrides
-                    .background
-                    .map_or(ti.background_disabled, |c| {
-                        c.resolve(&t.colors).with_alpha(0.55)
-                    })
-            } else {
-                self.overrides
-                    .background
-                    .map_or(ti.background, |c| c.resolve(&t.colors))
-            };
-            let border = if show_focused {
-                self.overrides
-                    .focus_border
-                    .map_or(ti.focus_border, |(w, c)| (w, c.resolve(&t.colors)))
-            } else if is_disabled {
-                ti.border_disabled
-            } else {
-                self.overrides
-                    .border
-                    .map_or(ti.border, |(w, c)| (w, c.resolve(&t.colors)))
-            };
-            let text_color = if is_disabled {
-                ti.text_disabled
-            } else {
-                self.overrides
-                    .color
-                    .map_or(ti.text, |c| c.resolve(&t.colors))
-            };
-            let placeholder_color = if is_disabled {
-                ti.text_disabled
-            } else {
-                self.overrides
-                    .placeholder_color
-                    .map_or(ti.placeholder, |c| c.resolve(&t.colors))
-            };
-            let caret_color = self
-                .overrides
-                .caret_color
-                .map_or(ti.caret, |c| c.resolve(&t.colors));
+        let (chrome, sb, disabled_opacity) = self.theme.with(|t| {
             (
-                rounded,
-                background,
-                border,
-                text_color,
-                placeholder_color,
-                caret_color,
-                ti.selection,
+                resolve_text_field_chrome(
+                    t,
+                    self.control_size,
+                    &self.overrides,
+                    is_disabled,
+                    show_focused,
+                ),
                 t.components.scrollbar,
                 t.metrics.disabled_opacity,
             )
         });
 
-        paint_rounded_box(
-            cx.scene(),
-            bounds,
-            rounded,
-            None,
-            Some(background),
-            Some(border),
+        let text_origin = Point::new(
+            bounds.x0 + padding.left - self.scroll.x,
+            bounds.y0 + padding.top - self.scroll.y,
         );
-
-        let inner = Rect::new(
-            bounds.x0 + padding.left,
-            bounds.y0 + padding.top,
-            (bounds.x1 - padding.right).max(bounds.x0 + padding.left),
-            (bounds.y1 - padding.bottom).max(bounds.y0 + padding.top),
-        );
-        if inner.width() <= 0.0 || inner.height() <= 0.0 {
-            return;
-        }
-
-        let text_origin = Point::new(inner.x0 - self.scroll.x, inner.y0 - self.scroll.y);
-        let (_, preedit_range, _) = self.edit.composed_display();
         let caret_rect = self.caret_rect_in_text_space();
 
-        cx.scene().push_clip_rect(inner);
-        if let Some(layout) = &self.display_layout {
-            if show_focused
-                && !self.is_showing_placeholder()
-                && !self.edit.has_active_preedit()
-                && self.edit.has_selection()
-            {
-                for seg in layout.selection_rects(self.edit.anchor(), self.edit.focus()) {
-                    let highlight = Rect::new(
-                        text_origin.x + seg.x0,
-                        text_origin.y + seg.y0,
-                        text_origin.x + seg.x1,
-                        text_origin.y + seg.y1,
-                    );
-                    cx.scene().fill_rect(highlight, selection_color);
-                }
-            }
-
-            let brush_color = if self.is_showing_placeholder() {
-                placeholder_color
-            } else {
-                text_color
-            };
-            layout.paint(cx.scene(), text_origin, brush_color);
-
-            if let Some(range) = preedit_range {
-                for seg in layout.range_rects(range) {
-                    let underline = Rect::new(
-                        text_origin.x + seg.x0,
-                        text_origin.y + seg.y1 - 1.5,
-                        text_origin.x + seg.x1,
-                        text_origin.y + seg.y1,
-                    );
-                    cx.scene().fill_rect(underline, caret_color);
-                }
-            }
-        }
-
-        if show_focused {
-            let draw_caret = Rect::new(
-                text_origin.x + caret_rect.x0,
-                text_origin.y + caret_rect.y0,
-                text_origin.x + caret_rect.x1,
-                text_origin.y + caret_rect.y1,
-            );
-            cx.scene().fill_rect(draw_caret, caret_color);
-        }
-        cx.scene().pop_layer();
+        paint_text_field_contents(
+            cx.scene(),
+            bounds,
+            padding,
+            text_origin,
+            self.display_layout.as_ref(),
+            &self.edit,
+            self.is_showing_placeholder(),
+            show_focused,
+            caret_rect,
+            chrome,
+        );
 
         // 内容垂直溢出时在右侧绘制覆盖式细滚动条.
         if let Some(bar) = self.vertical_bar(bounds, inner_size) {
-            let alpha = if is_disabled { disabled_opacity } else { 1.0 };
-            let is_dragging = !is_disabled && self.scrollbar_drag_offset.is_some();
-            let is_hovered = !is_disabled && self.scrollbar_hovered;
-
-            let track_color = if is_dragging || is_hovered {
-                sb.track_hover
-            } else {
-                sb.track
-            }
-            .multiply_alpha(alpha);
-            if track_color.to_rgba8().a > 0 {
-                cx.scene()
-                    .fill_rounded_rect(RoundedRect::from_rect(bar.track, sb.radius), track_color);
-            }
-
-            let thumb_color = if is_dragging {
-                sb.thumb_active
-            } else if is_hovered {
-                sb.thumb_hover
-            } else {
-                sb.thumb
-            }
-            .multiply_alpha(alpha);
-            if thumb_color.to_rgba8().a > 0 {
-                cx.scene()
-                    .fill_rounded_rect(RoundedRect::from_rect(bar.thumb, sb.radius), thumb_color);
-            }
+            paint_scrollbar(
+                cx.scene(),
+                bar.track,
+                bar.thumb,
+                sb,
+                self.scrollbar_hovered,
+                self.scrollbar_drag_offset.is_some(),
+                is_disabled,
+                disabled_opacity,
+            );
         }
     }
 
@@ -971,7 +742,7 @@ pub struct TextArea {
     rows: usize,
     wrap: bool,
     control_size: ControlSize,
-    overrides: AreaOverrides,
+    overrides: TextFieldOverrides,
     aria_label: Option<String>,
     on_change: Option<TextCallback>,
 }
@@ -984,7 +755,7 @@ pub fn text_area(value: Signal<String>) -> TextArea {
         rows: DEFAULT_ROWS,
         wrap: true,
         control_size: ControlSize::Md,
-        overrides: AreaOverrides::default(),
+        overrides: TextFieldOverrides::default(),
         aria_label: None,
         on_change: None,
     }
@@ -1146,7 +917,10 @@ impl View for TextArea {
         let theme = use_theme_store();
         let initial_text = self.value.get_untracked();
         let synced_text = Rc::new(RefCell::new(initial_text.clone()));
-        let style = theme.with(|t| self.overrides.resolve_text_style(t, self.control_size));
+        let style = theme.with(|t| {
+            self.overrides
+                .resolve_text_style(t, self.control_size, true)
+        });
         let cached_theme_layout_version = theme.layout_version();
 
         let widget = TextAreaWidget {
@@ -1173,53 +947,16 @@ impl View for TextArea {
         };
         let node = cx.create_node(widget);
 
-        let mut initial_semantics = Semantics::new(Role::TextInput)
-            .with_value(initial_text.clone())
-            .with_focusable(true);
-        if let Some(label) = &self.aria_label {
-            initial_semantics = initial_semantics.with_label(label.clone());
-        }
-        cx.tree_mut().set_semantics(node, initial_semantics);
-
-        let value_signal = self.value;
-        let aria_label = self.aria_label;
-        let patches = cx.patches();
-        let mut previous_semantics = initial_text;
-
-        cx.scope().create_effect(move || {
-            let next = value_signal.get();
-            let needs_semantics = previous_semantics != next;
-            let needs_widget_sync = *synced_text.borrow() != next;
-            if !needs_semantics && !needs_widget_sync {
-                return;
-            }
-            if needs_semantics {
-                previous_semantics = next.clone();
-            }
-
-            let mut queue = patches.borrow_mut();
-            if needs_widget_sync {
-                *synced_text.borrow_mut() = next.clone();
-                let next_for_widget = next.clone();
-                queue.update_widget(node, DirtyFlags::PAINT, move |w| {
-                    if let Some(area) = w
-                        .as_any_mut()
-                        .and_then(|a| a.downcast_mut::<TextAreaWidget>())
-                    {
-                        area.sync_external_text(next_for_widget);
-                    }
-                });
-            }
-            if needs_semantics {
-                let mut semantics = Semantics::new(Role::TextInput)
-                    .with_value(next)
-                    .with_focusable(true);
-                if let Some(label) = &aria_label {
-                    semantics = semantics.with_label(label.clone());
-                }
-                queue.set_semantics(node, semantics);
-            }
-        });
+        mount_text_field_sync(
+            cx,
+            node,
+            self.value,
+            synced_text,
+            self.aria_label,
+            initial_text,
+            DirtyFlags::PAINT,
+            TextAreaWidget::sync_external_text,
+        );
 
         node
     }

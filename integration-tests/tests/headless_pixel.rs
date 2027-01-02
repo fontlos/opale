@@ -1,21 +1,17 @@
 //! End-to-end headless offscreen pixel regression tests exercising the public `opale` API.
 
-#![cfg(all(feature = "render-vello-cpu", feature = "text-parley"))]
 #![allow(clippy::unwrap_used)]
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use integration_tests::{build_deterministic_text_system, pointer_click, render_frame};
 use opale::engine::tree::DirtyFlags;
 use opale::engine::{
-    Engine, ParleyTextSystem, PatchQueue, PlatformEvent, SharedTextSystem,
-    drain_patches_until_quiescent, mount_root_view, mount_root_view_with_text, shared_text_system,
-    sync_pending_fonts,
+    Engine, PatchQueue, PlatformEvent, drain_patches_until_quiescent, mount_root_view,
+    mount_root_view_with_text,
 };
-use opale::event::{
-    ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PointerButton, PointerId,
-    PointerType, ScrollDelta,
-};
+use opale::event::{ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, ScrollDelta};
 use opale::geometry::Point;
 use opale::layout::Alignment;
 use opale::prelude::*;
@@ -23,261 +19,12 @@ use opale::reactive::ReactiveRuntime;
 use opale::style::{Theme, theme_provider};
 use opale::text::FontFamily;
 use opale::window::{PhysicalSize, Viewport, WindowId};
-use opale_render::{Frame, OffscreenId, RenderTarget, Renderer, RgbaImage};
+use opale_render::Renderer;
 use opale_render_vello_cpu::CpuRenderer;
 
-fn render_frame(
-    engine: &mut Engine,
-    win: WindowId,
-    renderer: &mut CpuRenderer,
-    target: OffscreenId,
-    clear: Color,
-    text: Option<&SharedTextSystem>,
-) -> RgbaImage {
-    let (scene, frame_vp) = engine.prepare_frame(win).unwrap();
-    if let Some(text_sys) = text {
-        sync_pending_fonts(text_sys, renderer).unwrap();
-    }
-    let frame = Frame::new(scene, None, frame_vp.scale_factor(), Some(clear));
-    renderer
-        .render(RenderTarget::Offscreen(target), &frame)
-        .unwrap();
-    renderer.readback_rgba(target).unwrap()
-}
-
-fn pointer_click(win: WindowId, x: f64, y: f64) -> [PlatformEvent; 2] {
-    [
-        PlatformEvent::PointerDown {
-            window: win,
-            pointer: PointerId::PRIMARY,
-            pointer_type: PointerType::Mouse,
-            button: PointerButton::Left,
-            position: Point::new(x, y),
-            modifiers: Modifiers::default(),
-        },
-        PlatformEvent::PointerUp {
-            window: win,
-            pointer: PointerId::PRIMARY,
-            pointer_type: PointerType::Mouse,
-            button: PointerButton::Left,
-            position: Point::new(x, y),
-            modifiers: Modifiers::default(),
-        },
-    ]
-}
-
-// 构造纯内存确定性 ASCII TrueType 字体 ("OpaleTest", 1000 UPEM, 可见字符 600 宽), 零系统字体依赖.
-fn build_deterministic_text_system() -> SharedTextSystem {
-    const NUM_GLYPHS: u16 = 96;
-
-    let mut head = Vec::with_capacity(54);
-    head.extend_from_slice(&1u16.to_be_bytes());
-    head.extend_from_slice(&0u16.to_be_bytes());
-    head.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    head.extend_from_slice(&0u32.to_be_bytes());
-    head.extend_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
-    head.extend_from_slice(&0u16.to_be_bytes());
-    head.extend_from_slice(&1000u16.to_be_bytes());
-    head.extend_from_slice(&0i64.to_be_bytes());
-    head.extend_from_slice(&0i64.to_be_bytes());
-    head.extend_from_slice(&0i16.to_be_bytes());
-    head.extend_from_slice(&(-200i16).to_be_bytes());
-    head.extend_from_slice(&600i16.to_be_bytes());
-    head.extend_from_slice(&800i16.to_be_bytes());
-    head.extend_from_slice(&0u16.to_be_bytes());
-    head.extend_from_slice(&8u16.to_be_bytes());
-    head.extend_from_slice(&2i16.to_be_bytes());
-    head.extend_from_slice(&1i16.to_be_bytes());
-    head.extend_from_slice(&0i16.to_be_bytes());
-
-    let mut hhea = Vec::with_capacity(36);
-    hhea.extend_from_slice(&1u16.to_be_bytes());
-    hhea.extend_from_slice(&0u16.to_be_bytes());
-    hhea.extend_from_slice(&800i16.to_be_bytes());
-    hhea.extend_from_slice(&(-200i16).to_be_bytes());
-    hhea.extend_from_slice(&0i16.to_be_bytes());
-    hhea.extend_from_slice(&600u16.to_be_bytes());
-    hhea.extend_from_slice(&0i16.to_be_bytes());
-    hhea.extend_from_slice(&0i16.to_be_bytes());
-    hhea.extend_from_slice(&550i16.to_be_bytes());
-    hhea.extend_from_slice(&1i16.to_be_bytes());
-    hhea.extend_from_slice(&0i16.to_be_bytes());
-    hhea.extend_from_slice(&0i16.to_be_bytes());
-    hhea.extend_from_slice(&[0u8; 8]);
-    hhea.extend_from_slice(&0i16.to_be_bytes());
-    hhea.extend_from_slice(&NUM_GLYPHS.to_be_bytes());
-
-    let mut maxp = Vec::with_capacity(32);
-    maxp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    maxp.extend_from_slice(&NUM_GLYPHS.to_be_bytes());
-    maxp.extend_from_slice(&4u16.to_be_bytes());
-    maxp.extend_from_slice(&1u16.to_be_bytes());
-    maxp.extend_from_slice(&[0u8; 22]);
-
-    let mut os2 = Vec::with_capacity(78);
-    os2.extend_from_slice(&0u16.to_be_bytes());
-    os2.extend_from_slice(&600i16.to_be_bytes());
-    os2.extend_from_slice(&400u16.to_be_bytes());
-    os2.extend_from_slice(&5u16.to_be_bytes());
-    os2.extend_from_slice(&0u16.to_be_bytes());
-    os2.extend_from_slice(&[0u8; 20]);
-    os2.extend_from_slice(&0i16.to_be_bytes());
-    os2.extend_from_slice(&[0u8; 10]);
-    os2.extend_from_slice(&[0u8; 16]);
-    os2.extend_from_slice(b"OPAL");
-    os2.extend_from_slice(&0x0040u16.to_be_bytes());
-    os2.extend_from_slice(&0x0020u16.to_be_bytes());
-    os2.extend_from_slice(&0x007Eu16.to_be_bytes());
-    os2.extend_from_slice(&800i16.to_be_bytes());
-    os2.extend_from_slice(&(-200i16).to_be_bytes());
-    os2.extend_from_slice(&0i16.to_be_bytes());
-    os2.extend_from_slice(&800u16.to_be_bytes());
-    os2.extend_from_slice(&200u16.to_be_bytes());
-
-    let mut square = Vec::with_capacity(36);
-    square.extend_from_slice(&1i16.to_be_bytes());
-    square.extend_from_slice(&50i16.to_be_bytes());
-    square.extend_from_slice(&0i16.to_be_bytes());
-    square.extend_from_slice(&550i16.to_be_bytes());
-    square.extend_from_slice(&700i16.to_be_bytes());
-    square.extend_from_slice(&3u16.to_be_bytes());
-    square.extend_from_slice(&0u16.to_be_bytes());
-    square.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
-    for dx in [50i16, 0, 500, 0] {
-        square.extend_from_slice(&dx.to_be_bytes());
-    }
-    for dy in [0i16, 700, 0, -700] {
-        square.extend_from_slice(&dy.to_be_bytes());
-    }
-    while !square.len().is_multiple_of(4) {
-        square.push(0);
-    }
-
-    let mut hmtx = Vec::with_capacity(usize::from(NUM_GLYPHS) * 4);
-    let mut glyf = Vec::new();
-    let mut loca = Vec::with_capacity((usize::from(NUM_GLYPHS) + 1) * 4);
-    for gid in 0..NUM_GLYPHS {
-        loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
-        match gid {
-            0 | 1 => {
-                hmtx.extend_from_slice(&500u16.to_be_bytes());
-                hmtx.extend_from_slice(&0i16.to_be_bytes());
-            }
-            _ => {
-                hmtx.extend_from_slice(&600u16.to_be_bytes());
-                hmtx.extend_from_slice(&50i16.to_be_bytes());
-                glyf.extend_from_slice(&square);
-            }
-        }
-    }
-    loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
-
-    let mut subtable = Vec::new();
-    subtable.extend_from_slice(&4u16.to_be_bytes());
-    let len_pos = subtable.len();
-    subtable.extend_from_slice(&0u16.to_be_bytes());
-    subtable.extend_from_slice(&0u16.to_be_bytes());
-    subtable.extend_from_slice(&4u16.to_be_bytes());
-    subtable.extend_from_slice(&4u16.to_be_bytes());
-    subtable.extend_from_slice(&1u16.to_be_bytes());
-    subtable.extend_from_slice(&0u16.to_be_bytes());
-    subtable.extend_from_slice(&0x007Eu16.to_be_bytes());
-    subtable.extend_from_slice(&0xFFFFu16.to_be_bytes());
-    subtable.extend_from_slice(&0u16.to_be_bytes());
-    subtable.extend_from_slice(&0x0020u16.to_be_bytes());
-    subtable.extend_from_slice(&0xFFFFu16.to_be_bytes());
-    subtable.extend_from_slice(&(-0x1Fi16).to_be_bytes());
-    subtable.extend_from_slice(&1i16.to_be_bytes());
-    subtable.extend_from_slice(&0u16.to_be_bytes());
-    subtable.extend_from_slice(&0u16.to_be_bytes());
-    let sub_len = (subtable.len() as u16).to_be_bytes();
-    subtable[len_pos..len_pos + 2].copy_from_slice(&sub_len);
-
-    let mut cmap = Vec::new();
-    cmap.extend_from_slice(&0u16.to_be_bytes());
-    cmap.extend_from_slice(&1u16.to_be_bytes());
-    cmap.extend_from_slice(&3u16.to_be_bytes());
-    cmap.extend_from_slice(&1u16.to_be_bytes());
-    cmap.extend_from_slice(&12u32.to_be_bytes());
-    cmap.extend_from_slice(&subtable);
-
-    let family_utf16: Vec<u8> = "OpaleTest"
-        .encode_utf16()
-        .flat_map(u16::to_be_bytes)
-        .collect();
-    let sub_utf16: Vec<u8> = "Regular"
-        .encode_utf16()
-        .flat_map(u16::to_be_bytes)
-        .collect();
-    let records = [(1u16, &family_utf16), (2u16, &sub_utf16)];
-    let string_offset = 6u16 + (records.len() as u16) * 12;
-
-    let mut name = Vec::new();
-    name.extend_from_slice(&0u16.to_be_bytes());
-    name.extend_from_slice(&(records.len() as u16).to_be_bytes());
-    name.extend_from_slice(&string_offset.to_be_bytes());
-    let mut cur_off = 0u16;
-    for (name_id, bytes) in &records {
-        name.extend_from_slice(&3u16.to_be_bytes());
-        name.extend_from_slice(&1u16.to_be_bytes());
-        name.extend_from_slice(&0x0409u16.to_be_bytes());
-        name.extend_from_slice(&name_id.to_be_bytes());
-        name.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
-        name.extend_from_slice(&cur_off.to_be_bytes());
-        cur_off += bytes.len() as u16;
-    }
-    for (_, bytes) in &records {
-        name.extend_from_slice(bytes);
-    }
-
-    let mut post = Vec::with_capacity(32);
-    post.extend_from_slice(&0x0003_0000u32.to_be_bytes());
-    post.extend_from_slice(&[0u8; 28]);
-
-    let tables: [([u8; 4], &[u8]); 10] = [
-        (*b"OS/2", &os2),
-        (*b"cmap", &cmap),
-        (*b"glyf", &glyf),
-        (*b"head", &head),
-        (*b"hhea", &hhea),
-        (*b"hmtx", &hmtx),
-        (*b"loca", &loca),
-        (*b"maxp", &maxp),
-        (*b"name", &name),
-        (*b"post", &post),
-    ];
-
-    let num_tables = tables.len() as u16;
-    let mut out = Vec::new();
-    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    out.extend_from_slice(&num_tables.to_be_bytes());
-    out.extend_from_slice(&128u16.to_be_bytes());
-    out.extend_from_slice(&3u16.to_be_bytes());
-    out.extend_from_slice(&32u16.to_be_bytes());
-
-    let mut offset = 12u32 + u32::from(num_tables) * 16;
-    for (tag, data) in &tables {
-        let len = data.len() as u32;
-        out.extend_from_slice(tag);
-        out.extend_from_slice(&0u32.to_be_bytes());
-        out.extend_from_slice(&offset.to_be_bytes());
-        out.extend_from_slice(&len.to_be_bytes());
-        offset += (len + 3) & !3;
-    }
-    for (_, data) in &tables {
-        out.extend_from_slice(data);
-        while !out.len().is_multiple_of(4) {
-            out.push(0);
-        }
-    }
-
-    let mut system = ParleyTextSystem::empty();
-    assert!(system.register_font_bytes(out) >= 1);
-    shared_text_system(system)
-}
-
 #[test]
-fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
+// 验证点击触发信号更新, 补丁落盘并驱动离屏渲染像素变化.
+fn pixel_click_updates_box() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let mut active = rt.enter(|| rt.root_scope().create_signal(false));
@@ -332,7 +79,8 @@ fn headless_click_updates_signal_patches_tree_and_changes_offscreen_pixels() {
 }
 
 #[test]
-fn headless_click_updates_label_text_syncs_fonts_and_changes_offscreen_pixels() {
+// 验证点击更新 Label 文本, 按需同步字体并改变离屏字形像素.
+fn pixel_label_text_and_fonts() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let text = build_deterministic_text_system();
@@ -406,7 +154,8 @@ fn headless_click_updates_label_text_syncs_fonts_and_changes_offscreen_pixels() 
 }
 
 #[test]
-fn headless_text_input_renders_caret_and_typed_glyphs_offscreen() {
+// 验证 TextInput 离屏渲染聚焦光标与键入字形.
+fn pixel_text_input_caret_and_glyphs() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let text = build_deterministic_text_system();
@@ -485,7 +234,8 @@ fn headless_text_input_renders_caret_and_typed_glyphs_offscreen() {
 }
 
 #[test]
-fn headless_opacity_and_visible_modifiers_change_offscreen_pixels() {
+// 验证 opacity 与 visible 修饰符在离屏渲染中的像素效果.
+fn pixel_opacity_and_visible() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let mut alpha = rt.enter(|| rt.root_scope().create_signal(0.5_f32));
@@ -537,7 +287,8 @@ fn headless_opacity_and_visible_modifiers_change_offscreen_pixels() {
 }
 
 #[test]
-fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
+// 验证主题热切与 clip_rounded 圆角裁切在离屏渲染中的像素效果.
+fn pixel_theme_swap_and_clip_rounded() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let mut is_dark = rt.enter(|| rt.root_scope().create_signal(true));
@@ -587,7 +338,8 @@ fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
 }
 
 #[test]
-fn headless_scroll_view_shifts_pixels_and_renders_overlay_scrollbar() {
+// 验证 ScrollView 滚动像素位移与覆盖式滚动条离屏渲染.
+fn pixel_scroll_view_and_scrollbar() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
 
@@ -649,7 +401,8 @@ fn headless_scroll_view_shifts_pixels_and_renders_overlay_scrollbar() {
 }
 
 #[test]
-fn headless_checkbox_switch_and_slider_update_offscreen_pixels() {
+// 验证 Checkbox, Switch 与 Slider 交互后的离屏像素变化.
+fn pixel_form_controls() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let checked = rt.enter(|| rt.root_scope().create_signal(false));
@@ -724,7 +477,8 @@ fn headless_checkbox_switch_and_slider_update_offscreen_pixels() {
 }
 
 #[test]
-fn headless_text_area_renders_multiline_glyphs_and_overflow_scrollbar() {
+// 验证 TextArea 多行字形与溢出滚动条离屏渲染.
+fn pixel_text_area_multiline() {
     let rt = ReactiveRuntime::new();
     let patches = Rc::new(RefCell::new(PatchQueue::new()));
     let text_system = build_deterministic_text_system();
@@ -789,7 +543,8 @@ fn headless_text_area_renders_multiline_glyphs_and_overflow_scrollbar() {
 }
 
 #[test]
-fn headless_linear_gradient_and_independent_rounded_radii_render_offscreen() {
+// 验证 LinearGradient 与四角独立圆角 rounded_radii 离屏渲染.
+fn pixel_gradient_and_rounded_radii() {
     use opale::geometry::RoundedRectRadii;
 
     let rt = ReactiveRuntime::new();

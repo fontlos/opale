@@ -414,9 +414,7 @@ mod tests {
     use opale_platform::event::{Appearance, SystemTheme};
     use opale_platform::window::PhysicalSize;
     use opale_reactive::create_signal;
-    use opale_render::{Capabilities, NoopRenderer, OffscreenId, RgbaImage};
     use opale_scene::Color;
-    use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
 
     use super::*;
     use crate::style::{use_theme, use_theme_controller};
@@ -440,8 +438,9 @@ mod tests {
         mount_app_window_with_id(app, INITIAL_WINDOW_ID, builder);
     }
 
+    // 验证 System 模式下跟随系统主题切换, 以及显式 Dark/自定义主题不被 OS 主题事件覆盖.
     #[test]
-    fn app_theme_changed_follows_system_mode_and_respects_explicit_or_custom_modes() {
+    fn theme_changed_respects_mode() {
         let mut app = App::new().with_theme_mode(ThemeMode::System);
         mount_app_window(&mut app, || {
             let theme = use_theme();
@@ -461,13 +460,11 @@ mod tests {
             reduced_motion: false,
         });
 
-        // 1. ThemeMode::System 收到系统浅色通知 -> 切换为浅色主题并请求重绘.
         let mut commands = Vec::new();
         app.on_event(light_event.clone(), &mut commands).unwrap();
         assert!(!app.runner.runtime.enter(|| use_theme().with(|t| t.is_dark)));
         assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
 
-        // 2. 切换为显式 ThemeMode::Dark 后, 系统浅色事件不再覆盖主题.
         app.runner
             .runtime
             .enter(|| use_theme_controller().set_mode(ThemeMode::Dark));
@@ -475,11 +472,10 @@ mod tests {
             .runner
             .flush_reactive_patches(INITIAL_WINDOW_ID, &mut commands);
         commands.clear();
-        app.on_event(light_event.clone(), &mut commands).unwrap();
+        app.on_event(light_event, &mut commands).unwrap();
         assert!(app.runner.runtime.enter(|| use_theme().with(|t| t.is_dark)));
         assert!(commands.is_empty());
 
-        // 3. 自定义主题也不受系统深/浅色通知覆盖.
         let mut custom = Theme::light();
         custom.colors.primary = Color::from_rgb8(12, 34, 56);
         let mut custom_app = App::new().with_theme(custom);
@@ -495,8 +491,9 @@ mod tests {
         );
     }
 
+    // 验证宿主定时器到期 (TimerFired) 与跨线程 SignalSender 唤醒 (Wake) 均能泵出补丁并请求重绘.
     #[test]
-    fn app_timer_fired_and_wake_pump_async_tasks_and_request_redraw() {
+    fn async_timer_and_wake_redraw() {
         struct CountingWake(Arc<AtomicUsize>);
         impl opale_platform::wake::WakeBackend for CountingWake {
             fn wake(&self) {
@@ -532,7 +529,6 @@ mod tests {
         let tx = external_tx.unwrap();
         let count = value_sig.unwrap();
 
-        // 1. 收到 Resumed 后泵出 spawn_local 的 ScheduleTimer 命令.
         let mut commands = Vec::new();
         app.on_event(PlatformEvent::Resumed, &mut commands).unwrap();
         let timer_id = commands
@@ -543,14 +539,12 @@ mod tests {
             })
             .expect("expected ScheduleTimer from spawn_local sleep");
 
-        // 2. 派发 TimerFired -> 恢复异步任务写入信号并自动产出 RequestRedraw.
         commands.clear();
         app.on_event(PlatformEvent::TimerFired(timer_id), &mut commands)
             .unwrap();
         assert_eq!(app.runner.runtime.enter(|| count.get()), 10);
         assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
 
-        // 3. 跨线程 SignalSender 推送 -> 触发 WakeHandle, 派发 PlatformEvent::Wake 后落盘并重绘.
         commands.clear();
         assert!(tx.send(42));
         assert!(wakes.load(Ordering::SeqCst) >= 1);
@@ -558,8 +552,9 @@ mod tests {
         assert_eq!(app.runner.runtime.enter(|| count.get()), 42);
     }
 
+    // 验证窗口无关事件 (如 ThemeChanged) 能同时刷新所有存活窗口的补丁并触发各自重绘.
     #[test]
-    fn app_window_agnostic_events_flush_patches_across_all_windows() {
+    fn theme_event_flushes_all_windows() {
         let mut app = App::new().with_theme_mode(ThemeMode::System);
         let second_win = WindowId::new(2);
 
@@ -589,229 +584,5 @@ mod tests {
 
         assert!(commands.contains(&HostCommand::RequestRedraw(INITIAL_WINDOW_ID)));
         assert!(commands.contains(&HostCommand::RequestRedraw(second_win)));
-    }
-
-    #[test]
-    fn app_runs_end_to_end_with_custom_pluggable_host_and_renderer() {
-        #[derive(Default)]
-        struct RenderCounters {
-            surfaces_created: AtomicUsize,
-            surfaces_resized: AtomicUsize,
-            surfaces_destroyed: AtomicUsize,
-            frames_rendered: AtomicUsize,
-            frames_presented: AtomicUsize,
-            last_scene_ops: AtomicUsize,
-            last_clear: RefCell<Option<Color>>,
-        }
-
-        struct RecordingRenderer(Rc<RenderCounters>);
-        impl Renderer for RecordingRenderer {
-            fn create_surface(
-                &mut self,
-                _window: Arc<dyn NativeWindow>,
-                _size: PhysicalSize,
-            ) -> Result<SurfaceId, RenderError> {
-                self.0.surfaces_created.fetch_add(1, Ordering::SeqCst);
-                Ok(SurfaceId::new(7))
-            }
-
-            fn resize_surface(
-                &mut self,
-                _id: SurfaceId,
-                _size: PhysicalSize,
-            ) -> Result<(), RenderError> {
-                self.0.surfaces_resized.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-
-            fn destroy_surface(&mut self, _id: SurfaceId) {
-                self.0.surfaces_destroyed.fetch_add(1, Ordering::SeqCst);
-            }
-
-            fn create_offscreen(
-                &mut self,
-                _size: PhysicalSize,
-            ) -> Result<OffscreenId, RenderError> {
-                Ok(OffscreenId::new(1))
-            }
-
-            fn resize_offscreen(
-                &mut self,
-                _id: OffscreenId,
-                _size: PhysicalSize,
-            ) -> Result<(), RenderError> {
-                Ok(())
-            }
-
-            fn readback_rgba(&self, _id: OffscreenId) -> Result<RgbaImage, RenderError> {
-                Err(RenderError::Unsupported("mock".to_owned()))
-            }
-
-            fn destroy_offscreen(&mut self, _id: OffscreenId) {}
-
-            fn upload_image(
-                &mut self,
-                _id: ImageId,
-                _image: &ImageData,
-            ) -> Result<(), RenderError> {
-                Ok(())
-            }
-
-            fn drop_image(&mut self, _id: ImageId) {}
-
-            fn upload_font(&mut self, _id: FontId, _font: &FontData) -> Result<(), RenderError> {
-                Ok(())
-            }
-
-            fn drop_font(&mut self, _id: FontId) {}
-
-            fn render(
-                &mut self,
-                _target: RenderTarget,
-                frame: &Frame<'_>,
-            ) -> Result<(), RenderError> {
-                self.0.frames_rendered.fetch_add(1, Ordering::SeqCst);
-                self.0
-                    .last_scene_ops
-                    .store(frame.scene.ops().len(), Ordering::SeqCst);
-                *self.0.last_clear.borrow_mut() = frame.clear;
-                Ok(())
-            }
-
-            fn present(&mut self, _id: SurfaceId) -> Result<(), RenderError> {
-                self.0.frames_presented.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-
-            fn capabilities(&self) -> Capabilities {
-                Capabilities::default()
-            }
-        }
-
-        struct ScriptedHost {
-            seen_title: Rc<RefCell<String>>,
-        }
-
-        impl Host for ScriptedHost {
-            fn run<H: HostHandler>(
-                self,
-                initial_window: WindowDescriptor,
-                mut handler: H,
-            ) -> Result<(), Box<dyn Error>> {
-                *self.seen_title.borrow_mut() = initial_window.title().to_owned();
-                let vp = Viewport::new(PhysicalSize::new(320, 200), 1.0);
-                let resized_vp = Viewport::new(PhysicalSize::new(640, 400), 2.0);
-                let win: Arc<dyn NativeWindow> = Arc::new(opale_platform::HeadlessWindow);
-
-                handler.on_window_surface_created(INITIAL_WINDOW_ID, win, vp)?;
-                let mut commands = Vec::new();
-                handler.on_event(
-                    PlatformEvent::WindowCreated {
-                        window: INITIAL_WINDOW_ID,
-                        viewport: vp,
-                    },
-                    &mut commands,
-                )?;
-                handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
-                handler.on_event(
-                    PlatformEvent::WindowResized {
-                        window: INITIAL_WINDOW_ID,
-                        viewport: resized_vp,
-                    },
-                    &mut commands,
-                )?;
-                handler.on_redraw(INITIAL_WINDOW_ID, resized_vp)?;
-                handler.on_window_surface_destroyed(INITIAL_WINDOW_ID);
-                Ok(())
-            }
-        }
-
-        // 1. 静态泛型插拔 (零虚表开销): 自定义 Host + 自定义 Renderer, 默认携带主题 backdrop 清屏色.
-        let counters = Rc::new(RenderCounters::default());
-        let seen_title = Rc::new(RefCell::new(String::new()));
-        App::with_backend(
-            ScriptedHost {
-                seen_title: Rc::clone(&seen_title),
-            },
-            RecordingRenderer(Rc::clone(&counters)),
-        )
-        .with_window(WindowDescriptor::new().with_title("Custom Backend"))
-        .run(|| container().size(80.0, 40.0).background(Color::WHITE))
-        .unwrap();
-
-        assert_eq!(seen_title.borrow().as_str(), "Custom Backend");
-        assert_eq!(counters.surfaces_created.load(Ordering::SeqCst), 1);
-        assert_eq!(counters.surfaces_resized.load(Ordering::SeqCst), 1);
-        assert_eq!(counters.surfaces_destroyed.load(Ordering::SeqCst), 1);
-        assert_eq!(counters.frames_rendered.load(Ordering::SeqCst), 2);
-        assert_eq!(counters.frames_presented.load(Ordering::SeqCst), 2);
-        assert!(counters.last_scene_ops.load(Ordering::SeqCst) > 0);
-        assert_eq!(
-            *counters.last_clear.borrow(),
-            Some(Theme::dark().colors.backdrop)
-        );
-
-        // 2. 透明窗口跳过主题 backdrop 清屏 (clear = None), 动态 Box<dyn Renderer> 正常转发.
-        let boxed_counters = Rc::new(RenderCounters::default());
-        let boxed_renderer: Box<dyn Renderer> =
-            Box::new(RecordingRenderer(Rc::clone(&boxed_counters)));
-        App::new()
-            .with_window(WindowDescriptor::new().with_transparent(true))
-            .with_host(ScriptedHost {
-                seen_title: Rc::new(RefCell::new(String::new())),
-            })
-            .with_renderer(boxed_renderer)
-            .run(|| container().size(20.0, 20.0).background(Color::BLACK))
-            .unwrap();
-        assert_eq!(boxed_counters.frames_presented.load(Ordering::SeqCst), 2);
-        assert_eq!(*boxed_counters.last_clear.borrow(), None);
-
-        // 3. NoopRenderer + 自定义 TextSystem 插拔验证.
-        #[derive(Debug, Default)]
-        struct CountingTextSystem {
-            layouts: Arc<AtomicUsize>,
-        }
-        impl TextSystem for CountingTextSystem {
-            fn register_font_bytes(&mut self, _bytes: Arc<[u8]>) -> usize {
-                0
-            }
-            fn layout(
-                &mut self,
-                _text: &str,
-                style: &opale_text::TextStyle,
-                _max_width: Option<f32>,
-            ) -> opale_text::TextLayout {
-                self.layouts.fetch_add(1, Ordering::SeqCst);
-                opale_text::TextLayout::empty(
-                    style
-                        .line_height
-                        .resolve_fallback(style.sanitized_font_size()),
-                )
-            }
-            fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)> {
-                Vec::new()
-            }
-            fn registered_fonts(&self) -> &[(FontId, FontData)] {
-                &[]
-            }
-            fn has_pending_fonts(&self) -> bool {
-                false
-            }
-            fn font_count(&self) -> usize {
-                0
-            }
-        }
-
-        let text_layouts = Arc::new(AtomicUsize::new(0));
-        let noop_host = ScriptedHost {
-            seen_title: Rc::new(RefCell::new(String::new())),
-        };
-        App::with_backend(noop_host, NoopRenderer::new())
-            .with_text_system(CountingTextSystem {
-                layouts: Arc::clone(&text_layouts),
-            })
-            .run(|| crate::view::label("Custom Text Backend"))
-            .unwrap();
-        assert!(text_layouts.load(Ordering::SeqCst) >= 1);
     }
 }

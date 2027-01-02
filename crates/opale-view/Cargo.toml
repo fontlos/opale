@@ -17,8 +17,5 @@ opale-scene = { workspace = true }
 opale-text = { workspace = true }
 opale-theme = { workspace = true }
 
-[dev-dependencies]
-opale-text-parley = { workspace = true, default-features = false }
-
 [lints]
 workspace = true

@@ -19,7 +19,7 @@ use opale_reactive::Signal;
 use opale_scene::{Point, Rect, RoundedRect, Size};
 use opale_theme::ControlSize;
 
-use super::styled::{paint_rounded_box, resolve_axis, sanitize_non_negative};
+use super::common::{paint_rounded_box, resolve_axis, sanitize_non_negative};
 use crate::mount::{MountCx, View};
 use crate::theme::{ThemeStore, use_theme_store};
 
@@ -104,7 +104,7 @@ impl SliderWidget {
         }
         self.value = next;
         *self.synced.borrow_mut() = next;
-        self.signal.set(next);
+        let _ = self.signal.try_set(next);
         if let Some(cb) = self.on_change.as_mut() {
             cb(next);
         }
