@@ -21,7 +21,7 @@ pub use theme::{
     ThemeController, theme_override, theme_provider, use_disabled, use_theme, use_theme_controller,
 };
 pub use views::{
-    Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match, Show,
-    Stack, Styled, TextInput, ViewExt, button, column, container, for_each, label, match_view, row,
-    show, spacer, stack, text_input,
+    Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match,
+    ScrollAxis, ScrollView, Show, Stack, Styled, TextInput, ViewExt, button, column, container,
+    for_each, label, match_view, row, scroll_view, show, spacer, stack, text_input,
 };

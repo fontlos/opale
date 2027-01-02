@@ -14,7 +14,7 @@ use opale::engine::{
 };
 use opale::event::{
     ElementState, KeyEvent, LogicalKey, Modifiers, PhysicalKey, PointerButton, PointerId,
-    PointerType,
+    PointerType, ScrollDelta,
 };
 use opale::geometry::Point;
 use opale::layout::Alignment;
@@ -583,5 +583,67 @@ fn headless_theme_hot_swap_and_clip_rounded_change_offscreen_pixels() {
     assert!(
         light_corner[0] > 200 && light_corner[1] > 200 && light_corner[2] > 200,
         "expected clipped corner to show light backdrop, got {light_corner:?}"
+    );
+}
+
+#[test]
+fn headless_scroll_view_shifts_pixels_and_renders_overlay_scrollbar() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+
+    // 80x60 视口内放两块 80x60 色块 (上红下绿), 滚动 60px 后视口中心应由红变绿且右侧绘制覆盖式滚动条.
+    let tree = mount_root_view(&rt, &patches, || {
+        scroll_view(
+            column()
+                .child(
+                    container()
+                        .size(80.0, 60.0)
+                        .background(Color::from_rgb8(255, 0, 0)),
+                )
+                .child(
+                    container()
+                        .size(80.0, 60.0)
+                        .background(Color::from_rgb8(0, 255, 0)),
+                ),
+        )
+        .size(80.0, 60.0)
+    });
+
+    let win = WindowId::new(1);
+    let mut engine = Engine::new();
+    engine.add_window(win, tree, Viewport::new(PhysicalSize::new(80, 60), 1.0));
+
+    let mut renderer = CpuRenderer::new();
+    let target = renderer
+        .create_offscreen(PhysicalSize::new(80, 60))
+        .unwrap();
+
+    let img_top = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+    assert_eq!(img_top.pixel(20, 30), Some([255, 0, 0, 255]));
+    // 顶部状态下右侧滚动条滑块在 y=12 处叠加于红色之上, 像素不应仍是纯红.
+    let bar_top = img_top.pixel(74, 12).unwrap();
+    assert_ne!(
+        bar_top,
+        [255, 0, 0, 255],
+        "expected overlay scrollbar thumb on top of red content"
+    );
+
+    let mut commands = Vec::new();
+    let scroll_ev = PlatformEvent::Scroll {
+        window: win,
+        position: Point::new(20.0, 30.0),
+        delta: ScrollDelta::Pixels { x: 0.0, y: -60.0 },
+        modifiers: Modifiers::default(),
+    };
+    assert!(engine.handle_event(&scroll_ev, &mut commands));
+
+    let img_bottom = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+    assert_eq!(img_bottom.pixel(20, 30), Some([0, 255, 0, 255]));
+    // 滚到底部后滚动条滑块移至下半段 (y=48), 叠加于绿色之上.
+    let bar_bottom = img_bottom.pixel(74, 48).unwrap();
+    assert_ne!(
+        bar_bottom,
+        [0, 255, 0, 255],
+        "expected overlay scrollbar thumb to move to bottom half"
     );
 }

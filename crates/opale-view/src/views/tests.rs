@@ -2135,3 +2135,239 @@ fn theme_controller_update_distinguishes_layout_metrics_from_paint_only_changes(
     let updated_sm = tree.rect(sm_id).expect("updated sm button");
     assert_eq!(updated_sm.height(), 52.0);
 }
+
+#[test]
+fn scroll_view_wheel_clamping_hit_test_shift_and_scrollbar_drag_intercept() {
+    use opale_platform::event::ScrollDelta;
+    use opale_scene::Vec2;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let clicked = Rc::new(RefCell::new(Vec::new()));
+    let last_scroll = Rc::new(Cell::new(Vec2::ZERO));
+
+    let c1 = Rc::clone(&clicked);
+    let c2 = Rc::clone(&clicked);
+    let c3 = Rc::clone(&clicked);
+    let s_obs = Rc::clone(&last_scroll);
+
+    // 视口高 100px, 内容高 300px (3 个 100px 按钮), max_scroll_y = 200px.
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        scroll_view(
+            column()
+                .stretch()
+                .child(
+                    container()
+                        .height(100.0)
+                        .background(Color::from_rgb8(200, 0, 0))
+                        .on_click(move || c1.borrow_mut().push(1)),
+                )
+                .child(
+                    container()
+                        .height(100.0)
+                        .background(Color::from_rgb8(0, 200, 0))
+                        .on_click(move || c2.borrow_mut().push(2)),
+                )
+                .child(
+                    container()
+                        .height(100.0)
+                        .background(Color::from_rgb8(0, 0, 200))
+                        .on_click(move || c3.borrow_mut().push(3)),
+                ),
+        )
+        .size(120.0, 100.0)
+        .aria_label("Items")
+        .on_scroll(move |offset| s_obs.set(offset))
+    });
+
+    let v = Viewport::new(PhysicalSize::new(120, 100), 1.0);
+    tree.layout(v);
+    let win = WindowId::new(1);
+    let mut commands = Vec::new();
+
+    // 1. 初始点击 y=50 命中第 1 项.
+    let click = |t: &mut opale_core::UiTree, x: f64, y: f64, cmds: &mut Vec<HostCommand>| {
+        t.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(x, y),
+                modifiers: Modifiers::default(),
+            },
+            cmds,
+        );
+        t.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(x, y),
+                modifiers: Modifiers::default(),
+            },
+            cmds,
+        );
+    };
+    click(&mut tree, 40.0, 50.0, &mut commands);
+    assert_eq!(*clicked.borrow(), vec![1]);
+
+    // 2. 滚轮向下滚 100px (Pixels y = -100): 偏移到 100px, 点击 y=50 转为命中第 2 项.
+    assert!(tree.dispatch_event(
+        win,
+        v,
+        &PlatformEvent::Scroll {
+            window: win,
+            position: Point::new(40.0, 50.0),
+            delta: ScrollDelta::Pixels { x: 0.0, y: -100.0 },
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    ));
+    assert_eq!(last_scroll.get(), Vec2::new(0.0, 100.0));
+    click(&mut tree, 40.0, 50.0, &mut commands);
+    assert_eq!(*clicked.borrow(), vec![1, 2]);
+
+    // 3. 在覆盖式滚动条轨道底部 (x=114, y=90) 点击并拖拽到底部: Capture 拦截, 不误触下方按钮, 偏移滚到底部 200px.
+    let before_clicks = clicked.borrow().len();
+    tree.dispatch_event(
+        win,
+        v,
+        &PlatformEvent::PointerDown {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(114.0, 90.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    tree.dispatch_event(
+        win,
+        v,
+        &PlatformEvent::PointerMove {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            position: Point::new(114.0, 98.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    tree.dispatch_event(
+        win,
+        v,
+        &PlatformEvent::PointerUp {
+            window: win,
+            pointer: PointerId::PRIMARY,
+            pointer_type: PointerType::Mouse,
+            button: PointerButton::Left,
+            position: Point::new(114.0, 98.0),
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(clicked.borrow().len(), before_clicks);
+    assert!((last_scroll.get().y - 200.0).abs() < 1e-3);
+
+    // 此时点击 y=50 命中第 3 项.
+    click(&mut tree, 40.0, 50.0, &mut commands);
+    assert_eq!(*clicked.borrow(), vec![1, 2, 3]);
+}
+
+#[test]
+fn nested_scroll_views_bubble_at_edge_and_horizontal_shift_wheel_scrolls_x() {
+    use opale_platform::event::ScrollDelta;
+    use opale_scene::Vec2;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let outer_y = Rc::new(Cell::new(0.0_f64));
+    let inner_y = Rc::new(Cell::new(0.0_f64));
+    let horiz_x = Rc::new(Cell::new(0.0_f64));
+
+    let oy = Rc::clone(&outer_y);
+    let iy = Rc::clone(&inner_y);
+
+    // 嵌套垂直 ScrollView: 内层 max_scroll_y = 60, 外层 max_scroll_y = 100.
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        scroll_view(
+            column()
+                .child(
+                    scroll_view(container().size(100.0, 120.0))
+                        .size(100.0, 60.0)
+                        .on_scroll(move |v: Vec2| iy.set(v.y)),
+                )
+                .child(container().size(100.0, 140.0)),
+        )
+        .size(100.0, 100.0)
+        .on_scroll(move |v: Vec2| oy.set(v.y))
+    });
+
+    let v = Viewport::new(PhysicalSize::new(100, 100), 1.0);
+    tree.layout(v);
+    let win = WindowId::new(1);
+    let mut commands = Vec::new();
+
+    // 第一次在内层向下滚 60px -> 仅内层滚到底, 外层不动.
+    tree.dispatch_event(
+        win,
+        v,
+        &PlatformEvent::Scroll {
+            window: win,
+            position: Point::new(20.0, 20.0),
+            delta: ScrollDelta::Pixels { x: 0.0, y: -60.0 },
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(inner_y.get(), 60.0);
+    assert_eq!(outer_y.get(), 0.0);
+
+    // 内层已触底, 再向下滚 40px -> 自动冒泡由外层消费.
+    tree.dispatch_event(
+        win,
+        v,
+        &PlatformEvent::Scroll {
+            window: win,
+            position: Point::new(20.0, 20.0),
+            delta: ScrollDelta::Pixels { x: 0.0, y: -40.0 },
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    assert_eq!(inner_y.get(), 60.0);
+    assert_eq!(outer_y.get(), 40.0);
+
+    // 水平 ScrollView 支持 Shift + 垂直滚轮映射到 X 轴.
+    let hx = Rc::clone(&horiz_x);
+    let mut htree = mount_root_view(&rt, &patches, move || {
+        scroll_view(container().size(260.0, 40.0))
+            .horizontal()
+            .size(100.0, 40.0)
+            .on_scroll(move |v: Vec2| hx.set(v.x))
+    });
+    let hv = Viewport::new(PhysicalSize::new(100, 40), 1.0);
+    htree.layout(hv);
+    htree.dispatch_event(
+        win,
+        hv,
+        &PlatformEvent::Scroll {
+            window: win,
+            position: Point::new(20.0, 20.0),
+            delta: ScrollDelta::Lines { x: 0.0, y: -2.0 },
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        },
+        &mut commands,
+    );
+    assert_eq!(horiz_x.get(), 80.0);
+}

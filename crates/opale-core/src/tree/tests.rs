@@ -1492,3 +1492,148 @@ fn invalidate_subtree_and_paint_cx_disabled_propagate_top_down() {
     assert_eq!(paints.get(), 2);
     assert_eq!(sibling_paints.get(), 1);
 }
+
+#[test]
+fn child_offset_transform_reuses_child_fragment_updates_hit_test_and_paints_overlay_last() {
+    use std::cell::Cell;
+
+    use kurbo::{Rect, Vec2};
+    use opale_platform::event::ScrollDelta;
+    use opale_scene::{ClipShape, Color, DrawOp};
+
+    struct ViewportWidget {
+        scroll_y: f64,
+        overlay_paints: Rc<Cell<usize>>,
+    }
+
+    impl Widget for ViewportWidget {
+        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            let size = bc.constrain(Size::new(100.0, 50.0));
+            if let Some(child) = cx.child_at(0) {
+                cx.layout_child(
+                    child,
+                    BoxConstraints::new(Size::ZERO, Size::new(100.0, 200.0)),
+                );
+                cx.place_child(child, Point::ZERO);
+            }
+            size
+        }
+
+        fn clip_shape(&self, bounds: Rect) -> Option<ClipShape> {
+            Some(ClipShape::Rect(bounds))
+        }
+
+        fn child_offset(&self) -> Vec2 {
+            Vec2::new(0.0, -self.scroll_y)
+        }
+
+        fn paint_overlay(&mut self, cx: &mut crate::widget::PaintCx<'_>) {
+            self.overlay_paints.set(self.overlay_paints.get() + 1);
+            let bounds = cx.bounds();
+            cx.scene().fill_rect(
+                Rect::new(bounds.x1 - 4.0, 0.0, bounds.x1, 20.0),
+                Color::WHITE,
+            );
+        }
+
+        fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
+            if let UiEvent::Scroll {
+                delta: ScrollDelta::Pixels { y, .. },
+                ..
+            } = event
+            {
+                self.scroll_y = (self.scroll_y - y).clamp(0.0, 150.0);
+                cx.mark_dirty(DirtyFlags::TRANSFORM);
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    struct TallChild {
+        layouts: Rc<Cell<usize>>,
+        paints: Rc<Cell<usize>>,
+    }
+
+    impl Widget for TallChild {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            self.layouts.set(self.layouts.get() + 1);
+            bc.constrain(Size::new(100.0, 160.0))
+        }
+
+        fn paint(&mut self, cx: &mut crate::widget::PaintCx<'_>) {
+            self.paints.set(self.paints.get() + 1);
+            let bounds = cx.bounds();
+            cx.scene().fill_rect(bounds, Color::BLACK);
+        }
+    }
+
+    let child_layouts = Rc::new(Cell::new(0));
+    let child_paints = Rc::new(Cell::new(0));
+    let overlay_paints = Rc::new(Cell::new(0));
+
+    let mut tree = UiTree::new(Stack::new());
+    let scroll_node = tree
+        .add_child(
+            tree.root_id(),
+            ViewportWidget {
+                scroll_y: 0.0,
+                overlay_paints: Rc::clone(&overlay_paints),
+            },
+        )
+        .expect("root exists");
+    let child = tree
+        .add_child(
+            scroll_node,
+            TallChild {
+                layouts: Rc::clone(&child_layouts),
+                paints: Rc::clone(&child_paints),
+            },
+        )
+        .expect("scroll exists");
+
+    let vp = viewport(100, 50);
+    tree.layout(vp);
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    assert_eq!(child_layouts.get(), 1);
+    assert_eq!(child_paints.get(), 1);
+    assert_eq!(overlay_paints.get(), 1);
+    assert_eq!(tree.rect(child), Some(Rect::new(0.0, 0.0, 100.0, 160.0)));
+    // 裁切外的点不应命中子节点.
+    assert_eq!(tree.hit_test(Point::new(10.0, 80.0)), None);
+
+    // 触发滚轮事件下滚 40px: 仅标 TRANSFORM, 立即同步 world_origin, 且子布局与子绘制缓存 100% 复用.
+    let mut commands = Vec::new();
+    let scroll_ev = PlatformEvent::Scroll {
+        window: win(),
+        position: Point::new(10.0, 10.0),
+        delta: ScrollDelta::Pixels { x: 0.0, y: -40.0 },
+        modifiers: Modifiers::default(),
+    };
+    assert!(tree.dispatch_event(win(), vp, &scroll_ev, &mut commands));
+    assert_eq!(tree.rect(child), Some(Rect::new(0.0, -40.0, 100.0, 120.0)));
+    assert_eq!(tree.hit_test(Point::new(10.0, 10.0)), Some(child));
+
+    tree.layout(vp);
+    assert_eq!(child_layouts.get(), 1);
+
+    scene.clear();
+    tree.paint(&mut scene);
+    assert_eq!(child_paints.get(), 1);
+    assert_eq!(overlay_paints.get(), 2);
+
+    // 验证覆盖层绘制发生在子片段录制之后 (位于外层片段末尾).
+    let root_frag = match scene.ops().first() {
+        Some(DrawOp::IncludeFragment { fragment, .. }) => fragment,
+        other => panic!("expected root fragment, got {other:?}"),
+    };
+    let scroll_frag = match root_frag.ops().first() {
+        Some(DrawOp::IncludeFragment { fragment, .. }) => fragment,
+        other => panic!("expected scroll fragment, got {other:?}"),
+    };
+    assert!(
+        matches!(scroll_frag.ops().last(), Some(DrawOp::FillRect { .. })),
+        "overlay should be recorded after children and clip pop: {:?}",
+        scroll_frag.ops()
+    );
+}

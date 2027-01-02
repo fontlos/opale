@@ -208,10 +208,11 @@ impl UiTree {
         event: &PlatformEvent,
         commands: &mut Vec<HostCommand>,
     ) -> bool {
-        // 路由新事件前先对账已隐藏/禁用/移除节点的焦点, 悬停与光标状态.
+        // 路由新事件前先同步未落地滚动变换并立即对账焦点, 悬停与光标状态.
+        self.sync_world_origins_if_needed();
         self.reconcile_interaction(window_id, &viewport, commands);
 
-        match event {
+        let handled = match event {
             PlatformEvent::PointerMove {
                 pointer,
                 pointer_type,
@@ -430,7 +431,10 @@ impl UiTree {
                 handled
             }
             _ => false,
-        }
+        };
+        // 若事件中控件修改了滚动/子偏移 (DirtyFlags::TRANSFORM), 立即同步世界坐标以保证紧邻查询与命中准确.
+        self.sync_world_origins_if_needed();
+        handled
     }
 
     fn hit_test_node(&self, id: NodeId, point: Point) -> Option<NodeId> {

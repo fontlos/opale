@@ -1,6 +1,6 @@
 //! Reactive Todo list example demonstrating themed `TextInput`, `Button`, `Label`,
-//! zero-closure `ColorToken`/`Elevation` styling, root `use_theme_controller().toggle()`,
-//! and real `.disabled(...)` interaction blocking.
+//! `ScrollView` long-list scrolling, zero-closure `ColorToken`/`Elevation` styling,
+//! root `use_theme_controller().toggle()`, and real `.disabled(...)` interaction blocking.
 
 use opale::prelude::*;
 use opale::style::{use_theme, use_theme_controller};
@@ -32,8 +32,32 @@ fn todo_app() -> impl View {
             id: 2,
             title: "Click Light/Dark to hot-swap Theme without losing state".to_owned(),
         },
+        TodoItem {
+            id: 3,
+            title: "Scroll this list with mouse wheel or drag the scrollbar".to_owned(),
+        },
+        TodoItem {
+            id: 4,
+            title: "Add more tasks to see dynamic content clamping".to_owned(),
+        },
+        TodoItem {
+            id: 5,
+            title: "Verify clipped items outside the viewport ignore clicks".to_owned(),
+        },
+        TodoItem {
+            id: 6,
+            title: "Test Tab focus navigation across inputs and buttons".to_owned(),
+        },
+        TodoItem {
+            id: 7,
+            title: "Delete items to shrink scrollable height smoothly".to_owned(),
+        },
+        TodoItem {
+            id: 8,
+            title: "Enjoy zero-relayout cached fragment scrolling".to_owned(),
+        },
     ]);
-    let next_id = create_signal(3_u64);
+    let next_id = create_signal(9_u64);
 
     let card = column()
         .gap(18.0)
@@ -165,31 +189,35 @@ fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
         },
     )
     .fallback(move || {
-        for_each(
-            move || items_read.get(),
-            |item| item.id,
-            move |item| {
-                let id = item.id;
-                row()
-                    .gap(12.0)
-                    .align_center()
-                    .min_height(44.0)
-                    .padding((14.0, 8.0))
-                    .rounded(12.0)
-                    .background(ColorToken::Backdrop)
-                    .border(1.0, ColorToken::Border)
-                    .child(label(item.title).expanded(1.0))
-                    .child(
-                        button(label("Delete").color(ColorToken::Danger))
-                            .sm()
-                            .aria_label("Delete task")
-                            .on_click(move || {
-                                items.retain(|t| t.id != id);
-                            }),
-                    )
-            },
+        scroll_view(
+            for_each(
+                move || items_read.get(),
+                |item| item.id,
+                move |item| {
+                    let id = item.id;
+                    row()
+                        .gap(12.0)
+                        .align_center()
+                        .min_height(44.0)
+                        .padding((14.0, 8.0))
+                        .rounded(12.0)
+                        .background(ColorToken::Backdrop)
+                        .border(1.0, ColorToken::Border)
+                        .child(label(item.title).expanded(1.0))
+                        .child(
+                            button(label("Delete").color(ColorToken::Danger))
+                                .sm()
+                                .aria_label("Delete task")
+                                .on_click(move || {
+                                    items.retain(|t| t.id != id);
+                                }),
+                        )
+                },
+            )
+            .gap(10.0)
+            .stretch(),
         )
-        .gap(10.0)
-        .stretch()
+        .max_height(320.0)
+        .aria_label("Todo items")
     })
 }

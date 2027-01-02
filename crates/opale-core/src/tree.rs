@@ -10,7 +10,7 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use kurbo::{Point, Rect, Size};
+use kurbo::{Point, Rect, Size, Vec2};
 use opale_platform::command::CursorIcon;
 use opale_platform::event::PointerId;
 use opale_scene::SceneFragment;
@@ -35,6 +35,7 @@ struct Node {
     size: Size,
     origin: Point,
     world_origin: Point,
+    last_child_offset: Vec2,
     needs_world_sync: bool,
     semantics: Semantics,
     cached_fragment: Option<Arc<SceneFragment>>,
@@ -51,6 +52,7 @@ impl Node {
             size: Size::ZERO,
             origin: Point::ZERO,
             world_origin: Point::ZERO,
+            last_child_offset: Vec2::ZERO,
             needs_world_sync: true,
             semantics: Semantics::default(),
             cached_fragment: None,
@@ -352,6 +354,7 @@ impl UiTree {
         }
         if !touched.is_empty() {
             self.prune_stale_captures();
+            self.sync_world_origins_if_needed();
         }
         touched
     }
@@ -403,6 +406,9 @@ impl UiTree {
             return;
         };
         node.dirty.insert(flags);
+        if flags.intersects(DirtyFlags::TRANSFORM) {
+            node.needs_world_sync = true;
+        }
 
         let bubble = flags.subtree_bubble();
         if bubble.is_empty() {

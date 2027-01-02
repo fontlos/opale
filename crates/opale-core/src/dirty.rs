@@ -23,6 +23,8 @@ impl DirtyFlags {
     pub const SUBTREE_PAINT: Self = Self(1 << 5);
     /// At least one descendant requires an accessibility update.
     pub const SUBTREE_A11Y: Self = Self(1 << 6);
+    /// At least one descendant updated its compositing transform or scroll offset.
+    pub const SUBTREE_TRANSFORM: Self = Self(1 << 7);
 
     /// Initial flags applied to a freshly inserted node.
     pub const INITIAL: Self = Self(
@@ -66,7 +68,8 @@ impl DirtyFlags {
                 | Self::SUBTREE_LAYOUT.0
                 | Self::PAINT.0
                 | Self::SUBTREE_PAINT.0
-                | Self::TRANSFORM.0,
+                | Self::TRANSFORM.0
+                | Self::SUBTREE_TRANSFORM.0,
         ))
     }
 
@@ -77,9 +80,12 @@ impl DirtyFlags {
             out |= Self::SUBTREE_LAYOUT.0;
         }
         if self.intersects(Self(
-            Self::PAINT.0 | Self::SUBTREE_PAINT.0 | Self::TRANSFORM.0,
+            Self::PAINT.0 | Self::SUBTREE_PAINT.0 | Self::TRANSFORM.0 | Self::SUBTREE_TRANSFORM.0,
         )) {
             out |= Self::SUBTREE_PAINT.0;
+        }
+        if self.intersects(Self(Self::TRANSFORM.0 | Self::SUBTREE_TRANSFORM.0)) {
+            out |= Self::SUBTREE_TRANSFORM.0;
         }
         if self.intersects(Self(Self::A11Y.0 | Self::SUBTREE_A11Y.0)) {
             out |= Self::SUBTREE_A11Y.0;
@@ -119,6 +125,10 @@ mod tests {
         assert_eq!(
             (DirtyFlags::LAYOUT | DirtyFlags::PAINT).subtree_bubble(),
             DirtyFlags::SUBTREE_LAYOUT | DirtyFlags::SUBTREE_PAINT
+        );
+        assert_eq!(
+            DirtyFlags::TRANSFORM.subtree_bubble(),
+            DirtyFlags::SUBTREE_PAINT | DirtyFlags::SUBTREE_TRANSFORM
         );
     }
 }

@@ -25,6 +25,8 @@ pub enum Role {
     ListItem,
     /// Visual image element.
     Image,
+    /// Scrollable viewport container.
+    ScrollView,
 }
 
 /// Accessibility properties stored on a node in [`UiTree`](crate::UiTree).

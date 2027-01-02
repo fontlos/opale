@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use kurbo::{Affine, Point, Rect};
+use kurbo::{Affine, Point, Rect, Vec2};
 use opale_scene::{ClipShape, Layer, Scene, SceneFragment};
 
 use super::{DirtyFlags, UiTree};
@@ -43,7 +43,16 @@ impl UiTree {
         id: NodeId,
         ancestor_disabled: bool,
     ) -> Arc<SceneFragment> {
-        let (local_bounds, mut widget, child_count, clip, visible, opacity, effective_disabled) = {
+        let (
+            local_bounds,
+            mut widget,
+            child_count,
+            clip,
+            child_offset,
+            visible,
+            opacity,
+            effective_disabled,
+        ) = {
             let Some(node) = self.nodes.get_mut(id) else {
                 return Arc::new(SceneFragment::default());
             };
@@ -70,6 +79,10 @@ impl UiTree {
                 .as_deref()
                 .and_then(|w| w.clip_shape(local_bounds))
                 .filter(|c| !matches!(c, ClipShape::None));
+            let child_offset = node
+                .widget
+                .as_deref()
+                .map_or(Vec2::ZERO, Widget::child_offset);
             let widget = node.widget.take();
             let child_count = node.children.len();
             (
@@ -77,6 +90,7 @@ impl UiTree {
                 widget,
                 child_count,
                 clip,
+                child_offset,
                 visible,
                 opacity,
                 effective_disabled,
@@ -137,9 +151,14 @@ impl UiTree {
                 break;
             };
             let child_origin = self.nodes.get(child).map_or(Point::ZERO, |n| n.origin);
+            let effective_origin = Point::new(
+                child_origin.x + child_offset.x,
+                child_origin.y + child_offset.y,
+            );
             let child_fragment = self.paint_subtree_fragment(child, effective_disabled);
-            if child_origin != Point::ZERO {
-                local_scene.push_transform(Affine::translate((child_origin.x, child_origin.y)));
+            if effective_origin != Point::ZERO {
+                local_scene
+                    .push_transform(Affine::translate((effective_origin.x, effective_origin.y)));
                 local_scene.include_fragment(child_fragment);
                 local_scene.pop_transform();
             } else {
@@ -150,6 +169,17 @@ impl UiTree {
         if pushed_clip {
             local_scene.pop_layer();
         }
+
+        // 在子节点与裁切出栈之后录制前景覆盖层 (如滚动条/焦点环), 保证不被子内容遮挡.
+        let mut overlay_widget = self.nodes.get_mut(id).and_then(|n| n.widget.take());
+        if let Some(w) = overlay_widget.as_mut() {
+            let mut cx = PaintCx::new(&mut local_scene, local_bounds, effective_disabled);
+            w.paint_overlay(&mut cx);
+        }
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.widget = overlay_widget;
+        }
+
         if has_opacity_layer {
             local_scene.pop_layer();
         }
@@ -157,8 +187,12 @@ impl UiTree {
         let fragment = local_scene.into_fragment();
         if let Some(node) = self.nodes.get_mut(id) {
             node.cached_fragment = Some(Arc::clone(&fragment));
-            node.dirty
-                .remove(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::TRANSFORM);
+            node.dirty.remove(
+                DirtyFlags::PAINT
+                    | DirtyFlags::SUBTREE_PAINT
+                    | DirtyFlags::TRANSFORM
+                    | DirtyFlags::SUBTREE_TRANSFORM,
+            );
         }
         fragment
     }

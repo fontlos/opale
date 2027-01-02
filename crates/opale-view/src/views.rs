@@ -9,6 +9,7 @@ mod ext;
 mod for_each;
 mod label;
 mod layout;
+mod scroll_view;
 mod styled;
 mod text_input;
 
@@ -22,5 +23,6 @@ pub use ext::ViewExt;
 pub use for_each::{ForEach, for_each};
 pub use label::{Label, label};
 pub use layout::{Flex, FlexLayout, Stack, column, row, spacer, stack};
+pub use scroll_view::{ScrollAxis, ScrollView, scroll_view};
 pub use styled::{Interactive, Styled};
 pub use text_input::{TextInput, text_input};

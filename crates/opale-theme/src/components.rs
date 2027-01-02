@@ -1,5 +1,5 @@
 //! Layer 2 built-in component default themes ([`ComponentThemes`], [`ButtonTheme`],
-//! [`TextInputTheme`]).
+//! [`TextInputTheme`], [`ScrollbarTheme`]).
 //!
 //! Component themes are derived automatically from Layer 1 foundation tokens via
 //! [`ComponentThemes::from_tokens`], so updating base colors or radii cascades
@@ -417,6 +417,46 @@ impl TextInputTheme {
     }
 }
 
+/// Default sizing and colors for overlay scrollbars used by scrollable containers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollbarTheme {
+    /// Scrollbar thumb thickness in logical pixels (width for vertical, height for horizontal).
+    pub thickness: f64,
+    /// Minimum thumb length in logical pixels so long content remains easy to grab.
+    pub min_thumb_length: f64,
+    /// Inset padding between the viewport edge and the scrollbar track in logical pixels.
+    pub inset: f64,
+    /// Corner radius of the scrollbar track and thumb in logical pixels.
+    pub radius: f64,
+    /// Resting track background color.
+    pub track: Color,
+    /// Track background color while hovered or dragging.
+    pub track_hover: Color,
+    /// Resting thumb fill color.
+    pub thumb: Color,
+    /// Hovered thumb fill color.
+    pub thumb_hover: Color,
+    /// Active / dragging thumb fill color.
+    pub thumb_active: Color,
+}
+
+impl ScrollbarTheme {
+    /// Derive default overlay scrollbar metrics and colors from foundation tokens.
+    pub fn from_tokens(colors: &ThemeColors) -> Self {
+        Self {
+            thickness: 6.0,
+            min_thumb_length: 28.0,
+            inset: 3.0,
+            radius: 3.0,
+            track: Color::TRANSPARENT,
+            track_hover: colors.border.with_alpha(0.35),
+            thumb: colors.text_muted.with_alpha(0.42),
+            thumb_hover: colors.text_muted.with_alpha(0.68),
+            thumb_active: colors.text.with_alpha(0.80),
+        }
+    }
+}
+
 /// Core built-in component default themes bundled inside [`Theme`](crate::Theme).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ComponentThemes {
@@ -424,6 +464,8 @@ pub struct ComponentThemes {
     pub button: ButtonTheme,
     /// Default styles for text inputs.
     pub text_input: TextInputTheme,
+    /// Default styles for overlay scrollbars.
+    pub scrollbar: ScrollbarTheme,
 }
 
 impl ComponentThemes {
@@ -437,11 +479,13 @@ impl ComponentThemes {
         Self {
             button: ButtonTheme::from_tokens(colors, radii, typography, metrics),
             text_input: TextInputTheme::from_tokens(colors, radii, typography, metrics),
+            scrollbar: ScrollbarTheme::from_tokens(colors),
         }
     }
 
     /// Whether all layout-affecting component metrics match `other`.
     pub fn layout_eq(&self, other: &Self) -> bool {
+        // 覆盖式滚动条不挤占内容布局尺寸, 修改滚动条样式仅触发 PAINT.
         self.button.layout_eq(&other.button) && self.text_input.layout_eq(&other.text_input)
     }
 }

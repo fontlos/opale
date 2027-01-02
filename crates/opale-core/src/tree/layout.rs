@@ -1,6 +1,6 @@
 //! Incremental `BoxConstraints` layout pass and geometry queries for [`UiTree`].
 
-use kurbo::{Point, Rect, Size};
+use kurbo::{Point, Rect, Size, Vec2};
 use opale_platform::Viewport;
 
 use super::{DirtyFlags, UiTree};
@@ -13,9 +13,11 @@ impl UiTree {
     pub fn layout(&mut self, viewport: Viewport) -> Size {
         let root_bc = BoxConstraints::tight(viewport.logical_size());
         let (root_size, did_layout) = self.layout_node_tracked(self.root, root_bc, &viewport);
-        // 仅在实际发生布局重算时同步世界坐标, O(1) 缓存命中帧零遍历开销.
+        // 仅在实际发生布局重算或变换脏位存在时同步世界坐标, O(1) 缓存命中帧零遍历开销.
         if did_layout {
             self.sync_world_origins(self.root);
+        } else {
+            self.sync_world_origins_if_needed();
         }
         root_size
     }
@@ -134,8 +136,17 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn sync_world_origins_if_needed(&mut self) {
+        let needs_sync = self.nodes.get(self.root).is_some_and(|root| {
+            root.needs_world_sync || root.dirty.contains(DirtyFlags::SUBTREE_TRANSFORM)
+        });
+        if needs_sync {
+            self.sync_world_origins(self.root);
+        }
+    }
+
     fn sync_world_origins(&mut self, root: NodeId) {
-        // 复用持久化单栈迭代增量同步世界坐标: 跳过未重排且继承原点未变的干净子树, 稳态零堆分配.
+        // 复用持久化单栈迭代增量同步世界坐标: 跳过未重排且继承原点与滚动偏移均未变的干净子树, 稳态零堆分配.
         self.scratch.world_sync.clear();
         self.scratch.world_sync.push((root, Point::ZERO, false));
         while let Some((id, parent_world, force_descendants)) = self.scratch.world_sync.pop() {
@@ -146,16 +157,27 @@ impl UiTree {
                 parent_world.x + node.origin.x,
                 parent_world.y + node.origin.y,
             );
+            let child_offset = node
+                .widget
+                .as_deref()
+                .map_or(Vec2::ZERO, crate::Widget::child_offset);
+            let offset_changed = node.last_child_offset != child_offset;
             let moved = node.world_origin != world;
-            let was_dirty = node.needs_world_sync;
-            if !force_descendants && !moved && !was_dirty {
+            let was_dirty =
+                node.needs_world_sync || node.dirty.contains(DirtyFlags::SUBTREE_TRANSFORM);
+            if !force_descendants && !moved && !offset_changed && !was_dirty {
                 continue;
             }
             node.world_origin = world;
+            node.last_child_offset = child_offset;
             node.needs_world_sync = false;
-            let propagate = force_descendants || moved;
+            node.dirty.remove(DirtyFlags::SUBTREE_TRANSFORM);
+            let child_world_base = Point::new(world.x + child_offset.x, world.y + child_offset.y);
+            let propagate = force_descendants || moved || offset_changed;
             for &child in node.children.iter().rev() {
-                self.scratch.world_sync.push((child, world, propagate));
+                self.scratch
+                    .world_sync
+                    .push((child, child_world_base, propagate));
             }
         }
     }

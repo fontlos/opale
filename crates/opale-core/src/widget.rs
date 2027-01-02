@@ -12,7 +12,7 @@ mod tests;
 
 use std::any::Any;
 
-use kurbo::{Point, Rect, Size};
+use kurbo::{Point, Rect, Size, Vec2};
 use opale_platform::command::CursorIcon;
 use opale_scene::ClipShape;
 
@@ -50,8 +50,21 @@ pub trait Widget {
         bc.constrain(max_size)
     }
 
-    /// Record drawing operations for this widget into the scene.
+    /// Record drawing operations for this widget into the scene before children are painted.
     fn paint(&mut self, _cx: &mut PaintCx<'_>) {}
+
+    /// Record optional overlay drawing operations (such as scrollbars or focus rings)
+    /// into the scene after all children have been painted and child clipping has popped.
+    fn paint_overlay(&mut self, _cx: &mut PaintCx<'_>) {}
+
+    /// Optional logical translation applied to all children during both world-origin
+    /// hit-testing and painting (for example `-scroll_offset` on a scroll viewport).
+    ///
+    /// Updating this offset only requires [`DirtyFlags::TRANSFORM`](crate::tree::DirtyFlags::TRANSFORM),
+    /// skipping subtree layout and reusing cached child [`SceneFragment`](opale_scene::SceneFragment)s.
+    fn child_offset(&self) -> Vec2 {
+        Vec2::ZERO
+    }
 
     /// Handle a routed [`UiEvent`] during capture, target, or bubble phase.
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &UiEvent) {}
