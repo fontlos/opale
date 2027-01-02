@@ -25,6 +25,20 @@ pub trait TextSystem: fmt::Debug {
     /// physical DPI scaling uniformly via `Frame::scale_factor`.
     fn layout(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout;
 
+    /// Shape, break lines, and align `text` for non-interactive display (such as static labels).
+    ///
+    /// Unlike [`layout`](Self::layout), implementations may drop backend hit-testing and
+    /// caret metadata after extracting glyph runs and line metrics, reducing retained memory
+    /// for read-only text. Defaults to forwarding to [`layout`](Self::layout).
+    fn layout_display(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> TextLayout {
+        self.layout(text, style, max_width)
+    }
+
     /// Drain font resources newly discovered during layout that need uploading to a renderer.
     fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)>;
 
@@ -48,6 +62,15 @@ impl<T: TextSystem + ?Sized> TextSystem for Box<T> {
 
     fn layout(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
         (**self).layout(text, style, max_width)
+    }
+
+    fn layout_display(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> TextLayout {
+        (**self).layout_display(text, style, max_width)
     }
 
     fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)> {

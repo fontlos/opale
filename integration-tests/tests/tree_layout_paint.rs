@@ -307,22 +307,15 @@ fn clip_rounded_paint_and_hit_test() {
     // (50, 50) 中心区域 -> 命中.
     assert_eq!(tree.hit_test(Point::new(50.0, 50.0)), Some(fill));
 
-    // 验证 SceneFragment 录制了 ClipShape::RoundedRect.
+    // 验证单子节点 Stack 透传转发了 Clip 片段且内部录制了 ClipShape::RoundedRect.
     let mut scene = Scene::new();
     tree.paint(&mut scene);
     let DrawOp::IncludeFragment {
-        fragment: root_frag,
+        fragment: clip_frag,
         ..
     } = &scene.ops()[0]
     else {
-        panic!("expected root fragment");
-    };
-    let DrawOp::IncludeFragment {
-        fragment: clip_frag,
-        ..
-    } = &root_frag.ops()[0]
-    else {
-        panic!("expected clip fragment");
+        panic!("expected forwarded clip fragment");
     };
     assert!(matches!(
         clip_frag.ops(),
@@ -744,18 +737,224 @@ fn child_offset_and_paint_overlay() {
     assert_eq!(child_paints.get(), 1);
     assert_eq!(overlay_paints.get(), 2);
 
-    // 验证覆盖层绘制发生在子片段录制之后 (位于外层片段末尾).
-    let root_frag = match scene.ops().first() {
+    // 验证覆盖层绘制发生在子片段录制之后 (单子节点 Stack 根直接透传滚动视口片段).
+    let scroll_frag = match scene.ops().first() {
         Some(DrawOp::IncludeFragment { fragment, .. }) => fragment,
-        other => panic!("expected root fragment, got {other:?}"),
-    };
-    let scroll_frag = match root_frag.ops().first() {
-        Some(DrawOp::IncludeFragment { fragment, .. }) => fragment,
-        other => panic!("expected scroll fragment, got {other:?}"),
+        other => panic!("expected forwarded scroll fragment, got {other:?}"),
     };
     assert!(
         matches!(scroll_frag.ops().last(), Some(DrawOp::FillRect { .. })),
         "overlay should be recorded after children and clip pop: {:?}",
         scroll_frag.ops()
+    );
+}
+
+#[test]
+// 验证无自绘/无图层的单子节点透明包装器直接透传复用子节点 Arc<SceneFragment>.
+fn passthrough_reuses_child_fragment() {
+    use std::sync::Arc;
+
+    use opale_core::widget::{Disabled, Expanded, Opacity, Padding, Visibility};
+
+    let mut tree = UiTree::new(Padding::all(0.0));
+    let root = tree.root_id();
+    let dis = tree.add_child(root, Disabled::new(false)).expect("root");
+    let vis = tree.add_child(dis, Visibility::new(true)).expect("dis");
+    let op = tree.add_child(vis, Opacity::new(1.0)).expect("vis");
+    let exp = tree.add_child(op, Expanded::new(1.0)).expect("op");
+    let leaf = tree
+        .add_child(exp, Rectangle::new(Color::WHITE).size(40.0, 20.0))
+        .expect("exp");
+
+    tree.layout(viewport(100, 100));
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+
+    let leaf_frag = tree.cached_fragment(leaf).expect("leaf painted");
+    for ancestor in [exp, op, vis, dis, root] {
+        let frag = tree.cached_fragment(ancestor).expect("ancestor painted");
+        assert!(
+            Arc::ptr_eq(frag, leaf_frag),
+            "pass-through wrapper should forward child fragment without extra allocation"
+        );
+    }
+}
+
+#[test]
+// 验证裁切容器剔除视口外子节点, 保留外溢视觉区, 且滚动时复用仍在视口内的子片段.
+fn clip_culls_offscreen_and_keeps_overflow() {
+    use std::cell::Cell;
+
+    use kurbo::{Rect, Vec2};
+    use opale_core::layout::EdgeInsets;
+    use opale_platform::event::ScrollDelta;
+    use opale_scene::ClipShape;
+
+    struct ScrollBox {
+        scroll_y: f64,
+    }
+
+    impl Widget for ScrollBox {
+        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            let size = bc.constrain(Size::new(100.0, 60.0));
+            if let Some(child) = cx.child_at(0) {
+                cx.layout_child(
+                    child,
+                    BoxConstraints::new(Size::ZERO, Size::new(100.0, f64::INFINITY)),
+                );
+                cx.place_child(child, Point::ZERO);
+            }
+            size
+        }
+
+        fn clip_shape(&self, bounds: Rect) -> Option<ClipShape> {
+            Some(ClipShape::Rect(bounds))
+        }
+
+        fn child_offset(&self) -> Vec2 {
+            Vec2::new(0.0, -self.scroll_y)
+        }
+
+        fn event(&mut self, cx: &mut EventCx<'_>, event: &UiEvent) {
+            if let UiEvent::Scroll {
+                delta: ScrollDelta::Pixels { y, .. },
+                ..
+            } = event
+            {
+                self.scroll_y = (self.scroll_y - y).max(0.0);
+                cx.mark_dirty(DirtyFlags::TRANSFORM);
+                cx.stop_propagation();
+            }
+        }
+    }
+
+    struct RowItem {
+        paints: Rc<Cell<usize>>,
+        overflow: EdgeInsets,
+    }
+
+    impl Widget for RowItem {
+        fn layout(&mut self, _cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            bc.constrain(Size::new(100.0, 30.0))
+        }
+
+        fn paint(&mut self, cx: &mut opale_core::widget::PaintCx<'_>) {
+            self.paints.set(self.paints.get() + 1);
+            let b = cx.bounds();
+            cx.scene().fill_rect(b, Color::WHITE);
+        }
+
+        fn visual_overflow(&self) -> EdgeInsets {
+            self.overflow
+        }
+    }
+
+    let mut tree = UiTree::new(ScrollBox { scroll_y: 0.0 });
+    let root = tree.root_id();
+    let col = tree.add_child(root, Flex::column()).expect("root");
+    let mut counts = Vec::new();
+    for idx in 0..10 {
+        let count = Rc::new(Cell::new(0));
+        // 第 2 项 (y=60..90) 紧贴 60px 视口底部, 但有 10px 顶部外溢阴影, 必须保留不得误剔除.
+        let overflow = if idx == 2 {
+            EdgeInsets::ltrb(0.0, 10.0, 0.0, 0.0)
+        } else {
+            EdgeInsets::ZERO
+        };
+        tree.add_child(
+            col,
+            RowItem {
+                paints: Rc::clone(&count),
+                overflow,
+            },
+        )
+        .expect("col");
+        counts.push(count);
+    }
+
+    let vp = viewport(100, 60);
+    tree.layout(vp);
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+
+    // 0, 1 在视口内, 2 靠顶部外溢阴影落入视口 -> 仅 0..=2 被绘制, 3..10 被剔除!
+    assert_eq!(counts[0].get(), 1);
+    assert_eq!(counts[1].get(), 1);
+    assert_eq!(counts[2].get(), 1);
+    for c in &counts[3..] {
+        assert_eq!(c.get(), 0, "off-screen row should be culled");
+    }
+
+    // 向下滚动 30px (可见区变为 30..90): 项 1/2 复用完整缓存 (不重绘), 项 3 首次进入视口并绘制, 项 4..10 继续剔除.
+    let mut commands = Vec::new();
+    let scroll_ev = PlatformEvent::Scroll {
+        window: win(),
+        position: Point::new(10.0, 10.0),
+        delta: ScrollDelta::Pixels { x: 0.0, y: -30.0 },
+        modifiers: Modifiers::default(),
+    };
+    assert!(tree.dispatch_event(win(), vp, &scroll_ev, &mut commands));
+    scene.clear();
+    tree.paint(&mut scene);
+
+    assert_eq!(counts[0].get(), 1);
+    assert_eq!(counts[1].get(), 1, "still-visible row must reuse cache");
+    assert_eq!(counts[2].get(), 1, "still-visible row must reuse cache");
+    assert_eq!(
+        counts[3].get(),
+        0,
+        "row 3 starts at y=90 outside 30..90 clip"
+    );
+
+    // 再滚 10px (可见区 40..100): 项 3 进入视口首次绘制.
+    let scroll_more = PlatformEvent::Scroll {
+        window: win(),
+        position: Point::new(10.0, 10.0),
+        delta: ScrollDelta::Pixels { x: 0.0, y: -10.0 },
+        modifiers: Modifiers::default(),
+    };
+    assert!(tree.dispatch_event(win(), vp, &scroll_more, &mut commands));
+    scene.clear();
+    tree.paint(&mut scene);
+
+    assert_eq!(counts[1].get(), 1);
+    assert_eq!(counts[2].get(), 1);
+    assert_eq!(counts[3].get(), 1, "newly visible row must paint once");
+    for c in &counts[4..] {
+        assert_eq!(c.get(), 0);
+    }
+}
+
+#[test]
+// 验证 UiTree::trim_idle 在大量节点卸载后回收尾部槽位容量且不影响树稳定性.
+fn trim_idle_reclaims_node_capacity() {
+    let mut tree = UiTree::new(Flex::column());
+    let root = tree.root_id();
+    let mut children = Vec::new();
+    for _ in 0..300 {
+        children.push(
+            tree.add_child(root, SizedBox::exact(10.0, 10.0))
+                .expect("root exists"),
+        );
+    }
+    let peak_cap = tree.node_capacity();
+    assert!(peak_cap >= 301);
+
+    for id in children {
+        assert!(tree.remove_subtree(id));
+    }
+    tree.trim_idle();
+
+    assert_eq!(tree.len(), 1);
+    assert!(tree.node_capacity() < peak_cap);
+
+    // 收缩后继续新增节点与布局绘制应完全正常.
+    let fresh = tree
+        .add_child(root, Rectangle::new(Color::WHITE).size(20.0, 20.0))
+        .expect("root exists");
+    tree.layout(viewport(100, 100));
+    assert_eq!(
+        tree.rect(fresh),
+        Some(kurbo::Rect::new(0.0, 0.0, 20.0, 20.0))
     );
 }

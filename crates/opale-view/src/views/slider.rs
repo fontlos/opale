@@ -226,6 +226,14 @@ impl Widget for SliderWidget {
         }
     }
 
+    fn visual_overflow(&self) -> opale_core::layout::EdgeInsets {
+        if !self.focused {
+            return opale_core::layout::EdgeInsets::ZERO;
+        }
+        let fw = self.theme.with(|t| t.components.slider.focus_ring.0);
+        opale_core::layout::EdgeInsets::all(2.0 + fw.max(0.0) * 0.5)
+    }
+
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {
         bounds.contains(point)
     }

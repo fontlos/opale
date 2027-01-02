@@ -11,7 +11,7 @@ use opale_platform::event::PointerButton;
 use opale_scene::{Brush, Point, Rect, RoundedRectRadii, Size};
 use opale_theme::{ColorSpec, LinearGradient, ShadowSpec};
 
-use super::common::{paint_rounded_box_radii, resolve_axis};
+use super::common::{box_shadow_overflow, paint_rounded_box_radii, resolve_axis};
 use crate::theme::ThemeStore;
 
 pub(super) struct BoxVisual {
@@ -214,6 +214,18 @@ impl Widget for BoxWidget {
             fill_brush,
             border,
         );
+    }
+
+    fn visual_overflow(&self) -> EdgeInsets {
+        let shadow = match self.visual.shadow {
+            Some(ShadowSpec::Fixed(bs)) => Some(bs),
+            Some(spec) => self
+                .theme
+                .as_ref()
+                .and_then(|store| store.with(|t| spec.resolve(&t.shadows))),
+            None => None,
+        };
+        shadow.map_or(EdgeInsets::ZERO, box_shadow_overflow)
     }
 
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {

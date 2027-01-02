@@ -264,6 +264,18 @@ impl Widget for ToggleWidget {
         }
     }
 
+    fn visual_overflow(&self) -> opale_core::layout::EdgeInsets {
+        if !self.pressable.focused {
+            return opale_core::layout::EdgeInsets::ZERO;
+        }
+        let fw = self.theme.with(|t| match self.kind {
+            ToggleKind::Checkbox => t.components.checkbox.focus_ring.0,
+            ToggleKind::Switch => t.components.switch.focus_ring.0,
+        });
+        let pad = 1.5 + fw.max(0.0) * 0.5;
+        opale_core::layout::EdgeInsets::all(pad)
+    }
+
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {
         bounds.contains(point)
     }

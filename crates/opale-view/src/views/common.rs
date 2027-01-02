@@ -2,6 +2,7 @@
 //! dimension/radii sanitizers, and rounded-box / scrollbar painting helpers.
 
 use opale_core::event::{EventPhase, UiEvent};
+use opale_core::layout::EdgeInsets;
 use opale_core::tree::DirtyFlags;
 use opale_core::widget::EventCx;
 use opale_platform::event::{ElementState, LogicalKey, NamedKey, PointerButton};
@@ -181,6 +182,46 @@ pub(super) fn paint_rounded_box_radii(
         let stroke_rrect = RoundedRect::from_rect(inset, stroke_radii);
         scene.stroke_rounded_rect(stroke_rrect, width, color);
     }
+}
+
+/// Conservative outward visual overflow (in logical pixels) needed to fully contain `shadow`.
+pub(super) fn box_shadow_overflow(shadow: BoxShadow) -> EdgeInsets {
+    if shadow.inset {
+        return EdgeInsets::ZERO;
+    }
+    let blur = if shadow.blur_radius.is_finite() {
+        shadow.blur_radius.max(0.0)
+    } else {
+        0.0
+    };
+    let spread = if shadow.spread_radius.is_finite() {
+        shadow.spread_radius
+    } else {
+        0.0
+    };
+    // 高斯模糊 3 sigma (= 1.5 * blur_radius) 加 1px 抗锯齿安全边距, 覆盖全部可见阴影羽化区.
+    let pad = spread
+        + if blur > 0.0 {
+            (blur * 1.5).ceil() + 1.0
+        } else {
+            0.0
+        };
+    let ox = if shadow.offset.x.is_finite() {
+        shadow.offset.x
+    } else {
+        0.0
+    };
+    let oy = if shadow.offset.y.is_finite() {
+        shadow.offset.y
+    } else {
+        0.0
+    };
+    EdgeInsets::ltrb(
+        (pad - ox).max(0.0),
+        (pad - oy).max(0.0),
+        (pad + ox).max(0.0),
+        (pad + oy).max(0.0),
+    )
 }
 
 /// Paint one overlay scrollbar (track + thumb) shared by `ScrollView` and `TextArea`.

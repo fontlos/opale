@@ -1017,3 +1017,27 @@ fn text_area_multiline_nav_and_scroll() {
     });
     assert_eq!(rt.enter(|| value.get_untracked()), ">BBBB\nCCCC\nDDDD");
 }
+
+#[test]
+// 验证非交互 layout_display 产出一致的字形与尺寸, 同时释放后端命中测试元数据.
+fn display_layout_drops_hit_test() {
+    use opale_text::TextStyle;
+
+    let text_system = build_deterministic_text_system();
+    let style = TextStyle::default()
+        .with_family(FontFamily::named("OpaleTest"))
+        .with_font_size(16.0);
+
+    let interactive = text_system
+        .borrow_mut()
+        .layout("Hello Opale", &style, Some(120.0));
+    let display = text_system
+        .borrow_mut()
+        .layout_display("Hello Opale", &style, Some(120.0));
+
+    assert!(interactive.has_hit_test());
+    assert!(!display.has_hit_test());
+    assert_eq!(display.size(), interactive.size());
+    assert_eq!(display.lines(), interactive.lines());
+    assert_eq!(display.runs(), interactive.runs());
+}

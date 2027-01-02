@@ -132,6 +132,14 @@ impl SignalWakers {
         }
     }
 
+    pub(crate) fn trim_idle(&self) {
+        let mut map = self.map.borrow_mut();
+        map.retain(|_, list| !list.is_empty());
+        if map.capacity() > map.len().saturating_mul(2).max(16) {
+            map.shrink_to_fit();
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.count.get()
@@ -400,6 +408,30 @@ impl ReactiveRuntime {
     /// Enter this runtime and flush any queued effects immediately.
     pub fn flush(&self) {
         self.enter(|| self.inner.flush());
+    }
+
+    /// Reclaim trailing vacant arena slots and excess scratch capacity during idle periods.
+    pub fn trim_idle(&self) {
+        if let Ok(mut signals) = self.inner.signals.try_borrow_mut() {
+            signals.compact_tail();
+        }
+        if let Ok(mut scopes) = self.inner.scopes.try_borrow_mut() {
+            scopes.compact_tail();
+        }
+        if let Ok(mut graph) = self.inner.graph.try_borrow_mut() {
+            graph.trim_idle();
+        }
+        if let Ok(mut tracking) = self.inner.tracking.try_borrow_mut()
+            && tracking.capacity() > tracking.len().saturating_mul(2).max(32)
+        {
+            tracking.shrink_to_fit();
+        }
+        if let Ok(mut owners) = self.inner.owners.try_borrow_mut()
+            && owners.capacity() > owners.len().saturating_mul(2).max(32)
+        {
+            owners.shrink_to_fit();
+        }
+        self.inner.wakers.trim_idle();
     }
 
     #[cfg(test)]

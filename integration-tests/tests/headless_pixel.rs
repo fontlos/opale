@@ -588,3 +588,62 @@ fn pixel_gradient_and_rounded_radii() {
     assert!(mid[0] > 80 && mid[2] > 80, "mid={mid:?}");
     assert!(right[2] > 200 && right[0] < 40, "right={right:?}");
 }
+
+#[test]
+// 验证长列表 ScrollView 视口剔除在滚屏后仍渲染准确像素, 且 CpuRenderer::trim_idle 不破坏离屏读回.
+fn pixel_scroll_culling_and_trim_idle() {
+    use opale::view::{column, scroll_view};
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+
+    let red = rgb(220, 40, 40);
+    let green = rgb(40, 200, 60);
+    let blue = rgb(40, 90, 230);
+
+    let tree = mount_root_view(&rt, &patches, move || {
+        scroll_view(column().children([
+            container().size(80.0, 40.0).background(red),
+            container().size(80.0, 40.0).background(green),
+            container().size(80.0, 40.0).background(blue),
+            container().size(80.0, 40.0).background(red),
+        ]))
+        .show_scrollbars(false)
+        .size(80.0, 40.0)
+    });
+
+    let win = WindowId::new(1);
+    let vp = Viewport::new(PhysicalSize::new(80, 40), 1.0);
+    let mut engine = Engine::new();
+    engine.add_window(win, tree, vp);
+
+    let mut renderer = CpuRenderer::new();
+    let target = renderer
+        .create_offscreen(vp.physical_size())
+        .expect("offscreen");
+
+    // 初始视口显示第 0 块 (红色).
+    let img0 = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+    assert_eq!(img0.pixel(40, 20), Some([220, 40, 40, 255]));
+
+    // 滚到第 2 块 (y=80..120, 蓝色), 确认原先被剔除的子项能正确进入视口并渲染.
+    let mut commands = Vec::new();
+    engine.handle_event(
+        &PlatformEvent::Scroll {
+            window: win,
+            position: Point::new(40.0, 20.0),
+            delta: ScrollDelta::Pixels { x: 0.0, y: -80.0 },
+            modifiers: Modifiers::default(),
+        },
+        &mut commands,
+    );
+    let img2 = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+    assert_eq!(img2.pixel(40, 20), Some([40, 90, 230, 255]));
+
+    // 空闲收缩后离屏 Pixmap 内容必须保持完整可读.
+    engine.trim_idle();
+    rt.trim_idle();
+    renderer.trim_idle();
+    let after_trim = renderer.readback_rgba(target).expect("readback after trim");
+    assert_eq!(after_trim.pixel(40, 20), Some([40, 90, 230, 255]));
+}

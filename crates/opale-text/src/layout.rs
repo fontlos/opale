@@ -225,6 +225,15 @@ impl TextLayout {
         self.runs.is_empty()
     }
 
+    /// Whether this layout retains backend hit-testing and caret geometry metadata.
+    ///
+    /// Interactive text inputs retain hit-test metadata via [`TextSystem::layout`](crate::TextSystem::layout),
+    /// whereas display-only text shaped via [`TextSystem::layout_display`](crate::TextSystem::layout_display)
+    /// may drop it to save retained memory.
+    pub fn has_hit_test(&self) -> bool {
+        self.hit_test.is_some()
+    }
+
     /// Record all shaped glyph runs into `scene` at `origin` using `brush`.
     pub fn paint(&self, scene: &mut Scene, origin: Point, brush: impl Into<Brush>) {
         if self.runs.is_empty() {

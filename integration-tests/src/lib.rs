@@ -336,6 +336,15 @@ pub fn build_counting_text_system(layouts: Rc<Cell<usize>>) -> SharedTextSystem 
             self.1.set(self.1.get() + 1);
             self.0.borrow_mut().layout(text, style, max_width)
         }
+        fn layout_display(
+            &mut self,
+            text: &str,
+            style: &TextStyle,
+            max_width: Option<f32>,
+        ) -> TextLayout {
+            self.1.set(self.1.get() + 1);
+            self.0.borrow_mut().layout_display(text, style, max_width)
+        }
         fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)> {
             self.0.borrow_mut().drain_pending_fonts()
         }

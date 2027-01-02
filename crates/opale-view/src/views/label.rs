@@ -154,10 +154,10 @@ impl Widget for LabelWidget {
 
         let needs_shape = self.cached_layout.is_none() || self.cached_max_width != max_width;
         if needs_shape {
-            let layout = self
-                .text_system
-                .borrow_mut()
-                .layout(&self.text, &self.style, max_width);
+            let layout =
+                self.text_system
+                    .borrow_mut()
+                    .layout_display(&self.text, &self.style, max_width);
             self.cached_max_width = max_width;
             self.cached_layout = Some(layout);
         }

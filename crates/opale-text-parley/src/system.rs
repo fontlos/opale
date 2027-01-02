@@ -228,14 +228,14 @@ impl ParleyTextSystem {
 
         id
     }
-}
 
-impl TextSystem for ParleyTextSystem {
-    fn register_font_bytes(&mut self, bytes: Arc<[u8]>) -> usize {
-        ParleyTextSystem::register_font_bytes(self, bytes)
-    }
-
-    fn layout(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
+    fn shape_layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+        retain_hit_test: bool,
+    ) -> TextLayout {
         let font_size = style.sanitized_font_size();
         let fallback_line_height = style.line_height.resolve_fallback(font_size);
 
@@ -323,14 +323,36 @@ impl TextSystem for ParleyTextSystem {
         }
 
         let size = Size::new(f64::from(layout.width()), f64::from(layout.height()));
+        let hit_test: Option<Arc<dyn TextHitTest>> =
+            retain_hit_test.then(|| Arc::new(ParleyHitTest { inner: layout }) as _);
         TextLayout::new(
             text.len(),
             runs,
             lines,
             size,
             fallback_line_height,
-            Some(Arc::new(ParleyHitTest { inner: layout })),
+            hit_test,
         )
+    }
+}
+
+impl TextSystem for ParleyTextSystem {
+    fn register_font_bytes(&mut self, bytes: Arc<[u8]>) -> usize {
+        ParleyTextSystem::register_font_bytes(self, bytes)
+    }
+
+    fn layout(&mut self, text: &str, style: &TextStyle, max_width: Option<f32>) -> TextLayout {
+        self.shape_layout(text, style, max_width, true)
+    }
+
+    fn layout_display(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> TextLayout {
+        // 静态展示文本提取完字形与行度量后即刻释放 parley::Layout, 降低常驻内存占用.
+        self.shape_layout(text, style, max_width, false)
     }
 
     fn drain_pending_fonts(&mut self) -> Vec<(FontId, FontData)> {

@@ -15,7 +15,9 @@ use opale_scene::{Color, Point, Rect, Size};
 pub use opale_theme::ButtonVariant;
 use opale_theme::{ColorSpec, ControlSize, ControlState, ShadowSpec};
 
-use super::common::{PressableState, paint_rounded_box, resolve_axis, sanitize_non_negative};
+use super::common::{
+    PressableState, box_shadow_overflow, paint_rounded_box, resolve_axis, sanitize_non_negative,
+};
 use crate::mount::{AnyView, MountCx, View};
 use crate::prop::{IntoShadowProp, Prop};
 use crate::theme::{
@@ -157,6 +159,13 @@ impl Widget for ButtonWidget {
             Some(background),
             border,
         );
+    }
+
+    fn visual_overflow(&self) -> opale_core::layout::EdgeInsets {
+        let shadow = self
+            .shadow
+            .and_then(|s| self.theme.with(|t| s.resolve(&t.shadows)));
+        shadow.map_or(opale_core::layout::EdgeInsets::ZERO, box_shadow_overflow)
     }
 
     fn hit_test(&self, bounds: Rect, point: Point) -> bool {

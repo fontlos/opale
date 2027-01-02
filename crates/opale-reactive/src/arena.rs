@@ -23,6 +23,8 @@ pub(crate) struct Arena<T> {
     entries: Vec<Entry<T>>,
     free_head: Option<u32>,
     len: usize,
+    // 尾部收缩回收槽位后提高新建槽位的起始代际基准, 防止曾被裁剪索引上的旧 SlotKey 发生 ABA 碰撞.
+    base_gen: u32,
 }
 
 impl<T> Default for Arena<T> {
@@ -37,6 +39,7 @@ impl<T> Arena<T> {
             entries: Vec::new(),
             free_head: None,
             len: 0,
+            base_gen: 1,
         }
     }
 
@@ -61,7 +64,7 @@ impl<T> Arena<T> {
             let index = u32::try_from(self.entries.len()).unwrap_or_else(|_| {
                 panic!("reactive arena capacity exceeded u32::MAX entries");
             });
-            let generation = 1;
+            let generation = self.base_gen;
             self.entries.push(Entry::Occupied { generation, value });
             SlotKey { index, generation }
         }
@@ -115,6 +118,42 @@ impl<T> Arena<T> {
     pub(crate) fn len(&self) -> usize {
         self.len
     }
+
+    /// Pop trailing vacant slots without breaking generational safety and shrink excess capacity.
+    pub(crate) fn compact_tail(&mut self) {
+        let mut popped = false;
+        if self.base_gen < u32::MAX {
+            while let Some(Entry::Vacant { generation, .. }) = self.entries.last() {
+                let gen_val = *generation;
+                if gen_val == u32::MAX {
+                    break;
+                }
+                self.entries.pop();
+                self.base_gen = self.base_gen.max(gen_val);
+                popped = true;
+            }
+        }
+
+        if popped {
+            self.free_head = None;
+            for (idx, entry) in self.entries.iter_mut().enumerate().rev() {
+                if let Entry::Vacant { next_free, .. } = entry {
+                    *next_free = self.free_head;
+                    self.free_head = Some(idx as u32);
+                }
+            }
+        }
+
+        let threshold = self.entries.len().saturating_mul(2).max(64);
+        if self.entries.capacity() > threshold {
+            self.entries.shrink_to_fit();
+        }
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
 }
 
 #[cfg(test)]
@@ -135,5 +174,33 @@ mod tests {
         assert_eq!(arena.get(first), None);
         assert_eq!(arena.get(second), Some(&"beta"));
         assert_eq!(arena.len(), 1);
+    }
+
+    #[test]
+    fn compact_tail_reclaims_capacity_and_rejects_stale_keys() {
+        let mut arena = Arena::new();
+        let root = arena.insert(0usize);
+        let mut temp = Vec::new();
+        for i in 1..=256 {
+            temp.push(arena.insert(i));
+        }
+        let peak_cap = arena.capacity();
+        assert!(peak_cap >= 257);
+
+        for &key in &temp {
+            assert!(arena.remove(key).is_some());
+        }
+        arena.compact_tail();
+
+        assert_eq!(arena.len(), 1);
+        assert!(arena.capacity() < peak_cap);
+        assert_eq!(arena.get(root), Some(&0));
+
+        // 复用被裁掉的索引时, 新代际号必须严格大于旧 SlotKey, 杜绝 ABA.
+        let reused = arena.insert(999);
+        assert_eq!(reused.index, temp[0].index);
+        assert_ne!(reused.generation, temp[0].generation);
+        assert_eq!(arena.get(temp[0]), None);
+        assert_eq!(arena.get(reused), Some(&999));
     }
 }

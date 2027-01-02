@@ -58,6 +58,11 @@ pub trait Renderer {
 
     /// Query backend capabilities and limits.
     fn capabilities(&self) -> Capabilities;
+
+    /// Hint that the application is idle or suspended so the backend may release
+    /// oversized scratch buffers or transient recording caches without invalidating
+    /// live surfaces, offscreen targets, or uploaded resources.
+    fn trim_idle(&mut self) {}
 }
 
 impl<R: Renderer + ?Sized> Renderer for Box<R> {
@@ -119,6 +124,10 @@ impl<R: Renderer + ?Sized> Renderer for Box<R> {
 
     fn capabilities(&self) -> Capabilities {
         (**self).capabilities()
+    }
+
+    fn trim_idle(&mut self) {
+        (**self).trim_idle();
     }
 }
 

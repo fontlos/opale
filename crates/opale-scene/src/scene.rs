@@ -389,6 +389,30 @@ impl Scene {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Shrink internal display-list and stack buffers to fit their current length.
+    pub fn shrink_to_fit(&mut self) {
+        self.data.ops.shrink_to_fit();
+        self.data.paths.shrink_to_fit();
+        self.data.glyphs.shrink_to_fit();
+        self.data.normalized_coords.shrink_to_fit();
+        self.transform_stack.shrink_to_fit();
+    }
+
+    /// Release excess capacity from internal buffers that grew far beyond their current length.
+    pub fn trim_excess(&mut self) {
+        fn trim_vec<T>(buf: &mut Vec<T>) {
+            let threshold = buf.len().saturating_mul(2).max(64);
+            if buf.capacity() > threshold {
+                buf.shrink_to(buf.len());
+            }
+        }
+        trim_vec(&mut self.data.ops);
+        trim_vec(&mut self.data.paths);
+        trim_vec(&mut self.data.glyphs);
+        trim_vec(&mut self.data.normalized_coords);
+        trim_vec(&mut self.transform_stack);
+    }
+
     fn intern_path(&mut self, path: BezPath) -> PathId {
         let index = u32::try_from(self.data.paths.len()).unwrap_or(u32::MAX);
         self.data.paths.push(path);

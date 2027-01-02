@@ -277,6 +277,35 @@ impl Renderer for CpuRenderer {
             )),
         }
     }
+
+    fn trim_idle(&mut self) {
+        self.replay_layer_stack.clear();
+        if self.replay_layer_stack.capacity() > 64 {
+            self.replay_layer_stack.shrink_to_fit();
+        }
+        // 重置各表面录制上下文以释放上帧路径/条带缓冲, 保留 Pixmap 像素以供随时 present 或 readback.
+        for surface in self
+            .surfaces
+            .values_mut()
+            .chain(self.offscreens.values_mut())
+        {
+            if let Some(ctx) = surface.context.as_mut() {
+                ctx.reset();
+            }
+        }
+        if self.surfaces.capacity() > self.surfaces.len().saturating_mul(2).max(8) {
+            self.surfaces.shrink_to_fit();
+        }
+        if self.offscreens.capacity() > self.offscreens.len().saturating_mul(2).max(8) {
+            self.offscreens.shrink_to_fit();
+        }
+        if self.images.capacity() > self.images.len().saturating_mul(2).max(16) {
+            self.images.shrink_to_fit();
+        }
+        if self.fonts.capacity() > self.fonts.len().saturating_mul(2).max(16) {
+            self.fonts.shrink_to_fit();
+        }
+    }
 }
 
 // 校验最小 OpenType/TrueType 单字体或 TTC/OTC 集合头与字面索引边界, 尽早拦截损坏载荷.

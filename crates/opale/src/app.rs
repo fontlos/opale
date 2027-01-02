@@ -158,6 +158,20 @@ impl<R> AppRunner<R> {
     }
 }
 
+impl<R: Renderer> AppRunner<R> {
+    fn trim_idle(&mut self) {
+        self.engine.trim_idle();
+        self.runtime.trim_idle();
+        self.renderer.trim_idle();
+        if self.window_patches.capacity() > self.window_patches.len().saturating_mul(2).max(8) {
+            self.window_patches.shrink_to_fit();
+        }
+        if self.surfaces.capacity() > self.surfaces.len().saturating_mul(2).max(8) {
+            self.surfaces.shrink_to_fit();
+        }
+    }
+}
+
 impl<R: Renderer> HostHandler for AppRunner<R> {
     fn on_ready(&mut self, wake: WakeHandle) {
         self.async_rt.attach_wake(wake);
@@ -223,6 +237,13 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
         });
 
         self.pump_async_and_patches(commands);
+
+        if matches!(
+            event,
+            PlatformEvent::Suspended | PlatformEvent::WindowClosed { .. }
+        ) {
+            self.trim_idle();
+        }
 
         Ok(())
     }

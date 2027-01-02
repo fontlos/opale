@@ -173,6 +173,18 @@ impl Engine {
         }
         Some((&state.scene, state.viewport))
     }
+
+    /// Release excess scratch buffers, trailing arena capacity, and oversized scene
+    /// pools across all windows during idle or suspended periods.
+    pub fn trim_idle(&mut self) {
+        for state in self.windows.values_mut() {
+            state.tree.trim_idle();
+            state.scene.trim_excess();
+        }
+        if self.windows.capacity() > self.windows.len().saturating_mul(2).max(8) {
+            self.windows.shrink_to_fit();
+        }
+    }
 }
 
 #[cfg(test)]

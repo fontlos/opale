@@ -284,4 +284,22 @@ impl DepGraph {
     pub(crate) fn remove_signal_subscribers(&mut self, key: SlotKey) {
         self.subscribers.remove(&SourceKey::Signal(key));
     }
+
+    pub(crate) fn trim_idle(&mut self) {
+        fn trim_vec<T>(buf: &mut Vec<T>) {
+            let threshold = buf.len().saturating_mul(2).max(64);
+            if buf.capacity() > threshold {
+                buf.shrink_to_fit();
+            }
+        }
+        self.memos.compact_tail();
+        self.effects.compact_tail();
+        self.subscribers.retain(|_, list| !list.is_empty());
+        if self.subscribers.capacity() > self.subscribers.len().saturating_mul(2).max(32) {
+            self.subscribers.shrink_to_fit();
+        }
+        trim_vec(&mut self.pending_effects);
+        trim_vec(&mut self.dirty_worklist);
+        trim_vec(&mut self.flush_batch);
+    }
 }

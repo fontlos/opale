@@ -34,8 +34,14 @@ struct Node {
     world_origin: Point,
     last_child_offset: Vec2,
     needs_world_sync: bool,
+    // 本节点及可见子树在节点局部坐标下的保守视觉包围盒 (含外阴影/焦点环溢出), 用于安全视口剔除与脏区计算.
+    visual_bounds: Option<Rect>,
+    visual_bounds_dirty: bool,
     semantics: Semantics,
     cached_fragment: Option<Arc<SceneFragment>>,
+    // 缓存片段是否在视口剔除下生成 (true 表示跳过了部分不可见后代, 仅当 cull_rect 一致时可复用).
+    cached_fragment_culled: bool,
+    cached_cull_rect: Option<Rect>,
 }
 
 impl Node {
@@ -51,8 +57,12 @@ impl Node {
             world_origin: Point::ZERO,
             last_child_offset: Vec2::ZERO,
             needs_world_sync: true,
+            visual_bounds: None,
+            visual_bounds_dirty: true,
             semantics: Semantics::default(),
             cached_fragment: None,
+            cached_fragment_culled: false,
+            cached_cull_rect: None,
         }
     }
 
@@ -70,6 +80,22 @@ pub(super) struct TreeScratch {
     pub(super) focusables: Vec<NodeId>,
 }
 
+impl TreeScratch {
+    fn trim(&mut self) {
+        fn trim_buf<T>(buf: &mut Vec<T>) {
+            buf.clear();
+            if buf.capacity() > 64 {
+                buf.shrink_to_fit();
+            }
+        }
+        trim_buf(&mut self.world_sync);
+        trim_buf(&mut self.node_stack);
+        trim_buf(&mut self.dispatch_path);
+        trim_buf(&mut self.hover_path);
+        trim_buf(&mut self.focusables);
+    }
+}
+
 /// The retained node tree backed by a generational arena.
 ///
 /// Owns layout caching, Z-order hit-testing, keyboard focus, pointer capture,
@@ -81,6 +107,8 @@ pub struct UiTree {
     pointer_captures: HashMap<PointerId, NodeId>,
     hovered_path: Vec<NodeId>,
     active_cursor: CursorIcon,
+    // 所有空节点/不可见节点/被剔除节点共享同一份零开销空片段, 避免重复 Arc 堆分配.
+    empty_fragment: Arc<SceneFragment>,
     // 复用遍历与事件路由临时缓冲, 消除稳态帧每趟堆分配.
     scratch: TreeScratch,
 }
@@ -102,6 +130,7 @@ impl UiTree {
             pointer_captures: HashMap::new(),
             hovered_path: Vec::new(),
             active_cursor: CursorIcon::Default,
+            empty_fragment: Arc::new(SceneFragment::default()),
             scratch: TreeScratch::default(),
         }
     }
@@ -399,10 +428,21 @@ impl UiTree {
         if flags.is_empty() {
             return;
         }
+        let marks_visual = flags.intersects(
+            DirtyFlags::LAYOUT
+                | DirtyFlags::PAINT
+                | DirtyFlags::TRANSFORM
+                | DirtyFlags::SUBTREE_LAYOUT
+                | DirtyFlags::SUBTREE_PAINT
+                | DirtyFlags::SUBTREE_TRANSFORM,
+        );
         let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
         node.dirty.insert(flags);
+        if marks_visual {
+            node.visual_bounds_dirty = true;
+        }
         if flags.intersects(DirtyFlags::TRANSFORM) {
             node.needs_world_sync = true;
         }
@@ -417,11 +457,14 @@ impl UiTree {
             let Some(ancestor) = self.nodes.get_mut(ancestor_id) else {
                 break;
             };
-            // 若祖先已具备全部待冒泡脏位, 提前剪枝停止向上遍历.
-            if ancestor.dirty.contains(bubble) {
+            // 若祖先已具备全部待冒泡脏位且视觉边界已标脏, 提前剪枝停止向上遍历.
+            if ancestor.dirty.contains(bubble) && (!marks_visual || ancestor.visual_bounds_dirty) {
                 break;
             }
             ancestor.dirty.insert(bubble);
+            if marks_visual {
+                ancestor.visual_bounds_dirty = true;
+            }
             cursor = ancestor.parent;
         }
     }
@@ -434,6 +477,14 @@ impl UiTree {
         if flags.is_empty() || !self.nodes.contains(id) {
             return false;
         }
+        let marks_visual = flags.intersects(
+            DirtyFlags::LAYOUT
+                | DirtyFlags::PAINT
+                | DirtyFlags::TRANSFORM
+                | DirtyFlags::SUBTREE_LAYOUT
+                | DirtyFlags::SUBTREE_PAINT
+                | DirtyFlags::SUBTREE_TRANSFORM,
+        );
         let bubble = flags.subtree_bubble();
         self.scratch.node_stack.clear();
         self.scratch.node_stack.push(id);
@@ -442,6 +493,9 @@ impl UiTree {
                 continue;
             };
             node.dirty.insert(flags);
+            if marks_visual {
+                node.visual_bounds_dirty = true;
+            }
             if !node.children.is_empty() {
                 node.dirty.insert(bubble);
                 self.scratch
@@ -455,10 +509,13 @@ impl UiTree {
             let Some(ancestor) = self.nodes.get_mut(ancestor_id) else {
                 break;
             };
-            if ancestor.dirty.contains(bubble) {
+            if ancestor.dirty.contains(bubble) && (!marks_visual || ancestor.visual_bounds_dirty) {
                 break;
             }
             ancestor.dirty.insert(bubble);
+            if marks_visual {
+                ancestor.visual_bounds_dirty = true;
+            }
             cursor = ancestor.parent;
         }
         true
@@ -467,5 +524,23 @@ impl UiTree {
     /// Inspect the current dirty flags on `id`.
     pub fn dirty_flags(&self, id: NodeId) -> Option<DirtyFlags> {
         Some(self.nodes.get(id)?.dirty)
+    }
+
+    /// Backing arena slot capacity currently allocated by this tree.
+    pub fn node_capacity(&self) -> usize {
+        self.nodes.capacity()
+    }
+
+    /// Release excess scratch buffers and reclaim trailing vacant node slots during idle periods.
+    pub fn trim_idle(&mut self) {
+        self.scratch.trim();
+        if self.hovered_path.capacity() > self.hovered_path.len().saturating_mul(2).max(32) {
+            self.hovered_path.shrink_to_fit();
+        }
+        if self.pointer_captures.capacity() > self.pointer_captures.len().saturating_mul(2).max(16)
+        {
+            self.pointer_captures.shrink_to_fit();
+        }
+        self.nodes.compact_tail();
     }
 }

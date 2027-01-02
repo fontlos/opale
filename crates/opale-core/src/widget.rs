@@ -21,7 +21,7 @@ pub use layer::{Clip, Disabled, Opacity, Visibility};
 pub use wrap::Wrap;
 
 use crate::UiEvent;
-use crate::layout::BoxConstraints;
+use crate::layout::{BoxConstraints, EdgeInsets};
 
 /// A retained UI element stored inside [`UiTree`](crate::UiTree).
 ///
@@ -78,6 +78,15 @@ pub trait Widget {
     /// both child painting and pointer hit-testing.
     fn clip_shape(&self, _bounds: Rect) -> Option<ClipShape> {
         None
+    }
+
+    /// Optional outward visual bleed beyond this widget's layout bounds in logical
+    /// pixels (for example outer box shadows or exterior focus rings).
+    ///
+    /// Used by [`UiTree`](crate::UiTree) for sound viewport culling and dirty-region
+    /// damage computation. Defaults to [`EdgeInsets::ZERO`].
+    fn visual_overflow(&self) -> EdgeInsets {
+        EdgeInsets::ZERO
     }
 
     /// Whether this widget and its subtree should be painted and participate in hit-testing/focus.
