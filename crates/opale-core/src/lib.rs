@@ -18,7 +18,7 @@ pub mod patch;
 pub mod tree;
 pub mod widget;
 
-pub use engine::Engine;
+pub use engine::{Engine, PreparedFrame};
 pub use event::UiEvent;
 pub use patch::PatchQueue;
 pub use tree::{NodeId, UiTree};

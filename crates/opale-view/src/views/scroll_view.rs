@@ -326,12 +326,19 @@ impl Widget for ScrollViewWidget {
             0.0
         };
 
+        let next_max_scroll = Vec2::new(max_x, max_y);
+        let metrics_changed = self.content_size != content_size
+            || self.viewport_size != viewport_size
+            || self.max_scroll != next_max_scroll;
         self.content_size = content_size;
         self.viewport_size = viewport_size;
-        self.max_scroll = Vec2::new(max_x, max_y);
+        self.max_scroll = next_max_scroll;
 
         // 内容收缩或视口变大时自动夹紧已有滚动偏移, 防止底部留白.
-        let _ = self.set_scroll_offset(self.scroll_offset);
+        let clamped = self.set_scroll_offset(self.scroll_offset);
+        if (metrics_changed && self.show_scrollbars) || clamped {
+            cx.mark_paint_dirty();
+        }
         viewport_size
     }
 

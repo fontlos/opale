@@ -10,7 +10,7 @@ use std::sync::Arc;
 use opale_render::{NativeWindow, PhysicalSize, RenderError};
 use vello_cpu::{Pixmap, RenderContext, RenderSettings};
 
-use crate::pixel::softbuffer_error;
+use crate::pixel::{PhysRect, push_coalesced_phys_rect, softbuffer_error};
 
 // vello_cpu 的 Pixmap 尺寸是 u16, 但内部按 tile 向上取整, 直接给 u16::MAX 会溢出.
 // 16384 是常见桌面窗口足够大的安全上限, 也远低于 32 位地址空间的分配风险.
@@ -28,6 +28,12 @@ pub(crate) fn validate_surface_size(size: PhysicalSize) -> Result<(), RenderErro
 pub(crate) type WindowHandle = Arc<dyn NativeWindow>;
 pub(crate) type SoftbufferSurface = softbuffer::Surface<WindowHandle, WindowHandle>;
 
+// 跟踪自上次 present 以来在 pixmap 上累计的物理脏区, 以便在多缓冲 age == 1 时只拷贝受损像素.
+pub(crate) enum PresentDamage {
+    Full,
+    Partial(Vec<PhysRect>),
+}
+
 // 单个 surface 的资源: 像素缓冲 + 录制/光栅化的上下文 + 可选的窗口提交面.
 pub(crate) struct CpuSurface {
     pub(crate) size: PhysicalSize,
@@ -37,6 +43,7 @@ pub(crate) struct CpuSurface {
     // 窗口 surface 才有; headless 单测为 None.
     window: Option<WindowHandle>,
     pub(crate) softbuffer: Option<SoftbufferSurface>,
+    pub(crate) pending_present_damage: PresentDamage,
 }
 
 impl CpuSurface {
@@ -50,6 +57,7 @@ impl CpuSurface {
             context,
             window: None,
             softbuffer: None,
+            pending_present_damage: PresentDamage::Full,
         })
     }
 
@@ -68,7 +76,20 @@ impl CpuSurface {
             context,
             window: Some(window),
             softbuffer,
+            pending_present_damage: PresentDamage::Full,
         })
+    }
+
+    pub(crate) fn record_full_damage(&mut self) {
+        self.pending_present_damage = PresentDamage::Full;
+    }
+
+    pub(crate) fn record_partial_damage(&mut self, rects: &[PhysRect]) {
+        if let PresentDamage::Partial(acc) = &mut self.pending_present_damage {
+            for &r in rects {
+                push_coalesced_phys_rect(acc, r);
+            }
+        }
     }
 
     // 尺寸变化时先同步 softbuffer 再提交 pixmap/context, 保证失败时不与呈现面失步.
@@ -90,6 +111,7 @@ impl CpuSurface {
                 self.pixmap = pixmap;
                 self.context = context;
                 self.softbuffer = next_softbuffer;
+                self.pending_present_damage = PresentDamage::Full;
                 Ok(())
             }
             Err(err) => Err(err),

@@ -37,6 +37,9 @@ struct Node {
     // 本节点及可见子树在节点局部坐标下的保守视觉包围盒 (含外阴影/焦点环溢出), 用于安全视口剔除与脏区计算.
     visual_bounds: Option<Rect>,
     visual_bounds_dirty: bool,
+    // 上一已绘制帧中该节点在世界坐标下被裁切后的视觉包围盒, 用于计算移位/缩容/移除时的旧区域脏矩形.
+    last_painted_world_rect: Option<Rect>,
+    last_painted_world_origin: Option<Point>,
     semantics: Semantics,
     cached_fragment: Option<Arc<SceneFragment>>,
     // 缓存片段是否在视口剔除下生成 (true 表示跳过了部分不可见后代, 仅当 cull_rect 一致时可复用).
@@ -59,6 +62,8 @@ impl Node {
             needs_world_sync: true,
             visual_bounds: None,
             visual_bounds_dirty: true,
+            last_painted_world_rect: None,
+            last_painted_world_origin: None,
             semantics: Semantics::default(),
             cached_fragment: None,
             cached_fragment_culled: false,
@@ -109,6 +114,9 @@ pub struct UiTree {
     active_cursor: CursorIcon,
     // 所有空节点/不可见节点/被剔除节点共享同一份零开销空片段, 避免重复 Arc 堆分配.
     empty_fragment: Arc<SceneFragment>,
+    // 记录卸载或解绑子节点留下的旧视觉区域, 在下一次 paint_with_damage 时一并合入脏区.
+    pending_damage: Vec<Rect>,
+    has_painted_once: bool,
     // 复用遍历与事件路由临时缓冲, 消除稳态帧每趟堆分配.
     scratch: TreeScratch,
 }
@@ -131,6 +139,8 @@ impl UiTree {
             hovered_path: Vec::new(),
             active_cursor: CursorIcon::Default,
             empty_fragment: Arc::new(SceneFragment::default()),
+            pending_damage: Vec::new(),
+            has_painted_once: false,
             scratch: TreeScratch::default(),
         }
     }
@@ -237,7 +247,7 @@ impl UiTree {
         }
         self.mark_dirty(
             parent,
-            DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+            DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::A11Y,
         );
         Some(child_id)
     }
@@ -281,6 +291,11 @@ impl UiTree {
                 && child_node.parent == Some(parent)
             {
                 child_node.parent = None;
+                if !valid_children.contains(&old_child)
+                    && let Some(prev_rect) = child_node.last_painted_world_rect.take()
+                {
+                    self.pending_damage.push(prev_rect);
+                }
             }
         }
 
@@ -304,7 +319,7 @@ impl UiTree {
         for prev_parent in stolen_parents {
             self.mark_dirty(
                 prev_parent,
-                DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+                DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::A11Y,
             );
         }
 
@@ -314,7 +329,7 @@ impl UiTree {
         }
         self.mark_dirty(
             parent,
-            DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+            DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::A11Y,
         );
         true
     }
@@ -404,6 +419,9 @@ impl UiTree {
         self.scratch.node_stack.push(id);
         while let Some(current) = self.scratch.node_stack.pop() {
             if let Some(node) = self.nodes.remove(current) {
+                if let Some(prev_rect) = node.last_painted_world_rect {
+                    self.pending_damage.push(prev_rect);
+                }
                 if self.focused == Some(current) {
                     self.focused = None;
                 }
@@ -417,7 +435,7 @@ impl UiTree {
         if let Some(parent_id) = parent {
             self.mark_dirty(
                 parent_id,
-                DirtyFlags::LAYOUT | DirtyFlags::PAINT | DirtyFlags::A11Y,
+                DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::A11Y,
             );
         }
         true
@@ -534,6 +552,9 @@ impl UiTree {
     /// Release excess scratch buffers and reclaim trailing vacant node slots during idle periods.
     pub fn trim_idle(&mut self) {
         self.scratch.trim();
+        if self.pending_damage.capacity() > self.pending_damage.len().saturating_mul(2).max(16) {
+            self.pending_damage.shrink_to_fit();
+        }
         if self.hovered_path.capacity() > self.hovered_path.len().saturating_mul(2).max(32) {
             self.hovered_path.shrink_to_fit();
         }

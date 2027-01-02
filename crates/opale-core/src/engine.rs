@@ -2,16 +2,33 @@
 
 use std::collections::HashMap;
 
+use kurbo::{Point, Rect};
 use opale_platform::{HostCommand, PlatformEvent, Viewport, WindowId};
 use opale_scene::Scene;
 
 use crate::PatchQueue;
 use crate::tree::{DirtyFlags, UiTree};
 
+/// Prepared frame data returned by [`Engine::prepare_frame_with_damage`].
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedFrame<'a> {
+    /// Recorded display list for the window.
+    pub scene: &'a Scene,
+    /// Active window viewport.
+    pub viewport: Viewport,
+    /// Coalesced logical damage rectangles since the previous prepared frame:
+    /// - `None`: the entire viewport must be rendered (initial frame, resize, scale change, or damage overflow).
+    /// - `Some(&[])`: nothing visually changed since the previous prepared frame.
+    /// - `Some(rects)`: merged logical dirty rectangles covering every visual change.
+    pub damage: Option<&'a [Rect]>,
+}
+
 struct WindowState {
     tree: UiTree,
     viewport: Viewport,
     scene: Scene,
+    last_damage: Option<Vec<Rect>>,
+    force_full_damage: bool,
 }
 
 /// Pure headless multi-window UI engine.
@@ -39,6 +56,8 @@ impl Engine {
                 tree,
                 viewport,
                 scene: Scene::new(),
+                last_damage: None,
+                force_full_damage: true,
             },
         );
     }
@@ -125,6 +144,9 @@ impl Engine {
             | PlatformEvent::WindowResized { window, viewport }
             | PlatformEvent::WindowScaleChanged { window, viewport } => {
                 if let Some(state) = self.windows.get_mut(window) {
+                    if state.viewport != *viewport {
+                        state.force_full_damage = true;
+                    }
                     state.viewport = *viewport;
                     commands.push(HostCommand::RequestRedraw(*window));
                 }
@@ -165,13 +187,39 @@ impl Engine {
     /// Clean frames skip re-recording so [`Scene::revision`](opale_scene::Scene::revision)
     /// stays stable until visual state actually changes.
     pub fn prepare_frame(&mut self, window_id: WindowId) -> Option<(&Scene, Viewport)> {
+        self.prepare_frame_with_damage(window_id)
+            .map(|prepared| (prepared.scene, prepared.viewport))
+    }
+
+    /// Run incremental layout and cached scene recording for `window_id`, returning
+    /// the prepared [`Scene`], [`Viewport`], and coalesced logical damage rectangles.
+    pub fn prepare_frame_with_damage(&mut self, window_id: WindowId) -> Option<PreparedFrame<'_>> {
         let state = self.windows.get_mut(&window_id)?;
         state.tree.layout(state.viewport);
         if state.tree.needs_paint() || state.scene.is_empty() {
             state.scene.clear();
-            state.tree.paint(&mut state.scene);
+            let viewport_rect = Rect::from_origin_size(Point::ZERO, state.viewport.logical_size());
+            let damage = state
+                .tree
+                .paint_with_damage(&mut state.scene, viewport_rect);
+            state.last_damage = if state.force_full_damage {
+                None
+            } else {
+                damage
+            };
+            state.force_full_damage = false;
+        } else if state.force_full_damage {
+            state.last_damage = None;
+            state.force_full_damage = false;
+        } else {
+            // 树与场景均无变化, 返回空脏区切片供上层短路重光栅化.
+            state.last_damage = Some(Vec::new());
         }
-        Some((&state.scene, state.viewport))
+        Some(PreparedFrame {
+            scene: &state.scene,
+            viewport: state.viewport,
+            damage: state.last_damage.as_deref(),
+        })
     }
 
     /// Release excess scratch buffers, trailing arena capacity, and oversized scene
@@ -180,6 +228,11 @@ impl Engine {
         for state in self.windows.values_mut() {
             state.tree.trim_idle();
             state.scene.trim_excess();
+            if let Some(damage) = state.last_damage.as_mut()
+                && damage.capacity() > damage.len().saturating_mul(2).max(16)
+            {
+                damage.shrink_to_fit();
+            }
         }
         if self.windows.capacity() > self.windows.len().saturating_mul(2).max(8) {
             self.windows.shrink_to_fit();

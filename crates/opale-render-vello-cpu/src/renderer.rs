@@ -5,20 +5,24 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use opale_render::{
     Capabilities, Frame, OffscreenId, PhysicalSize, RenderError, RenderTarget, Renderer, RgbaImage,
     SurfaceId,
 };
-use opale_scene::Color;
 use opale_scene::resource::{FontData, FontId, ImageData, ImageId};
+use opale_scene::{Affine, Color, Fill};
 use vello_cpu::peniko::{Blob, FontData as VelloFontData};
 use vello_cpu::{Pixmap, RasterizerSettings, RenderMode, RenderSettings, Resources, TargetInit};
 
-use crate::pixel::{clear_pixmap, pack_pixel, premul_pixmap_from_rgba8, softbuffer_error};
+use crate::pixel::{
+    build_damage_clip_path, clear_pixmap, clear_pixmap_rects, logical_damage_to_physical,
+    pack_pixel, premul_pixmap_from_rgba8, softbuffer_error,
+};
 use crate::replay::replay_scene;
-use crate::surface::{CpuSurface, MAX_SURFACE_DIMENSION, WindowHandle};
+use crate::surface::{CpuSurface, MAX_SURFACE_DIMENSION, PresentDamage, WindowHandle};
 
 /// A CPU rasterizer implementing the [`Renderer`] contract.
 ///
@@ -205,22 +209,65 @@ impl Renderer for CpuRenderer {
             return Ok(());
         };
 
-        // 全帧光栅化前统一清屏 (未指定 clear 时清为透明黑), 杜绝非全屏不透明场景残留上一帧像素.
-        clear_pixmap(
-            &mut surface.pixmap,
-            frame.clear.unwrap_or(Color::TRANSPARENT),
-        );
+        let clear_color = frame.clear.unwrap_or(Color::TRANSPARENT);
+        let safe_scale = if frame.scale_factor.is_finite() && frame.scale_factor > 0.0 {
+            frame.scale_factor
+        } else {
+            1.0
+        };
+
+        let phys_damage = frame.damage.map(|rects| {
+            logical_damage_to_physical(
+                rects,
+                safe_scale,
+                surface.pixmap.width(),
+                surface.pixmap.height(),
+            )
+        });
+
+        // 显式空脏区切片 (或裁切后为空): 不清屏也不重光栅化, 原样保留目标像素.
+        if let Some(rects) = &phys_damage
+            && rects.is_empty()
+        {
+            return Ok(());
+        }
 
         context.reset();
+        let damage_bounds = if let Some(rects) = &phys_damage {
+            // 受损像素先清为透明黑, 再在整数对齐的 clip_layer 内绘制 clear_color 与场景:
+            // 这样场景直接混合到 clear_color 上, pop_layer 再覆盖到透明黑上, 与全帧光栅化逐 bit 完全等价,
+            // 同时 clip 外部的未受损像素保持零改动.
+            clear_pixmap_rects(&mut surface.pixmap, rects, Color::TRANSPARENT);
+            let (clip_path, bounds) = build_damage_clip_path(rects);
+            context.set_transform(Affine::IDENTITY);
+            context.set_fill_rule(Fill::NonZero);
+            context.push_clip_layer(&clip_path);
+            if clear_color != Color::TRANSPARENT {
+                context.set_paint(clear_color);
+                for r in rects {
+                    context.fill_rect(&r.to_rect());
+                }
+            }
+            Some(bounds)
+        } else {
+            clear_pixmap(&mut surface.pixmap, clear_color);
+            None
+        };
+
         replay_scene(
             context,
             &mut self.resources,
             &self.images,
             &self.fonts,
             frame.scene,
-            frame.scale_factor,
+            safe_scale,
+            damage_bounds,
             &mut self.replay_layer_stack,
         );
+
+        if damage_bounds.is_some() {
+            context.pop_layer();
+        }
 
         // 多线程 dispatcher 必须在 rasterize 前 flush.
         context.flush();
@@ -232,6 +279,12 @@ impl Renderer for CpuRenderer {
             offset: (0, 0),
         };
         context.render_with(&mut surface.pixmap, &mut self.resources, settings);
+
+        if let Some(rects) = &phys_damage {
+            surface.record_partial_damage(rects);
+        } else {
+            surface.record_full_damage();
+        }
 
         Ok(())
     }
@@ -258,17 +311,55 @@ impl Renderer for CpuRenderer {
             ))));
         }
 
-        // softbuffer 是 0RGB; vello 的预乘 alpha 在这里丢弃, 因为窗口是不透明的.
-        for (dst, src) in buffer.iter_mut().zip(pixels) {
-            *dst = pack_pixel(*src);
-        }
+        // 当且仅当 OS 后备缓冲保留了上一帧内容 (age == 1) 且仅记录了局部脏区时,
+        // 只打包受损像素行并走 present_with_damage; 否则整帧拷贝保留的权威 Pixmap, 杜绝多缓冲残影.
+        let result = match (&surface.pending_present_damage, buffer.age()) {
+            (PresentDamage::Partial(rects), 1) => {
+                let stride = usize::from(surface.pixmap.width());
+                let mut sb_rects = Vec::with_capacity(rects.len());
+                for r in rects {
+                    let x0 = usize::from(r.x0);
+                    let x1 = usize::from(r.x1);
+                    for y in usize::from(r.y0)..usize::from(r.y1) {
+                        let row = y * stride;
+                        for x in x0..x1 {
+                            buffer[row + x] = pack_pixel(pixels[row + x]);
+                        }
+                    }
+                    if let (Some(w), Some(h)) = (
+                        NonZeroU32::new(u32::from(r.x1 - r.x0)),
+                        NonZeroU32::new(u32::from(r.y1 - r.y0)),
+                    ) {
+                        sb_rects.push(softbuffer::Rect {
+                            x: u32::from(r.x0),
+                            y: u32::from(r.y0),
+                            width: w,
+                            height: h,
+                        });
+                    }
+                }
+                buffer
+                    .present_with_damage(&sb_rects)
+                    .map_err(softbuffer_error)
+            }
+            _ => {
+                // softbuffer 是 0RGB; vello 的预乘 alpha 在这里丢弃, 因为窗口是不透明的.
+                for (dst, src) in buffer.iter_mut().zip(pixels) {
+                    *dst = pack_pixel(*src);
+                }
+                buffer.present().map_err(softbuffer_error)
+            }
+        };
 
-        buffer.present().map_err(softbuffer_error)
+        if result.is_ok() {
+            surface.pending_present_damage = PresentDamage::Partial(Vec::new());
+        }
+        result
     }
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
-            partial_damage: false,
+            partial_damage: true,
             offscreen_readback: true,
             hardware_accelerated: false,
             max_surface_size: Some(PhysicalSize::new(

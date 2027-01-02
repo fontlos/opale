@@ -16,6 +16,7 @@ use vello_cpu::{Glyph, Image, ImageSource, Pixmap, RenderContext, Resources};
 const MAX_FRAGMENT_DEPTH: usize = 64;
 const PATH_TOLERANCE: f64 = 0.1;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn replay_scene(
     context: &mut RenderContext,
     resources: &mut Resources,
@@ -23,6 +24,7 @@ pub(crate) fn replay_scene(
     fonts: &HashMap<FontId, VelloFontData>,
     scene: &Scene,
     scale_factor: f64,
+    damage_bounds: Option<Rect>,
     layer_stack: &mut Vec<bool>,
 ) {
     let safe_scale = if scale_factor.is_finite() && scale_factor > 0.0 {
@@ -39,9 +41,36 @@ pub(crate) fn replay_scene(
         fonts,
         scene.as_fragment(),
         scale,
+        damage_bounds,
         0,
         layer_stack,
     );
+}
+
+#[inline]
+fn transformed_aabb(transform: Affine, rect: Rect) -> Rect {
+    let p0 = transform * opale_scene::Point::new(rect.x0, rect.y0);
+    let p1 = transform * opale_scene::Point::new(rect.x1, rect.y0);
+    let p2 = transform * opale_scene::Point::new(rect.x1, rect.y1);
+    let p3 = transform * opale_scene::Point::new(rect.x0, rect.y1);
+    let min_x = p0.x.min(p1.x).min(p2.x).min(p3.x);
+    let min_y = p0.y.min(p1.y).min(p2.y).min(p3.y);
+    let max_x = p0.x.max(p1.x).max(p2.x).max(p3.x);
+    let max_y = p0.y.max(p1.y).max(p2.y).max(p3.y);
+    Rect::new(min_x, min_y, max_x, max_y)
+}
+
+#[inline]
+fn intersects_damage(damage_bounds: Option<Rect>, transform: Affine, rect: Rect) -> bool {
+    let Some(bounds) = damage_bounds else {
+        return true;
+    };
+    let aabb = transformed_aabb(transform, rect);
+    // 预留 1px 抗锯齿边界, 避免边缘像素被误剔除.
+    aabb.x0 <= bounds.x1 + 1.0
+        && bounds.x0 <= aabb.x1 + 1.0
+        && aabb.y0 <= bounds.y1 + 1.0
+        && bounds.y0 <= aabb.y1 + 1.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -52,6 +81,7 @@ fn replay_fragment(
     fonts: &HashMap<FontId, VelloFontData>,
     source: &SceneFragment,
     outer_transform: Affine,
+    damage_bounds: Option<Rect>,
     depth: usize,
     layer_stack: &mut Vec<bool>,
 ) {
@@ -69,9 +99,13 @@ fn replay_fragment(
                 brush,
                 transform,
             } => {
+                let xf = outer_transform * *transform;
+                if !intersects_damage(damage_bounds, xf, *rect) {
+                    continue;
+                }
                 set_brush(context, brush);
                 context.set_fill_rule(Fill::NonZero);
-                context.set_transform(outer_transform * *transform);
+                context.set_transform(xf);
                 context.fill_rect(rect);
             }
             DrawOp::FillRoundedRect {
@@ -79,9 +113,13 @@ fn replay_fragment(
                 brush,
                 transform,
             } => {
+                let xf = outer_transform * *transform;
+                if !intersects_damage(damage_bounds, xf, rrect.rect()) {
+                    continue;
+                }
                 set_brush(context, brush);
                 context.set_fill_rule(Fill::NonZero);
-                context.set_transform(outer_transform * *transform);
+                context.set_transform(xf);
                 context.fill_path(&rrect.to_path(PATH_TOLERANCE));
             }
             DrawOp::StrokeRoundedRect {
@@ -91,9 +129,14 @@ fn replay_fragment(
                 transform,
             } => {
                 if *stroke_width > 0.0 {
+                    let xf = outer_transform * *transform;
+                    let half = *stroke_width * 0.5;
+                    if !intersects_damage(damage_bounds, xf, rrect.rect().inflate(half, half)) {
+                        continue;
+                    }
                     set_brush(context, brush);
                     context.set_stroke(Stroke::new(*stroke_width));
-                    context.set_transform(outer_transform * *transform);
+                    context.set_transform(xf);
                     context.stroke_path(&rrect.to_path(PATH_TOLERANCE));
                 }
             }
@@ -136,14 +179,12 @@ fn replay_fragment(
                 opacity,
                 transform,
             } => {
+                let xf = outer_transform * *transform;
+                if !intersects_damage(damage_bounds, xf, *rect) {
+                    continue;
+                }
                 if let Some(pixmap) = images.get(image) {
-                    render_image(
-                        context,
-                        pixmap,
-                        *rect,
-                        *opacity,
-                        outer_transform * *transform,
-                    );
+                    render_image(context, pixmap, *rect, *opacity, xf);
                 }
             }
             DrawOp::DrawGlyphRun {
@@ -223,6 +264,7 @@ fn replay_fragment(
                     fonts,
                     fragment.as_ref(),
                     outer_transform * *transform,
+                    damage_bounds,
                     depth + 1,
                     layer_stack,
                 );

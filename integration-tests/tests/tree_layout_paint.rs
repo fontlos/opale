@@ -958,3 +958,89 @@ fn trim_idle_reclaims_node_capacity() {
         Some(kurbo::Rect::new(0.0, 0.0, 20.0, 20.0))
     );
 }
+
+#[test]
+// 验证 Engine::prepare_frame_with_damage 精确追踪首帧全绘、干净帧空脏区、单点重绘、移位与卸载脏矩形.
+fn damage_tracks_paint_move_remove_and_clean() {
+    use std::any::Any;
+
+    use kurbo::Rect;
+    use opale_core::{Engine, PatchQueue};
+
+    struct MovableRow {
+        shift_x: f64,
+    }
+    impl Widget for MovableRow {
+        fn layout(&mut self, cx: &mut LayoutCx<'_>, bc: BoxConstraints) -> Size {
+            if let Some(a) = cx.child_at(0) {
+                cx.layout_child(a, bc.loosen());
+                cx.place_child(a, Point::new(10.0, 10.0));
+            }
+            if let Some(b) = cx.child_at(1) {
+                cx.layout_child(b, bc.loosen());
+                cx.place_child(b, Point::new(self.shift_x, 10.0));
+            }
+            bc.max()
+        }
+        fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+            Some(self)
+        }
+    }
+
+    let mut tree = UiTree::new(MovableRow { shift_x: 100.0 });
+    let root = tree.root_id();
+    let left = tree
+        .add_child(root, Rectangle::new(Color::WHITE).size(20.0, 20.0))
+        .expect("root exists");
+    let right = tree
+        .add_child(root, Rectangle::new(Color::BLACK).size(20.0, 20.0))
+        .expect("root exists");
+
+    let mut engine = Engine::new();
+    engine.add_window(win(), tree, viewport(400, 200));
+
+    // 1. 首帧必须强制全屏绘制 (damage = None).
+    let f1 = engine.prepare_frame_with_damage(win()).expect("frame 1");
+    assert!(f1.damage.is_none());
+
+    // 2. 无改动干净帧返回空脏区切片 (Some(&[])).
+    let f2 = engine.prepare_frame_with_damage(win()).expect("frame 2");
+    assert_eq!(f2.damage, Some(&[][..]));
+
+    // 3. 仅标左侧叶节点 PAINT: 脏区只覆盖 (10, 10, 30, 30).
+    engine
+        .tree_mut(win())
+        .expect("tree")
+        .mark_dirty(left, DirtyFlags::PAINT);
+    let f3 = engine.prepare_frame_with_damage(win()).expect("frame 3");
+    assert_eq!(f3.damage, Some(&[Rect::new(10.0, 10.0, 30.0, 30.0)][..]));
+
+    // 4. 移动右侧子节点 (100 -> 200, 子片段复用): 脏区必须同时覆盖旧位置与新位置.
+    let mut patches = PatchQueue::new();
+    patches.update_widget(root, DirtyFlags::LAYOUT, |w| {
+        if let Some(m) = w.as_any_mut().and_then(|a| a.downcast_mut::<MovableRow>()) {
+            m.shift_x = 200.0;
+        }
+    });
+    let mut cmds = Vec::new();
+    engine.apply_patches(win(), &mut patches, &mut cmds);
+    let f4 = engine.prepare_frame_with_damage(win()).expect("frame 4");
+    let dmg4 = f4.damage.expect("move should stay partial");
+    assert!(
+        dmg4.iter().any(|r| r.contains(Point::new(110.0, 20.0))),
+        "old position missing from damage: {dmg4:?}"
+    );
+    assert!(
+        dmg4.iter().any(|r| r.contains(Point::new(210.0, 20.0))),
+        "new position missing from damage: {dmg4:?}"
+    );
+
+    // 5. 移除右侧节点: 脏区覆盖其被移除前的旧位置 (200, 10, 220, 30).
+    assert!(engine.tree_mut(win()).expect("tree").remove_subtree(right));
+    let f5 = engine.prepare_frame_with_damage(win()).expect("frame 5");
+    let dmg5 = f5.damage.expect("remove should stay partial");
+    assert!(
+        dmg5.iter().any(|r| r.contains(Point::new(210.0, 20.0))),
+        "removed node rect missing from damage: {dmg5:?}"
+    );
+}

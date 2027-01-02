@@ -647,3 +647,200 @@ fn pixel_scroll_culling_and_trim_idle() {
     let after_trim = renderer.readback_rgba(target).expect("readback after trim");
     assert_eq!(after_trim.pixel(40, 20), Some([40, 90, 230, 255]));
 }
+
+#[test]
+// 验证局部脏区增量光栅化在着色变更、外阴影开关、子树卸载、滚动与 1.5x HiDPI 下与全帧渲染像素 100% 一致.
+fn pixel_partial_damage_matches_full_render() {
+    use opale::engine::sync_pending_fonts;
+    use opale::style::BoxShadow;
+    use opale::view::{column, label, row, scroll_view, show};
+    use opale_render::{Frame, RenderTarget};
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+
+    let (mut accent, mut shadowed, mut show_badge) = rt.enter(|| {
+        (
+            create_signal(rgb(210, 60, 60)),
+            create_signal(true),
+            create_signal(true),
+        )
+    });
+
+    let tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        column().gap(8.0).padding(12.0).children([
+            row()
+                .gap(12.0)
+                .children([
+                    container()
+                        .size(44.0, 32.0)
+                        .rounded(6.0)
+                        .background(accent)
+                        .shadow(move || {
+                            if shadowed.get() {
+                                BoxShadow::new(
+                                    opale::geometry::Vec2::new(3.0, 4.0),
+                                    8.0,
+                                    rgba(0, 0, 0, 0.55),
+                                )
+                                .with_spread(2.0)
+                            } else {
+                                BoxShadow::new(opale::geometry::Vec2::ZERO, 0.0, Color::TRANSPARENT)
+                            }
+                        })
+                        .into_any(),
+                    show(
+                        move || show_badge.get(),
+                        move || {
+                            container()
+                                .size(36.0, 28.0)
+                                .rounded(4.0)
+                                .background(rgb(50, 180, 110))
+                        },
+                    )
+                    .into_any(),
+                    label("HiDPI")
+                        .family(FontFamily::named("OpaleTest"))
+                        .font_size(14.0)
+                        .color(Color::WHITE)
+                        .into_any(),
+                ])
+                .into_any(),
+            scroll_view(column().children([
+                container().size(120.0, 24.0).background(rgb(80, 90, 200)),
+                container().size(120.0, 24.0).background(rgb(200, 140, 40)),
+                container().size(120.0, 24.0).background(rgb(160, 60, 190)),
+            ]))
+            .show_scrollbars(true)
+            .size(120.0, 36.0)
+            .into_any(),
+        ])
+    });
+
+    let win = WindowId::new(1);
+    // 使用非整数 1.5x 缩放验证物理像素向外取整边界不出现残影或接缝.
+    let vp = Viewport::new(PhysicalSize::new(360, 180), 1.5);
+    let mut engine = Engine::new();
+    engine.add_window(win, tree, vp);
+
+    let mut renderer = CpuRenderer::new();
+    assert!(renderer.capabilities().partial_damage);
+    let partial_target = renderer
+        .create_offscreen(vp.physical_size())
+        .expect("partial offscreen");
+    let full_target = renderer
+        .create_offscreen(vp.physical_size())
+        .expect("full offscreen");
+    let clear = rgb(24, 28, 36);
+
+    let verify_step = |step: &str,
+                       engine: &mut Engine,
+                       renderer: &mut CpuRenderer,
+                       expect_partial: Option<bool>| {
+        let prepared = engine
+            .prepare_frame_with_damage(win)
+            .expect("prepared frame");
+        if let Some(want_partial) = expect_partial {
+            assert_eq!(
+                prepared.damage.is_some(),
+                want_partial,
+                "step {step}: unexpected damage={:?}",
+                prepared.damage
+            );
+        }
+        sync_pending_fonts(&text_system, renderer).expect("sync fonts");
+
+        let partial_frame = Frame::new(
+            prepared.scene,
+            prepared.damage,
+            prepared.viewport.scale_factor(),
+            Some(clear),
+        );
+        let full_frame = Frame::new(
+            prepared.scene,
+            None,
+            prepared.viewport.scale_factor(),
+            Some(clear),
+        );
+        renderer
+            .render(RenderTarget::Offscreen(partial_target), &partial_frame)
+            .expect("partial render");
+        renderer
+            .render(RenderTarget::Offscreen(full_target), &full_frame)
+            .expect("full render");
+
+        let partial_img = renderer
+            .readback_rgba(partial_target)
+            .expect("partial readback");
+        let full_img = renderer.readback_rgba(full_target).expect("full readback");
+        if partial_img != full_img {
+            let mut diffs = 0usize;
+            let mut first = None;
+            for y in 0..full_img.height() {
+                for x in 0..full_img.width() {
+                    let p = partial_img.pixel(x, y);
+                    let f = full_img.pixel(x, y);
+                    if p != f {
+                        diffs += 1;
+                        if first.is_none() {
+                            first = Some((x, y, p, f));
+                        }
+                    }
+                }
+            }
+            panic!(
+                "step {step}: {diffs} pixels diverged (first={first:?}), damage={:?}",
+                prepared.damage
+            );
+        }
+    };
+
+    // Frame 1: 首帧全绘.
+    verify_step("initial", &mut engine, &mut renderer, Some(false));
+
+    // Frame 2: 无改动干净帧 (Some(&[])).
+    verify_step("clean", &mut engine, &mut renderer, Some(true));
+
+    // Frame 3: 切换左侧圆角卡片颜色并关闭外阴影 -> 验证原外阴影羽化区被完全清除.
+    rt.batch(|| {
+        accent.set(rgb(60, 140, 240));
+        shadowed.set(false);
+    });
+    engine.flush_window_with(win, &mut Vec::new(), |tree, viewport, cmds| {
+        let touched = drain_patches_until_quiescent(&rt, tree, &patches);
+        if !touched.is_empty() {
+            tree.reconcile_interaction(win, viewport, cmds);
+        }
+        touched
+    });
+    verify_step(
+        "color_and_shadow_off",
+        &mut engine,
+        &mut renderer,
+        Some(true),
+    );
+
+    // Frame 4: 卸载 badge 分支 -> 验证被卸载区域无残留.
+    rt.batch(|| show_badge.set(false));
+    engine.flush_window_with(win, &mut Vec::new(), |tree, viewport, cmds| {
+        let touched = drain_patches_until_quiescent(&rt, tree, &patches);
+        if !touched.is_empty() {
+            tree.reconcile_interaction(win, viewport, cmds);
+        }
+        touched
+    });
+    verify_step("remove_badge", &mut engine, &mut renderer, Some(true));
+
+    // Frame 5: 滚动 ScrollView -> 验证局部视口与滚动条精确重绘.
+    engine.handle_event(
+        &PlatformEvent::Scroll {
+            window: win,
+            position: Point::new(40.0, 68.0),
+            delta: ScrollDelta::Pixels { x: 0.0, y: -24.0 },
+            modifiers: Modifiers::default(),
+        },
+        &mut Vec::new(),
+    );
+    verify_step("scroll_view", &mut engine, &mut renderer, Some(true));
+}

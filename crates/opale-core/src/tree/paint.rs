@@ -1,5 +1,5 @@
 //! Retained local-space [`SceneFragment`] paint recording, pass-through fragment reuse,
-//! and sound viewport culling for [`UiTree`].
+//! sound viewport culling, and logical dirty-region damage computation for [`UiTree`].
 
 use std::sync::Arc;
 
@@ -10,6 +10,10 @@ use super::{DirtyFlags, UiTree};
 use crate::context::PaintCx;
 use crate::layout::EdgeInsets;
 use crate::{NodeId, Widget};
+
+const MAX_DAMAGE_RECTS: usize = 8;
+const DAMAGE_MERGE_GAP: f64 = 4.0;
+const FULL_DAMAGE_AREA_RATIO: f64 = 0.65;
 
 #[inline]
 fn sanitize_overflow(ov: EdgeInsets) -> EdgeInsets {
@@ -49,6 +53,11 @@ fn rects_intersect(a: Rect, b: Rect) -> bool {
 }
 
 #[inline]
+fn rects_close_or_overlap(a: Rect, b: Rect, gap: f64) -> bool {
+    a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap
+}
+
+#[inline]
 fn rect_contains_rect(outer: Rect, inner: Rect) -> bool {
     outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && outer.x1 >= inner.x1 && outer.y1 >= inner.y1
 }
@@ -62,13 +71,106 @@ fn clip_cull_rect(clip: &ClipShape) -> Option<Rect> {
     }
 }
 
+#[inline]
+fn world_visual_rect(
+    visual_bounds: Option<Rect>,
+    world_origin: Point,
+    world_clip: Option<Rect>,
+) -> Option<Rect> {
+    let local = visual_bounds?;
+    let world = shift_rect(local, Vec2::new(world_origin.x, world_origin.y));
+    let clipped = match world_clip {
+        Some(clip) => world.intersect(clip),
+        None => world,
+    };
+    (clipped.width() > 0.0 && clipped.height() > 0.0).then_some(clipped)
+}
+
+struct DamageCollector {
+    viewport: Rect,
+    viewport_area: f64,
+    rects: Vec<Rect>,
+    full: bool,
+}
+
+impl DamageCollector {
+    fn new(viewport: Rect, force_full: bool) -> Self {
+        let viewport_area = (viewport.width().max(0.0)) * (viewport.height().max(0.0));
+        Self {
+            viewport,
+            viewport_area,
+            rects: Vec::new(),
+            full: force_full || viewport_area <= 0.0,
+        }
+    }
+
+    fn push(&mut self, rect: Rect) {
+        if self.full {
+            return;
+        }
+        if !rect.x0.is_finite()
+            || !rect.y0.is_finite()
+            || !rect.x1.is_finite()
+            || !rect.y1.is_finite()
+        {
+            return;
+        }
+        let mut merged = rect.intersect(self.viewport);
+        if merged.width() <= 0.0 || merged.height() <= 0.0 {
+            return;
+        }
+
+        // 将重叠或间距不超过 DAMAGE_MERGE_GAP 的脏矩形迭代合并, 减少碎片光栅化区域.
+        loop {
+            let mut absorbed = false;
+            let mut idx = 0;
+            while idx < self.rects.len() {
+                if rects_close_or_overlap(self.rects[idx], merged, DAMAGE_MERGE_GAP) {
+                    merged = merged.union(self.rects.swap_remove(idx));
+                    absorbed = true;
+                } else {
+                    idx += 1;
+                }
+            }
+            if !absorbed {
+                break;
+            }
+        }
+
+        self.rects.push(merged);
+
+        if self.rects.len() > MAX_DAMAGE_RECTS {
+            self.full = true;
+            self.rects.clear();
+            return;
+        }
+
+        let total_area: f64 = self.rects.iter().map(|r| r.width() * r.height()).sum();
+        if total_area >= self.viewport_area * FULL_DAMAGE_AREA_RATIO {
+            self.full = true;
+            self.rects.clear();
+        }
+    }
+
+    fn push_opt(&mut self, rect: Option<Rect>) {
+        if let Some(r) = rect {
+            self.push(r);
+        }
+    }
+
+    fn finish(self) -> Option<Vec<Rect>> {
+        if self.full { None } else { Some(self.rects) }
+    }
+}
+
 impl UiTree {
     /// Whether any node in this tree requires re-recording into the root [`Scene`].
     pub fn needs_paint(&self) -> bool {
         let Some(root) = self.nodes.get(self.root) else {
             return false;
         };
-        root.cached_fragment.is_none()
+        !self.pending_damage.is_empty()
+            || root.cached_fragment.is_none()
             || root
                 .dirty
                 .intersects(DirtyFlags::PAINT | DirtyFlags::SUBTREE_PAINT | DirtyFlags::TRANSFORM)
@@ -77,12 +179,37 @@ impl UiTree {
     /// Record the tree's drawing commands into `scene`, reusing cached [`SceneFragment`]s
     /// for subtrees without `PAINT`, `SUBTREE_PAINT`, or `TRANSFORM` dirty flags.
     pub fn paint(&mut self, scene: &mut Scene) {
+        let root_size = self
+            .nodes
+            .get(self.root)
+            .map_or(kurbo::Size::ZERO, |node| node.size);
+        let _ = self.paint_with_damage(scene, Rect::from_origin_size(Point::ZERO, root_size));
+    }
+
+    /// Record the tree's drawing commands into `scene` and return coalesced logical
+    /// damage rectangles covering every visual change since the previous painted frame.
+    ///
+    /// Returns `None` when the entire viewport should be rendered (first paint or when
+    /// damaged area exceeds the partial-damage threshold), or `Some(rects)` otherwise.
+    pub fn paint_with_damage(
+        &mut self,
+        scene: &mut Scene,
+        viewport_bounds: Rect,
+    ) -> Option<Vec<Rect>> {
         self.sync_visual_bounds(self.root);
-        let (root_fragment, _) = self.paint_subtree_fragment(self.root, false, None);
+        let mut damage = DamageCollector::new(viewport_bounds, !self.has_painted_once);
+        for rect in self.pending_damage.drain(..) {
+            damage.push(rect);
+        }
+
         let root_origin = self
             .nodes
             .get(self.root)
             .map_or(Point::ZERO, |node| node.origin);
+        let (root_fragment, _) =
+            self.paint_subtree_fragment(self.root, false, None, root_origin, None, &mut damage);
+        self.has_painted_once = true;
+
         if root_origin != Point::ZERO {
             scene.push_transform(Affine::translate((root_origin.x, root_origin.y)));
             scene.include_fragment(root_fragment);
@@ -90,6 +217,8 @@ impl UiTree {
         } else {
             scene.include_fragment(root_fragment);
         }
+
+        damage.finish()
     }
 
     /// Return the cached local-space [`SceneFragment`] for `id`, if already painted.
@@ -202,6 +331,9 @@ impl UiTree {
         id: NodeId,
         ancestor_disabled: bool,
         cull_rect: Option<Rect>,
+        world_origin: Point,
+        world_clip: Option<Rect>,
+        damage: &mut DamageCollector,
     ) -> (Arc<SceneFragment>, bool) {
         let (
             local_bounds,
@@ -212,10 +344,15 @@ impl UiTree {
             visible,
             opacity,
             effective_disabled,
+            current_world_rect,
+            self_damage_needed,
         ) = {
             let Some(node) = self.nodes.get_mut(id) else {
                 return (Arc::clone(&self.empty_fragment), false);
             };
+            let current_world_rect =
+                world_visual_rect(node.visual_bounds, world_origin, world_clip);
+
             // 子树绘制缓存命中: 节点与子树均未标绘制/变换脏, 且未因视口剔除失效时直接复用局部 SceneFragment.
             let needs_paint = node
                 .dirty
@@ -223,8 +360,23 @@ impl UiTree {
             let cache_valid = !needs_paint
                 && (!node.cached_fragment_culled || node.cached_cull_rect == cull_rect);
             if cache_valid && let Some(cached) = &node.cached_fragment {
+                // 缓存命中但父布局移动了本节点世界位置 (如 Flex 兄弟增删), 必须将新旧位置都记入脏区.
+                if node.last_painted_world_rect != current_world_rect
+                    || node.last_painted_world_origin != Some(world_origin)
+                {
+                    damage.push_opt(node.last_painted_world_rect);
+                    damage.push_opt(current_world_rect);
+                    node.last_painted_world_rect = current_world_rect;
+                    node.last_painted_world_origin = Some(world_origin);
+                }
                 return (Arc::clone(cached), node.cached_fragment_culled);
             }
+
+            let self_damage_needed = node
+                .dirty
+                .intersects(DirtyFlags::PAINT | DirtyFlags::TRANSFORM)
+                || node.cached_fragment.is_none()
+                || node.last_painted_world_origin != Some(world_origin);
 
             let local_bounds = Rect::from_origin_size(Point::ZERO, node.size);
             let visible = node.widget.as_deref().is_none_or(Widget::is_visible);
@@ -256,13 +408,17 @@ impl UiTree {
                 visible,
                 opacity,
                 effective_disabled,
+                current_world_rect,
+                self_damage_needed,
             )
         };
 
-        // 不可见或组透明度为 0 时直接复用共享空片段, 仍保留已有布局占位.
+        // 不可见或组透明度为 0 时直接复用共享空片段, 若此前可见则将旧区域记入脏区以清除残留.
         if !visible || opacity <= 0.0 {
             let empty = Arc::clone(&self.empty_fragment);
             if let Some(node) = self.nodes.get_mut(id) {
+                damage.push_opt(node.last_painted_world_rect.take());
+                node.last_painted_world_origin = Some(world_origin);
                 node.widget = widget;
                 node.cached_fragment = Some(Arc::clone(&empty));
                 node.cached_fragment_culled = false;
@@ -275,6 +431,11 @@ impl UiTree {
                 );
             }
             return (empty, false);
+        }
+
+        if self_damage_needed && let Some(node) = self.nodes.get(id) {
+            damage.push_opt(node.last_painted_world_rect);
+            damage.push_opt(current_world_rect);
         }
 
         let mut local_scene = Scene::new();
@@ -290,6 +451,15 @@ impl UiTree {
 
         let own_clip_rect = clip.as_ref().and_then(clip_cull_rect);
         let child_cull_base = match (cull_rect, own_clip_rect) {
+            (Some(outer), Some(inner)) => Some(outer.intersect(inner)),
+            (Some(outer), None) => Some(outer),
+            (None, Some(inner)) => Some(inner),
+            (None, None) => None,
+        };
+        let child_world_clip = match (
+            world_clip,
+            own_clip_rect.map(|r| shift_rect(r, Vec2::new(world_origin.x, world_origin.y))),
+        ) {
             (Some(outer), Some(inner)) => Some(outer.intersect(inner)),
             (Some(outer), None) => Some(outer),
             (None, Some(inner)) => Some(inner),
@@ -315,9 +485,19 @@ impl UiTree {
             if effective_origin == Point::ZERO {
                 let (child_fragment, child_culled) = match child_cull_base {
                     Some(clip_r) if child_visual.is_none_or(|vb| !rects_intersect(vb, clip_r)) => {
+                        if let Some(child_node) = self.nodes.get_mut(child) {
+                            damage.push_opt(child_node.last_painted_world_rect.take());
+                        }
                         (Arc::clone(&self.empty_fragment), true)
                     }
-                    _ => self.paint_subtree_fragment(child, effective_disabled, child_cull_base),
+                    _ => self.paint_subtree_fragment(
+                        child,
+                        effective_disabled,
+                        child_cull_base,
+                        world_origin,
+                        child_world_clip,
+                        damage,
+                    ),
                 };
 
                 if let Some(w) = widget.as_mut() {
@@ -337,6 +517,8 @@ impl UiTree {
 
                 if let Some(node) = self.nodes.get_mut(id) {
                     node.widget = widget;
+                    node.last_painted_world_rect = current_world_rect;
+                    node.last_painted_world_origin = Some(world_origin);
                     node.cached_fragment = Some(Arc::clone(&fragment));
                     node.cached_fragment_culled = child_culled;
                     node.cached_cull_rect = if child_culled { cull_rect } else { None };
@@ -394,6 +576,9 @@ impl UiTree {
                     rects_intersect(shifted, clip_r)
                 });
                 if !visible_in_clip {
+                    if let Some(child_node) = self.nodes.get_mut(child) {
+                        damage.push_opt(child_node.last_painted_world_rect.take());
+                    }
                     any_child_culled = true;
                     continue;
                 }
@@ -402,8 +587,18 @@ impl UiTree {
             let next_cull = child_cull_base.map(|clip_r| {
                 shift_rect(clip_r, Vec2::new(-effective_origin.x, -effective_origin.y))
             });
-            let (child_fragment, child_culled) =
-                self.paint_subtree_fragment(child, effective_disabled, next_cull);
+            let child_world_origin = Point::new(
+                world_origin.x + effective_origin.x,
+                world_origin.y + effective_origin.y,
+            );
+            let (child_fragment, child_culled) = self.paint_subtree_fragment(
+                child,
+                effective_disabled,
+                next_cull,
+                child_world_origin,
+                child_world_clip,
+                damage,
+            );
             any_child_culled |= child_culled;
 
             if !child_fragment.is_empty() {
@@ -450,6 +645,8 @@ impl UiTree {
         };
         if let Some(node) = self.nodes.get_mut(id) {
             node.widget = widget;
+            node.last_painted_world_rect = current_world_rect;
+            node.last_painted_world_origin = Some(world_origin);
             node.cached_fragment = Some(Arc::clone(&fragment));
             node.cached_fragment_culled = self_was_culled;
             node.cached_cull_rect = if self_was_culled { cull_rect } else { None };

@@ -12,11 +12,12 @@ use opale_core::tree::DirtyFlags;
 use opale_core::{Engine, PatchQueue, UiTree};
 use opale_platform::event::Appearance;
 use opale_platform::{
-    Host, HostCommand, HostHandler, INITIAL_WINDOW_ID, NativeWindow, PlatformEvent, Viewport,
-    WakeHandle, WindowDescriptor, WindowId,
+    Host, HostCommand, HostHandler, INITIAL_WINDOW_ID, NativeWindow, PhysicalSize, PlatformEvent,
+    Viewport, WakeHandle, WindowDescriptor, WindowId,
 };
 use opale_reactive::ReactiveRuntime;
 use opale_render::{Frame, RenderError, RenderTarget, Renderer, SurfaceId};
+use opale_scene::Color;
 use opale_text::TextSystem;
 
 use opale_view::mount::{
@@ -67,6 +68,14 @@ pub fn sync_pending_fonts<R: Renderer + ?Sized>(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RenderedFrameState {
+    scene_revision: u64,
+    physical_size: PhysicalSize,
+    scale_factor_bits: u64,
+    clear: Option<Color>,
+}
+
 struct AppRunner<R> {
     runtime: ReactiveRuntime,
     async_rt: AsyncRuntime,
@@ -77,6 +86,7 @@ struct AppRunner<R> {
     engine: Engine,
     renderer: R,
     surfaces: HashMap<WindowId, SurfaceId>,
+    rendered_states: HashMap<WindowId, RenderedFrameState>,
     transparent_window: bool,
 }
 
@@ -101,6 +111,7 @@ impl<R> AppRunner<R> {
             engine: Engine::new(),
             renderer,
             surfaces: HashMap::new(),
+            rendered_states: HashMap::new(),
             transparent_window: false,
         }
     }
@@ -116,6 +127,7 @@ impl<R> AppRunner<R> {
             engine: self.engine,
             renderer,
             surfaces: HashMap::new(),
+            rendered_states: HashMap::new(),
             transparent_window: self.transparent_window,
         }
     }
@@ -169,6 +181,9 @@ impl<R: Renderer> AppRunner<R> {
         if self.surfaces.capacity() > self.surfaces.len().saturating_mul(2).max(8) {
             self.surfaces.shrink_to_fit();
         }
+        if self.rendered_states.capacity() > self.rendered_states.len().saturating_mul(2).max(8) {
+            self.rendered_states.shrink_to_fit();
+        }
     }
 }
 
@@ -193,6 +208,7 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
         if let Some(previous) = self.surfaces.remove(&window_id) {
             self.renderer.destroy_surface(previous);
         }
+        self.rendered_states.remove(&window_id);
         let surface_id = self
             .renderer
             .create_surface(window, viewport.physical_size())?;
@@ -202,6 +218,7 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
     }
 
     fn on_window_surface_destroyed(&mut self, window_id: WindowId) {
+        self.rendered_states.remove(&window_id);
         if let Some(surface) = self.surfaces.remove(&window_id) {
             self.renderer.destroy_surface(surface);
         }
@@ -225,6 +242,7 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
 
         if let PlatformEvent::WindowClosed { window } = &event {
             self.window_patches.remove(window);
+            self.rendered_states.remove(window);
         }
 
         // 将单次输入事件的全部信号写入自动合并在一次 batch flush 内.
@@ -256,7 +274,7 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
         let Some(&surface) = self.surfaces.get(&window_id) else {
             return Ok(());
         };
-        let Some((scene, viewport)) = self.engine.prepare_frame(window_id) else {
+        let Some(prepared) = self.engine.prepare_frame_with_damage(window_id) else {
             return Ok(());
         };
         // 按需将本帧排版首次命中的字体上传到渲染器, 再提交渲染.
@@ -264,9 +282,41 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
         sync_pending_fonts(&self.text, &mut self.renderer)?;
 
         let clear = (!self.transparent_window).then(|| self.theme_controller.backdrop_color());
-        let frame = Frame::new(scene, None, viewport.scale_factor(), clear);
+        let current_state = RenderedFrameState {
+            scene_revision: prepared.scene.revision(),
+            physical_size: prepared.viewport.physical_size(),
+            scale_factor_bits: prepared.viewport.scale_factor().to_bits(),
+            clear,
+        };
+        let previous = self.rendered_states.get(&window_id).copied();
+
+        // 干净帧短路: 场景版本、物理尺寸、缩放比与清屏色均未变化且无脏区时跳过重光栅化, 仅重新提交已有表面.
+        if previous == Some(current_state) && prepared.damage == Some(&[]) {
+            self.renderer.present(surface)?;
+            return Ok(());
+        }
+
+        let effective_damage = match previous {
+            Some(prev)
+                if prev.physical_size == current_state.physical_size
+                    && prev.scale_factor_bits == current_state.scale_factor_bits
+                    && prev.clear == current_state.clear =>
+            {
+                prepared.damage
+            }
+            // 首次绘制、表面重建、尺寸/DPI 变更或清屏底色切换时强制全屏重绘.
+            _ => None,
+        };
+
+        let frame = Frame::new(
+            prepared.scene,
+            effective_damage,
+            prepared.viewport.scale_factor(),
+            clear,
+        );
         self.renderer
             .render(RenderTarget::Window(surface), &frame)?;
+        self.rendered_states.insert(window_id, current_state);
         self.renderer.present(surface)?;
 
         Ok(())

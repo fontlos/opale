@@ -29,6 +29,7 @@ struct RenderCounters {
     frames_presented: AtomicUsize,
     last_scene_ops: AtomicUsize,
     last_clear: RefCell<Option<Color>>,
+    damage_log: RefCell<Vec<Option<Vec<opale::geometry::Rect>>>>,
 }
 
 struct RecordingRenderer(Rc<RenderCounters>);
@@ -88,6 +89,10 @@ impl Renderer for RecordingRenderer {
             .last_scene_ops
             .store(frame.scene.ops().len(), Ordering::SeqCst);
         *self.0.last_clear.borrow_mut() = frame.clear;
+        self.0
+            .damage_log
+            .borrow_mut()
+            .push(frame.damage.map(<[opale::geometry::Rect]>::to_vec));
         Ok(())
     }
 
@@ -228,4 +233,112 @@ fn pluggable_host_renderer_and_text_system() {
         .run(|| label("Custom Text Backend"))
         .unwrap();
     assert!(text_layouts.load(Ordering::SeqCst) >= 1);
+}
+
+// 验证 App 对干净帧短路重光栅化、单控件更新下发局部脏区、主题底色变更时强制全屏重绘.
+#[test]
+fn app_skips_clean_redraw_and_forwards_damage() {
+    use opale::geometry::Point;
+    use opale::style::ThemeMode;
+    use opale_platform::event::{
+        Appearance, Modifiers, PointerButton, PointerId, PointerType, SystemTheme,
+    };
+
+    struct DamageHost;
+
+    impl Host for DamageHost {
+        fn run<H: HostHandler>(
+            self,
+            _initial_window: WindowDescriptor,
+            mut handler: H,
+        ) -> Result<(), Box<dyn Error>> {
+            let vp = Viewport::new(PhysicalSize::new(400, 200), 1.0);
+            let win: Arc<dyn NativeWindow> = Arc::new(HeadlessWindow);
+            handler.on_window_surface_created(INITIAL_WINDOW_ID, win, vp)?;
+            let mut commands = Vec::new();
+            handler.on_event(
+                PlatformEvent::WindowCreated {
+                    window: INITIAL_WINDOW_ID,
+                    viewport: vp,
+                },
+                &mut commands,
+            )?;
+
+            // 第 1 次重绘: 首帧全绘 (damage = None).
+            handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+            // 第 2 次重绘: 无任何状态变更 -> 短路跳过 render(), 仅 present().
+            handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+
+            // 点击左上角 40x40 按钮触发局部背景色变化.
+            let down = PlatformEvent::PointerDown {
+                window: INITIAL_WINDOW_ID,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(20.0, 20.0),
+                modifiers: Modifiers::default(),
+            };
+            let up = PlatformEvent::PointerUp {
+                window: INITIAL_WINDOW_ID,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(20.0, 20.0),
+                modifiers: Modifiers::default(),
+            };
+            handler.on_event(down, &mut commands)?;
+            handler.on_event(up, &mut commands)?;
+            // 第 3 次重绘: 仅局部脏区 (<= 40x40).
+            handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+
+            // 系统主题切换改变清屏底色 -> 第 4 次重绘必须强制全屏 (damage = None).
+            handler.on_event(
+                PlatformEvent::ThemeChanged(SystemTheme {
+                    appearance: Appearance::Light,
+                    ..SystemTheme::default()
+                }),
+                &mut commands,
+            )?;
+            handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+            handler.on_window_surface_destroyed(INITIAL_WINDOW_ID);
+            Ok(())
+        }
+    }
+
+    let counters = Rc::new(RenderCounters::default());
+    App::with_backend(DamageHost, RecordingRenderer(Rc::clone(&counters)))
+        .with_theme_mode(ThemeMode::System)
+        .run(|| {
+            let mut active = create_signal(false);
+            container().align(opale::layout::Alignment::TOP_LEFT).child(
+                container()
+                    .size(40.0, 40.0)
+                    .background(move || {
+                        if active.get() {
+                            Color::WHITE
+                        } else {
+                            Color::BLACK
+                        }
+                    })
+                    .on_click(move || active.update(|v| *v = !*v)),
+            )
+        })
+        .unwrap();
+
+    // 4 次 on_redraw 中第 2 次完全干净被短路 -> render 仅 3 次, present 4 次.
+    assert_eq!(counters.frames_rendered.load(Ordering::SeqCst), 3);
+    assert_eq!(counters.frames_presented.load(Ordering::SeqCst), 4);
+
+    let log = counters.damage_log.borrow();
+    assert_eq!(log.len(), 3);
+    assert!(log[0].is_none(), "initial frame must be full damage");
+    let partial = log[1]
+        .as_ref()
+        .expect("single button click must produce partial damage");
+    assert_eq!(partial.len(), 1);
+    assert!(partial[0].width() <= 40.0 && partial[0].height() <= 40.0);
+    assert!(
+        log[2].is_none(),
+        "clear color change on theme swap must force full damage"
+    );
 }

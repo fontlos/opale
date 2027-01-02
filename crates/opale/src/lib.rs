@@ -123,7 +123,9 @@ pub mod engine {
     pub use crate::app::{DefaultTextSystem, sync_pending_fonts};
     pub use opale_async::AsyncRuntime;
     pub use opale_core::layout::BoxConstraints;
-    pub use opale_core::{Engine, NodeId, PatchQueue, UiTree, Widget, patch, tree, widget};
+    pub use opale_core::{
+        Engine, NodeId, PatchQueue, PreparedFrame, UiTree, Widget, patch, tree, widget,
+    };
     pub use opale_platform::{HostCommand, PlatformEvent};
     pub use opale_scene::{Scene, SceneFragment};
     pub use opale_text::{

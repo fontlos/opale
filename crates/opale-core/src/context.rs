@@ -59,6 +59,14 @@ impl<'a> LayoutCx<'a> {
         self.tree.node_flex_factor(child)
     }
 
+    /// Mark the widget currently being laid out dirty for [`DirtyFlags::PAINT`].
+    ///
+    /// Useful for containers whose own visual chrome or overlay (such as scrollbars)
+    /// depends on child layout measurements even when the container's outer size is unchanged.
+    pub fn mark_paint_dirty(&mut self) {
+        self.tree.mark_dirty(self.node_id, DirtyFlags::PAINT);
+    }
+
     /// Lay out a child under `bc`, returning its cached size in O(1) if clean and unchanged.
     pub fn layout_child(&mut self, child: NodeId, bc: BoxConstraints) -> Size {
         self.tree.layout_node(child, bc, self.viewport)
