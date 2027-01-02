@@ -28,7 +28,7 @@ pub use control_flow::{Match, Show, match_view, show};
 pub use ext::ViewExt;
 pub use for_each::{ForEach, for_each};
 pub use label::{Label, label};
-pub use layout::{Flex, FlexLayout, Stack, column, row, spacer, stack};
+pub use layout::{Flex, FlexLayout, Stack, Wrap, column, row, spacer, stack, wrap};
 pub use scroll_view::{ScrollAxis, ScrollView, scroll_view};
 pub use slider::{Slider, slider};
 pub use styled::{Interactive, Styled};

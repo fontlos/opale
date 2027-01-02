@@ -17,6 +17,7 @@ members = [
     "examples/async_demo",
     "examples/counter",
     "examples/empty",
+    "examples/gallery",
     "examples/todo",
 ]
 resolver = "3"

@@ -3,7 +3,7 @@
 
 use std::ops::{Index, IndexMut};
 
-use opale_scene::{BoxShadow, Color};
+use opale_scene::{BoxShadow, Brush, Color, Gradient, Point, Rect};
 use opale_text::{FontFamily, FontWeight, LineHeight, TextStyle};
 
 /// Unified interaction state shared across themed Opale controls.
@@ -192,6 +192,104 @@ impl From<Color> for ColorSpec {
 impl From<ColorToken> for ColorSpec {
     fn from(token: ColorToken) -> Self {
         Self::Token(token)
+    }
+}
+
+/// Bounds-relative linear gradient supporting both literal [`Color`] and themed [`ColorToken`] stops.
+///
+/// Start and end coordinates are normalized in `0.0..=1.0` box space so the gradient
+/// automatically adapts to any laid-out size and hot-swaps colors on dark/light theme changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinearGradient {
+    /// Normalized start point in `0.0..=1.0` box coordinates.
+    pub start: (f64, f64),
+    /// Normalized end point in `0.0..=1.0` box coordinates.
+    pub end: (f64, f64),
+    /// Ordered `(offset, color)` stops with offsets in `0.0..=1.0`.
+    pub stops: Vec<(f32, ColorSpec)>,
+}
+
+impl LinearGradient {
+    /// Create a linear gradient between normalized box coordinates `start` and `end`.
+    pub fn new(start: (f64, f64), end: (f64, f64), stops: Vec<(f32, ColorSpec)>) -> Self {
+        Self { start, end, stops }
+    }
+
+    /// Create a left-to-right linear gradient between two colors or semantic tokens.
+    pub fn horizontal(start_color: impl Into<ColorSpec>, end_color: impl Into<ColorSpec>) -> Self {
+        Self::new(
+            (0.0, 0.5),
+            (1.0, 0.5),
+            vec![(0.0, start_color.into()), (1.0, end_color.into())],
+        )
+    }
+
+    /// Create a top-to-bottom linear gradient between two colors or semantic tokens.
+    pub fn vertical(start_color: impl Into<ColorSpec>, end_color: impl Into<ColorSpec>) -> Self {
+        Self::new(
+            (0.5, 0.0),
+            (0.5, 1.0),
+            vec![(0.0, start_color.into()), (1.0, end_color.into())],
+        )
+    }
+
+    /// Create a top-left to bottom-right diagonal linear gradient.
+    pub fn diagonal(start_color: impl Into<ColorSpec>, end_color: impl Into<ColorSpec>) -> Self {
+        Self::new(
+            (0.0, 0.0),
+            (1.0, 1.0),
+            vec![(0.0, start_color.into()), (1.0, end_color.into())],
+        )
+    }
+
+    /// Append an additional color stop at `offset` (`0.0..=1.0`) and keep stops sorted.
+    pub fn with_stop(mut self, offset: f32, color: impl Into<ColorSpec>) -> Self {
+        let clamped = if offset.is_finite() {
+            offset.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.stops.push((clamped, color.into()));
+        self.stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self
+    }
+
+    /// Whether any stop depends on the active [`Theme`](crate::Theme).
+    pub fn is_themed(&self) -> bool {
+        self.stops.iter().any(|(_, spec)| spec.is_themed())
+    }
+
+    /// Resolve this gradient against `bounds` and `colors` into a concrete [`Brush`].
+    pub fn resolve(&self, bounds: Rect, colors: Option<&ThemeColors>) -> Brush {
+        let p0 = Point::new(
+            bounds.x0 + bounds.width() * self.start.0,
+            bounds.y0 + bounds.height() * self.start.1,
+        );
+        let p1 = Point::new(
+            bounds.x0 + bounds.width() * self.end.0,
+            bounds.y0 + bounds.height() * self.end.1,
+        );
+        let resolved: Vec<(f32, Color)> = self
+            .stops
+            .iter()
+            .filter_map(|(offset, spec)| {
+                let color = match (spec, colors) {
+                    (ColorSpec::Fixed(c), _) => *c,
+                    (spec, Some(palette)) => spec.resolve(palette),
+                    (_, None) => return None,
+                };
+                let off = if offset.is_finite() {
+                    offset.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                Some((off, color))
+            })
+            .collect();
+        if resolved.is_empty() {
+            return Brush::Solid(Color::TRANSPARENT);
+        }
+        Brush::Gradient(Gradient::new_linear(p0, p1).with_stops(resolved.as_slice()))
     }
 }
 

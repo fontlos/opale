@@ -3148,3 +3148,75 @@ fn text_area_supports_multiline_enter_vertical_nav_home_end_scroll_and_selection
     });
     assert_eq!(rt.enter(|| value.get_untracked()), ">BBBB\nCCCC\nDDDD");
 }
+
+#[test]
+fn wrap_rounded_radii_and_themed_gradient_work_with_paint_only_theme_swap() {
+    use opale_scene::{Brush, DrawOp, RoundedRectRadii, Scene};
+    use opale_theme::{ColorToken, LinearGradient};
+
+    use crate::theme::use_theme_controller;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+
+    let mut tree = mount_root_view(&rt, &patches, || {
+        column()
+            .width(100.0)
+            .child(
+                wrap()
+                    .spacing(10.0)
+                    .child(container().size(45.0, 20.0))
+                    .child(container().size(45.0, 20.0))
+                    .child(container().size(45.0, 20.0)),
+            )
+            .child(
+                container()
+                    .size(80.0, 30.0)
+                    .rounded_radii(RoundedRectRadii::new(12.0, 4.0, 8.0, 0.0))
+                    .gradient(LinearGradient::horizontal(
+                        ColorToken::Primary,
+                        ColorToken::Success,
+                    ))
+                    .clip_rounded_radii(RoundedRectRadii::new(12.0, 4.0, 8.0, 0.0)),
+            )
+    });
+
+    let v = Viewport::new(PhysicalSize::new(100, 120), 1.0);
+    tree.layout(v);
+
+    // 验证 Wrap 第三个子项折行到第二行 (y = 30.0).
+    let col_box = tree.children(tree.root_id()).expect("root")[0];
+    let col_id = tree.children(col_box).expect("box")[0];
+    let wrap_id = tree.children(col_id).expect("col")[0];
+    let wrap_kids = tree.children(wrap_id).expect("wrap");
+    assert_eq!(wrap_kids.len(), 3);
+    assert_eq!(tree.rect(wrap_kids[0]).expect("k0").y0, 0.0);
+    assert_eq!(tree.rect(wrap_kids[2]).expect("k2").y0, 30.0);
+
+    // 验证 Gradient 产生 Brush::Gradient, 且主题热切仅标 PAINT.
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    let mut found_gradient = false;
+    let mut stack = vec![scene.as_fragment().clone()];
+    while let Some(frag) = stack.pop() {
+        for op in frag.ops() {
+            match op {
+                DrawOp::FillRoundedRect {
+                    brush: Brush::Gradient(_),
+                    ..
+                } => found_gradient = true,
+                DrawOp::IncludeFragment { fragment, .. } => stack.push((**fragment).clone()),
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        found_gradient,
+        "expected FillRoundedRect with Brush::Gradient"
+    );
+
+    rt.batch(|| use_theme_controller().toggle());
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+}

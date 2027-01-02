@@ -24,5 +24,5 @@ pub use kurbo::{
 };
 pub use layer::{BoxShadow, ClipShape, Layer};
 pub use op::DrawOp;
-pub use peniko::{BlendMode, Brush, Fill};
+pub use peniko::{BlendMode, Brush, ColorStop, Fill, Gradient};
 pub use scene::{Scene, SceneFragment};

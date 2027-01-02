@@ -16,8 +16,10 @@ use opale_core::widget::{EventCx, LayoutCx, PaintCx, Widget};
 use opale_platform::command::CursorIcon;
 use opale_platform::event::PointerButton;
 use opale_reactive::untracked;
-use opale_scene::{BoxShadow, Color, Point, Rect, RoundedRect, Scene, Size};
-use opale_theme::{ColorSpec, ShadowSpec};
+use opale_scene::{
+    BoxShadow, Brush, Color, Point, Rect, RoundedRect, RoundedRectRadii, Scene, Size,
+};
+use opale_theme::{ColorSpec, LinearGradient, ShadowSpec};
 
 use crate::mount::MountCx;
 use crate::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
@@ -25,17 +27,33 @@ use crate::theme::{ThemeStore, use_theme_store};
 
 type PropBinder = Box<dyn FnOnce(NodeId, &MountCx<'_>)>;
 
-#[derive(Default)]
 struct BoxVisual {
     background: Option<ColorSpec>,
-    rounded: f64,
+    gradient: Option<LinearGradient>,
+    rounded: RoundedRectRadii,
     border: Option<(f64, ColorSpec)>,
     shadow: Option<ShadowSpec>,
+}
+
+impl Default for BoxVisual {
+    fn default() -> Self {
+        Self {
+            background: None,
+            gradient: None,
+            rounded: RoundedRectRadii::from_single_radius(0.0),
+            border: None,
+            shadow: None,
+        }
+    }
 }
 
 impl BoxVisual {
     fn uses_theme(&self) -> bool {
         self.background.is_some_and(ColorSpec::is_themed)
+            || self
+                .gradient
+                .as_ref()
+                .is_some_and(LinearGradient::is_themed)
             || self.border.is_some_and(|(_, c)| c.is_themed())
             || self.shadow.is_some_and(ShadowSpec::is_themed)
     }
@@ -166,37 +184,47 @@ impl Widget for BoxWidget {
 
     fn paint(&mut self, cx: &mut PaintCx<'_>) {
         let bounds = cx.bounds();
-        let (shadow, background, border) = if self.visual.uses_theme()
+        let (shadow, fill_brush, border) = if self.visual.uses_theme()
             && let Some(store) = &self.theme
         {
             store.with(|t| {
                 let shadow = self.visual.shadow.and_then(|s| s.resolve(&t.shadows));
-                let bg = self.visual.background.map(|c| c.resolve(&t.colors));
+                let fill = if let Some(grad) = &self.visual.gradient {
+                    Some(grad.resolve(bounds, Some(&t.colors)))
+                } else {
+                    self.visual
+                        .background
+                        .map(|c| Brush::Solid(c.resolve(&t.colors)))
+                };
                 let border = self.visual.border.map(|(w, c)| (w, c.resolve(&t.colors)));
-                (shadow, bg, border)
+                (shadow, fill, border)
             })
         } else {
             let shadow = self.visual.shadow.and_then(|s| match s {
                 ShadowSpec::Fixed(bs) => Some(bs),
                 ShadowSpec::Token(_) => None,
             });
-            let bg = self.visual.background.and_then(|c| match c {
-                ColorSpec::Fixed(color) => Some(color),
-                ColorSpec::Token(_) | ColorSpec::TokenAlpha(_, _) => None,
-            });
+            let fill = if let Some(grad) = &self.visual.gradient {
+                Some(grad.resolve(bounds, None))
+            } else {
+                self.visual.background.and_then(|c| match c {
+                    ColorSpec::Fixed(color) => Some(Brush::Solid(color)),
+                    ColorSpec::Token(_) | ColorSpec::TokenAlpha(_, _) => None,
+                })
+            };
             let border = self.visual.border.and_then(|(w, c)| match c {
                 ColorSpec::Fixed(color) => Some((w, color)),
                 ColorSpec::Token(_) | ColorSpec::TokenAlpha(_, _) => None,
             });
-            (shadow, bg, border)
+            (shadow, fill, border)
         };
 
-        paint_rounded_box(
+        paint_rounded_box_radii(
             cx.scene(),
             bounds,
             self.visual.rounded,
             shadow,
-            background,
+            fill_brush,
             border,
         );
     }
@@ -208,8 +236,10 @@ impl Widget for BoxWidget {
                 || i.on_press.is_some()
                 || i.cursor.is_some()
         });
-        let interactive =
-            has_interaction || self.visual.background.is_some() || self.visual.border.is_some();
+        let interactive = has_interaction
+            || self.visual.background.is_some()
+            || self.visual.gradient.is_some()
+            || self.visual.border.is_some();
         interactive && bounds.contains(point)
     }
 
@@ -352,22 +382,72 @@ impl BoxStyle {
         }
     }
 
+    pub(crate) fn set_gradient(&mut self, gradient: impl IntoProp<LinearGradient>) {
+        self.styled = true;
+        match gradient.into_prop() {
+            Prop::Static(grad) => {
+                self.needs_theme |= grad.is_themed();
+                self.visual.gradient = Some(grad);
+            }
+            Prop::Reactive(getter) => {
+                self.needs_theme = true;
+                let initial = untracked(&getter);
+                self.visual.gradient = Some(initial.clone());
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_paint_with_initial::<BoxWidget, LinearGradient>(
+                        node,
+                        initial,
+                        getter,
+                        |w, g| {
+                            w.visual.gradient = Some(g);
+                        },
+                    );
+                }));
+            }
+        }
+    }
+
     pub(crate) fn set_rounded(&mut self, radius: impl IntoProp<f64>) {
         match radius.into_prop() {
             Prop::Static(r) => {
                 let r = sanitize_non_negative(r);
-                self.visual.rounded = r;
+                self.visual.rounded = RoundedRectRadii::from_single_radius(r);
                 self.styled |= r > 0.0;
             }
             Prop::Reactive(getter) => {
                 self.styled = true;
                 let initial = sanitize_non_negative(untracked(&getter));
-                self.visual.rounded = initial;
+                self.visual.rounded = RoundedRectRadii::from_single_radius(initial);
                 self.binders.push(Box::new(move |node, cx| {
                     cx.bind_paint_with_initial::<BoxWidget, f64>(
                         node,
                         initial,
                         move || sanitize_non_negative(getter()),
+                        |w, r| {
+                            w.visual.rounded = RoundedRectRadii::from_single_radius(r);
+                        },
+                    );
+                }));
+            }
+        }
+    }
+
+    pub(crate) fn set_rounded_radii(&mut self, radii: impl IntoProp<RoundedRectRadii>) {
+        match radii.into_prop() {
+            Prop::Static(r) => {
+                let r = sanitize_radii(r);
+                self.visual.rounded = r;
+                self.styled |= !is_sharp_radii(r);
+            }
+            Prop::Reactive(getter) => {
+                self.styled = true;
+                let initial = sanitize_radii(untracked(&getter));
+                self.visual.rounded = initial;
+                self.binders.push(Box::new(move |node, cx| {
+                    cx.bind_paint_with_initial::<BoxWidget, RoundedRectRadii>(
+                        node,
+                        initial,
+                        move || sanitize_radii(getter()),
                         |w, r| {
                             w.visual.rounded = r;
                         },
@@ -655,9 +735,25 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Set a static or reactive corner radius in logical pixels (reactive updates only `PAINT`).
+    /// Set a static or reactive bounds-relative [`LinearGradient`] background fill.
+    ///
+    /// Gradient stops may reference [`ColorToken`](opale_theme::ColorToken) values and
+    /// hot-swap automatically on theme changes; reactive updates invalidate only `PAINT`.
+    fn gradient(mut self, gradient: impl IntoProp<LinearGradient>) -> Self {
+        self.box_style_mut().set_gradient(gradient);
+        self
+    }
+
+    /// Set a static or reactive uniform corner radius in logical pixels (reactive updates only `PAINT`).
     fn rounded(mut self, radius: impl IntoProp<f64>) -> Self {
         self.box_style_mut().set_rounded(radius);
+        self
+    }
+
+    /// Set static or reactive independent corner radii (`top_left`, `top_right`,
+    /// `bottom_right`, `bottom_left`) in logical pixels (reactive updates only `PAINT`).
+    fn rounded_radii(mut self, radii: impl IntoProp<RoundedRectRadii>) -> Self {
+        self.box_style_mut().set_rounded_radii(radii);
         self
     }
 
@@ -794,17 +890,36 @@ pub(super) fn paint_rounded_box(
     background: Option<Color>,
     border: Option<(f64, Color)>,
 ) {
-    let rrect = RoundedRect::new(bounds.x0, bounds.y0, bounds.x1, bounds.y1, rounded);
+    paint_rounded_box_radii(
+        scene,
+        bounds,
+        RoundedRectRadii::from_single_radius(rounded),
+        shadow,
+        background.map(Brush::Solid),
+        border,
+    );
+}
+
+// 支持四角独立圆角与任意 Brush (含渐变) 的盒子绘制.
+pub(super) fn paint_rounded_box_radii(
+    scene: &mut Scene,
+    bounds: Rect,
+    radii: RoundedRectRadii,
+    shadow: Option<BoxShadow>,
+    fill: Option<Brush>,
+    border: Option<(f64, Color)>,
+) {
+    let rrect = RoundedRect::from_rect(bounds, radii);
 
     if let Some(shadow) = shadow {
         scene.box_shadow(rrect, shadow);
     }
 
-    if let Some(bg) = background {
-        if rounded > 0.0 {
-            scene.fill_rounded_rect(rrect, bg);
+    if let Some(brush) = fill {
+        if !is_sharp_radii(radii) {
+            scene.fill_rounded_rect(rrect, brush);
         } else {
-            scene.fill_rect(bounds, bg);
+            scene.fill_rect(bounds, brush);
         }
     }
 
@@ -819,9 +934,31 @@ pub(super) fn paint_rounded_box(
             (bounds.x1 - half).max(bounds.x0 + half),
             (bounds.y1 - half).max(bounds.y0 + half),
         );
-        let stroke_rrect = RoundedRect::from_rect(inset, (rounded - half).max(0.0));
+        let stroke_radii = RoundedRectRadii::new(
+            (radii.top_left - half).max(0.0),
+            (radii.top_right - half).max(0.0),
+            (radii.bottom_right - half).max(0.0),
+            (radii.bottom_left - half).max(0.0),
+        );
+        let stroke_rrect = RoundedRect::from_rect(inset, stroke_radii);
         scene.stroke_rounded_rect(stroke_rrect, width, color);
     }
+}
+
+fn sanitize_radii(radii: RoundedRectRadii) -> RoundedRectRadii {
+    RoundedRectRadii::new(
+        sanitize_non_negative(radii.top_left),
+        sanitize_non_negative(radii.top_right),
+        sanitize_non_negative(radii.bottom_right),
+        sanitize_non_negative(radii.bottom_left),
+    )
+}
+
+fn is_sharp_radii(radii: RoundedRectRadii) -> bool {
+    radii.top_left == 0.0
+        && radii.top_right == 0.0
+        && radii.bottom_right == 0.0
+        && radii.bottom_left == 0.0
 }
 
 /// Sanitize a finite non-negative logical dimension (non-finite or negative clamps to `0.0`).

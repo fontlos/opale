@@ -3,8 +3,8 @@
 
 use opale_core::layout::EdgeInsets;
 use opale_reactive::{Memo, ReadSignal, Signal};
-use opale_scene::{BoxShadow, Color};
-use opale_theme::{ColorSpec, ColorToken, Elevation, ShadowSpec, Theme};
+use opale_scene::{BoxShadow, Color, RoundedRectRadii};
+use opale_theme::{ColorSpec, ColorToken, Elevation, LinearGradient, ShadowSpec, Theme};
 
 /// A property value that is either fixed at mount time or driven by a reactive getter.
 ///
@@ -69,8 +69,20 @@ macro_rules! impl_static_prop {
 }
 
 impl_static_prop!(
-    Color, ColorToken, ColorSpec, BoxShadow, Elevation, ShadowSpec, f64, f32, bool, EdgeInsets,
-    String, Theme
+    Color,
+    ColorToken,
+    ColorSpec,
+    LinearGradient,
+    BoxShadow,
+    Elevation,
+    ShadowSpec,
+    RoundedRectRadii,
+    f64,
+    f32,
+    bool,
+    EdgeInsets,
+    String,
+    Theme
 );
 
 impl IntoProp<String> for &'static str {

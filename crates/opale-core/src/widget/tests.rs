@@ -266,3 +266,26 @@ fn remove_subtree_frees_descendants_and_dirties_parent() {
             .contains(DirtyFlags::LAYOUT | DirtyFlags::PAINT)
     );
 }
+
+#[test]
+fn wrap_flows_items_across_runs_with_gaps_and_cross_alignment() {
+    let mut tree = UiTree::new(Wrap::new().gap(10.0).run_gap(8.0).align(AlignItems::Center));
+    let root = tree.root_id();
+    // 容器宽 100px: [40x20, 40x30] -> 总宽 90px (第一行高 30px), [50x16] 换行到 y=38.
+    let a = tree
+        .add_child(root, Rectangle::new(Color::WHITE).size(40.0, 20.0))
+        .expect("root exists");
+    let b = tree
+        .add_child(root, Rectangle::new(Color::WHITE).size(40.0, 30.0))
+        .expect("root exists");
+    let c = tree
+        .add_child(root, Rectangle::new(Color::WHITE).size(50.0, 16.0))
+        .expect("root exists");
+
+    tree.layout(viewport(100, 100));
+
+    // AlignItems::Center 使 a 在 30px 行高内垂直居中 (y = 5.0).
+    assert_eq!(tree.rect(a), Some(Rect::new(0.0, 5.0, 40.0, 25.0)));
+    assert_eq!(tree.rect(b), Some(Rect::new(50.0, 0.0, 90.0, 30.0)));
+    assert_eq!(tree.rect(c), Some(Rect::new(0.0, 38.0, 50.0, 54.0)));
+}

@@ -787,3 +787,49 @@ fn headless_text_area_renders_multiline_glyphs_and_overflow_scrollbar() {
         "expected overflow vertical scrollbar in TextArea, found {bar_pixels} pixels"
     );
 }
+
+#[test]
+fn headless_linear_gradient_and_independent_rounded_radii_render_offscreen() {
+    use opale::geometry::RoundedRectRadii;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+
+    // 80x40 盒子: 仅左上角圆角 18px (其余三角直角 0px), 水平红->蓝线性渐变.
+    let tree = mount_root_view(&rt, &patches, || {
+        container()
+            .size(80.0, 40.0)
+            .rounded_radii(RoundedRectRadii::new(18.0, 0.0, 0.0, 0.0))
+            .gradient(LinearGradient::horizontal(
+                Color::from_rgb8(255, 0, 0),
+                Color::from_rgb8(0, 0, 255),
+            ))
+    });
+
+    let win = WindowId::new(1);
+    let mut engine = Engine::new();
+    engine.add_window(win, tree, Viewport::new(PhysicalSize::new(80, 40), 1.0));
+
+    let mut renderer = CpuRenderer::new();
+    let target = renderer
+        .create_offscreen(PhysicalSize::new(80, 40))
+        .unwrap();
+
+    let img = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+
+    // 左上角 (1, 1) 被 18px 圆角裁空露出黑色底, 右上角 (78, 1) 保持直角呈蓝色.
+    assert_eq!(img.pixel(1, 1), Some([0, 0, 0, 255]));
+    let top_right = img.pixel(78, 1).unwrap();
+    assert!(
+        top_right[2] > 200 && top_right[0] < 40,
+        "expected sharp blue top-right corner, got {top_right:?}"
+    );
+
+    // 水平渐变中段: 左侧偏红, 中间红蓝混合, 右侧偏蓝.
+    let left = img.pixel(4, 20).unwrap();
+    let mid = img.pixel(40, 20).unwrap();
+    let right = img.pixel(76, 20).unwrap();
+    assert!(left[0] > 200 && left[2] < 40, "left={left:?}");
+    assert!(mid[0] > 80 && mid[2] > 80, "mid={mid:?}");
+    assert!(right[2] > 200 && right[0] < 40, "right={right:?}");
+}

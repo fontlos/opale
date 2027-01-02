@@ -37,8 +37,8 @@ pub mod view {
     pub use opale_view::views::{
         Button, ButtonVariant, Checkbox, Container, Flex, FlexLayout, ForEach, Interactive, Label,
         Match, ScrollAxis, ScrollView, Show, Slider, Stack, Styled, Switch, TextArea, TextInput,
-        ViewExt, button, checkbox, column, container, for_each, label, match_view, row,
-        scroll_view, show, slider, spacer, stack, switch, text_area, text_input,
+        ViewExt, Wrap, button, checkbox, column, container, for_each, label, match_view, row,
+        scroll_view, show, slider, spacer, stack, switch, text_area, text_input, wrap,
     };
 }
 
@@ -64,10 +64,10 @@ pub mod style {
     pub use opale_theme::{
         ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
         CheckboxSizeStyle, CheckboxTheme, ColorSpec, ColorToken, ComponentThemes, ControlSize,
-        ControlState, Elevation, ScrollbarTheme, ShadowSpec, SliderSizeStyle, SliderTheme,
-        SwitchSizeStyle, SwitchTheme, TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle,
-        Theme, ThemeColors, ThemeDiff, ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode,
-        ThemeRadii, ThemeShadows, ThemeSpacing, ThemeTypography,
+        ControlState, Elevation, LinearGradient, ScrollbarTheme, ShadowSpec, SliderSizeStyle,
+        SliderTheme, SwitchSizeStyle, SwitchTheme, TextInputSizeStyle, TextInputTheme, TextRole,
+        TextRoleStyle, Theme, ThemeColors, ThemeDiff, ThemeExtension, ThemeExtensions,
+        ThemeMetrics, ThemeMode, ThemeRadii, ThemeShadows, ThemeSpacing, ThemeTypography,
     };
     pub use opale_view::theme::{
         ThemeController, theme_override, theme_provider, use_disabled, use_theme,
@@ -77,7 +77,7 @@ pub mod style {
 
 /// 2D logical-pixel geometry primitives.
 pub mod geometry {
-    pub use opale_scene::{Point, Rect, Size, Vec2};
+    pub use opale_scene::{Point, Rect, RoundedRectRadii, Size, Vec2};
 }
 
 /// Input events, pointer/keyboard descriptors, modifiers, and IME events.
@@ -146,11 +146,14 @@ pub mod prelude {
         Memo, ReadSignal, Signal, batch, create_effect, create_memo, create_signal,
         provide_context, use_context,
     };
-    pub use crate::style::{ColorSpec, ColorToken, ControlSize, Elevation, TextRole};
+    pub use crate::style::{
+        ColorSpec, ColorToken, ControlSize, Elevation, LinearGradient, TextRole,
+    };
     pub use crate::view::{
         AnyView, FlexLayout, Interactive, IntoColorProp, IntoProp, IntoShadowProp, Prop,
         ScrollAxis, Styled, View, ViewExt, button, checkbox, column, container, for_each, label,
         match_view, row, scroll_view, show, slider, spacer, stack, switch, text_area, text_input,
+        wrap,
     };
     pub use crate::window::WindowDescriptor;
 }

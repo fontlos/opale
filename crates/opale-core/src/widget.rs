@@ -6,6 +6,7 @@ pub(crate) mod flex;
 mod layer;
 mod padding;
 mod stack;
+mod wrap;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ pub use flex::{Expanded, Flex};
 pub use layer::{Disabled, Opacity, Visibility};
 pub use padding::Padding;
 pub use stack::Stack;
+pub use wrap::Wrap;
 
 use crate::UiEvent;
 use crate::layout::BoxConstraints;

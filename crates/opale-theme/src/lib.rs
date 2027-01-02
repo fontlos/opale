@@ -29,7 +29,7 @@ pub use components::{
 pub use extension::{ThemeExtension, ThemeExtensions};
 pub use theme::{Theme, ThemeDiff};
 pub use tokens::{
-    ColorSpec, ColorToken, ControlSize, ControlState, Elevation, ShadowSpec, TextRole,
-    TextRoleStyle, ThemeColors, ThemeMetrics, ThemeMode, ThemeRadii, ThemeShadows, ThemeSpacing,
-    ThemeTypography,
+    ColorSpec, ColorToken, ControlSize, ControlState, Elevation, LinearGradient, ShadowSpec,
+    TextRole, TextRoleStyle, ThemeColors, ThemeMetrics, ThemeMode, ThemeRadii, ThemeShadows,
+    ThemeSpacing, ThemeTypography,
 };

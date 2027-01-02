@@ -5,6 +5,7 @@ use opale_core::layout::{Alignment, EdgeInsets};
 use opale_core::tree::DirtyFlags;
 use opale_core::widget::{Align, Clip, Disabled, Expanded, Opacity, Padding, Visibility, Widget};
 use opale_reactive::{ReadSignal, untracked};
+use opale_scene::RoundedRectRadii;
 
 use crate::mount::{MountCx, View};
 use crate::prop::{IntoProp, Prop};
@@ -67,6 +68,19 @@ pub trait ViewExt: View + Sized {
             prop: radius.into_prop(),
             build: Clip::rounded,
             apply: Clip::set_radius,
+            child: self,
+        }
+    }
+
+    /// Clip painting and pointer hit-testing of this view to a rounded rectangle
+    /// with static or reactive independent corner `radii`.
+    ///
+    /// Reactive updates invalidate only `PAINT`.
+    fn clip_rounded_radii(self, radii: impl IntoProp<RoundedRectRadii>) -> impl View {
+        ReactivePaintWrapper {
+            prop: radii.into_prop(),
+            build: Clip::rounded_radii,
+            apply: Clip::set_radii,
             child: self,
         }
     }

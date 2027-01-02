@@ -3,7 +3,7 @@
 
 use opale_core::NodeId;
 use opale_core::layout::{AlignItems, Alignment, Axis, Justify};
-use opale_core::widget::{Flex as CoreFlex, Stack as CoreStack};
+use opale_core::widget::{Flex as CoreFlex, Stack as CoreStack, Wrap as CoreWrap};
 
 use super::ext::ViewExt;
 use super::styled::{BoxStyle, Interactive, Styled};
@@ -243,6 +243,100 @@ impl View for Stack {
         let child_ids: Vec<NodeId> = self.children.into_iter().map(|c| c.mount(cx)).collect();
         cx.tree_mut().set_children(stack_node, child_ids);
         self.style.wrap_if_styled(cx, stack_node)
+    }
+}
+
+/// A declarative flow-wrapping container laying out children left-to-right and
+/// wrapping onto additional runs when available width is exceeded.
+///
+/// Unstyled wrap containers mount directly as a single `opale-core` `Wrap` node
+/// with zero extra wrapper overhead.
+pub struct Wrap {
+    wrap: CoreWrap,
+    style: BoxStyle,
+    children: Vec<AnyView>,
+}
+
+/// Create a flow-wrapping [`Wrap`] container.
+pub fn wrap() -> Wrap {
+    Wrap {
+        wrap: CoreWrap::new(),
+        style: BoxStyle::default(),
+        children: Vec::new(),
+    }
+}
+
+impl Wrap {
+    /// Set horizontal spacing between adjacent items in the same run.
+    pub fn gap(mut self, gap: f64) -> Self {
+        self.wrap = self.wrap.gap(gap);
+        self
+    }
+
+    /// Set vertical spacing between consecutive wrapped runs.
+    pub fn run_gap(mut self, run_gap: f64) -> Self {
+        self.wrap = self.wrap.run_gap(run_gap);
+        self
+    }
+
+    /// Set both horizontal item spacing and vertical run spacing to `spacing`.
+    pub fn spacing(self, spacing: f64) -> Self {
+        self.gap(spacing).run_gap(spacing)
+    }
+
+    /// Set vertical alignment of items within each run.
+    pub fn align(mut self, align: AlignItems) -> Self {
+        self.wrap = self.wrap.align(align);
+        self
+    }
+
+    /// Align items to the top of each run.
+    pub fn align_start(self) -> Self {
+        self.align(AlignItems::Start)
+    }
+
+    /// Center items vertically within each run.
+    pub fn align_center(self) -> Self {
+        self.align(AlignItems::Center)
+    }
+
+    /// Align items to the bottom of each run.
+    pub fn align_end(self) -> Self {
+        self.align(AlignItems::End)
+    }
+
+    /// Append a child view to this wrap container.
+    pub fn child(mut self, child: impl View) -> Self {
+        self.children.push(child.into_any());
+        self
+    }
+
+    /// Append any iterable sequence of child views.
+    pub fn children<I, V>(mut self, children: I) -> Self
+    where
+        I: IntoIterator<Item = V>,
+        V: View,
+    {
+        self.children
+            .extend(children.into_iter().map(View::into_any));
+        self
+    }
+}
+
+impl Styled for Wrap {
+    fn box_style_mut(&mut self) -> &mut BoxStyle {
+        &mut self.style
+    }
+}
+
+impl Interactive for Wrap {}
+
+impl View for Wrap {
+    fn mount(self, cx: &mut MountCx<'_>) -> NodeId {
+        let wrap_node = cx.create_node(self.wrap);
+        let child_ids: Vec<NodeId> = self.children.into_iter().map(|c| c.mount(cx)).collect();
+        cx.tree_mut().set_children(wrap_node, child_ids);
+        self.style.wrap_if_styled(cx, wrap_node)
     }
 }
 

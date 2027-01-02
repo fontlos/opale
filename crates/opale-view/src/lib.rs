@@ -23,6 +23,6 @@ pub use theme::{
 pub use views::{
     Button, ButtonVariant, Checkbox, Container, Flex, FlexLayout, ForEach, Interactive, Label,
     Match, ScrollAxis, ScrollView, Show, Slider, Stack, Styled, Switch, TextArea, TextInput,
-    ViewExt, button, checkbox, column, container, for_each, label, match_view, row, scroll_view,
-    show, slider, spacer, stack, switch, text_area, text_input,
+    ViewExt, Wrap, button, checkbox, column, container, for_each, label, match_view, row,
+    scroll_view, show, slider, spacer, stack, switch, text_area, text_input, wrap,
 };
