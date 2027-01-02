@@ -9,8 +9,9 @@
 //!    [`ThemeShadows`] ([`Elevation`] / [`ShadowSpec`]), [`ThemeMetrics`],
 //!    [`ControlState`], [`ControlSize`], and [`ThemeMode`].
 //! 2. **Core component themes**: [`ComponentThemes`] ([`ButtonTheme`],
-//!    [`TextInputTheme`], [`ScrollbarTheme`]), derived automatically from
-//!    foundation tokens and overridable per theme or subtree.
+//!    [`TextInputTheme`], [`ScrollbarTheme`], [`CheckboxTheme`], [`SwitchTheme`],
+//!    [`SliderTheme`]), derived automatically from foundation tokens and
+//!    overridable per theme or subtree.
 //! 3. **Open extensions**: [`ThemeExtension`] and [`ThemeExtensions`] allowing
 //!    higher-level component libraries to attach custom component themes that
 //!    automatically adapt to dark/light changes and participate in [`ThemeDiff`].
@@ -22,7 +23,8 @@ mod tokens;
 
 pub use components::{
     ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
-    ComponentThemes, ScrollbarTheme, TextInputSizeStyle, TextInputTheme,
+    CheckboxSizeStyle, CheckboxTheme, ComponentThemes, ScrollbarTheme, SliderSizeStyle,
+    SliderTheme, SwitchSizeStyle, SwitchTheme, TextInputSizeStyle, TextInputTheme,
 };
 pub use extension::{ThemeExtension, ThemeExtensions};
 pub use theme::{Theme, ThemeDiff};

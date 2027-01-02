@@ -17,6 +17,8 @@ pub enum Role {
     TextInput,
     /// Boolean toggle or checkbox.
     Checkbox,
+    /// Two-state on/off toggle switch.
+    Switch,
     /// Numeric range slider.
     Slider,
     /// List container.

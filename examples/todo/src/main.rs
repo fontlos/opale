@@ -1,6 +1,7 @@
 //! Reactive Todo list example demonstrating themed `TextInput`, `Button`, `Label`,
-//! `ScrollView` long-list scrolling, zero-closure `ColorToken`/`Elevation` styling,
-//! root `use_theme_controller().toggle()`, and real `.disabled(...)` interaction blocking.
+//! `Checkbox`, `Switch`, `ScrollView` long-list scrolling, zero-closure
+//! `ColorToken`/`Elevation` styling, root `use_theme_controller().toggle()`,
+//! and real `.disabled(...)` interaction blocking.
 
 use opale::prelude::*;
 use opale::style::{use_theme, use_theme_controller};
@@ -9,6 +10,7 @@ use opale::style::{use_theme, use_theme_controller};
 struct TodoItem {
     id: u64,
     title: String,
+    done: Signal<bool>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,54 +25,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn todo_app() -> impl View {
     let draft = create_signal(String::new());
+    let hide_done = create_signal(false);
+    let make_item = |id: u64, title: &str, done: bool| TodoItem {
+        id,
+        title: title.to_owned(),
+        done: create_signal(done),
+    };
     let items = create_signal(vec![
-        TodoItem {
-            id: 1,
-            title: "Try typing with keyboard or IME".to_owned(),
-        },
-        TodoItem {
-            id: 2,
-            title: "Click Light/Dark to hot-swap Theme without losing state".to_owned(),
-        },
-        TodoItem {
-            id: 3,
-            title: "Scroll this list with mouse wheel or drag the scrollbar".to_owned(),
-        },
-        TodoItem {
-            id: 4,
-            title: "Add more tasks to see dynamic content clamping".to_owned(),
-        },
-        TodoItem {
-            id: 5,
-            title: "Verify clipped items outside the viewport ignore clicks".to_owned(),
-        },
-        TodoItem {
-            id: 6,
-            title: "Test Tab focus navigation across inputs and buttons".to_owned(),
-        },
-        TodoItem {
-            id: 7,
-            title: "Delete items to shrink scrollable height smoothly".to_owned(),
-        },
-        TodoItem {
-            id: 8,
-            title: "Enjoy zero-relayout cached fragment scrolling".to_owned(),
-        },
+        make_item(1, "Try typing with keyboard or IME", false),
+        make_item(
+            2,
+            "Click Light/Dark to hot-swap Theme without losing state",
+            false,
+        ),
+        make_item(
+            3,
+            "Scroll this list with mouse wheel or drag the scrollbar",
+            false,
+        ),
+        make_item(4, "Toggle checkboxes and test Hide done switch", true),
+        make_item(
+            5,
+            "Verify clipped items outside the viewport ignore clicks",
+            false,
+        ),
+        make_item(
+            6,
+            "Test Tab focus navigation across inputs and controls",
+            false,
+        ),
+        make_item(
+            7,
+            "Delete items to shrink scrollable height smoothly",
+            false,
+        ),
+        make_item(8, "Enjoy zero-relayout cached fragment scrolling", false),
     ]);
     let next_id = create_signal(9_u64);
 
     let card = column()
         .gap(18.0)
         .stretch()
-        .width(500.0)
+        .width(520.0)
         .padding(28.0)
         .background(ColorToken::Surface)
         .rounded(24.0)
         .border(1.0, ColorToken::Border)
         .shadow(Elevation::Lg)
-        .child(header(items.read_only()))
+        .child(header(items.read_only(), hide_done))
         .child(input_bar(draft, items, next_id))
-        .child(todo_list(items));
+        .child(todo_list(items, hide_done.read_only()));
 
     container().align_center().child(card)
 }
@@ -86,11 +90,12 @@ fn submit_draft(
     }
     let id = next_id.get();
     next_id += 1;
-    items.push(TodoItem { id, title });
+    let done = create_signal(false);
+    items.push(TodoItem { id, title, done });
     draft.set(String::new());
 }
 
-fn header(items: ReadSignal<Vec<TodoItem>>) -> impl View {
+fn header(items: ReadSignal<Vec<TodoItem>>, hide_done: Signal<bool>) -> impl View {
     let theme = use_theme();
     let theme_ctrl = use_theme_controller();
 
@@ -112,6 +117,7 @@ fn header(items: ReadSignal<Vec<TodoItem>>) -> impl View {
                 .muted(),
         )
         .child(spacer())
+        .child(switch(hide_done).sm().label("Hide done"))
         .child(
             label(move || {
                 let n = items.len();
@@ -168,11 +174,20 @@ fn input_bar(
         )
 }
 
-fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
+fn todo_list(mut items: Signal<Vec<TodoItem>>, hide_done: ReadSignal<bool>) -> impl View {
     let items_read = items.read_only();
+    let visible_items = create_memo(move || {
+        let filter_done = hide_done.get();
+        items_read.with(|list| {
+            list.iter()
+                .filter(|item| !filter_done || !item.done.get())
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
 
     show(
-        move || items_read.is_empty(),
+        move || visible_items.with(Vec::is_empty),
         || {
             container()
                 .fill_width()
@@ -182,7 +197,7 @@ fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
                 .border(1.0, ColorToken::Border)
                 .align_center()
                 .child(
-                    label("No tasks yet. Type above and press Enter.")
+                    label("No visible tasks. Add one above or toggle Hide done.")
                         .font_size(13.0)
                         .muted(),
                 )
@@ -191,10 +206,12 @@ fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
     .fallback(move || {
         scroll_view(
             for_each(
-                move || items_read.get(),
+                move || visible_items.get(),
                 |item| item.id,
                 move |item| {
                     let id = item.id;
+                    let done = item.done;
+                    let done_read = done.read_only();
                     row()
                         .gap(12.0)
                         .align_center()
@@ -203,7 +220,18 @@ fn todo_list(mut items: Signal<Vec<TodoItem>>) -> impl View {
                         .rounded(12.0)
                         .background(ColorToken::Backdrop)
                         .border(1.0, ColorToken::Border)
-                        .child(label(item.title).expanded(1.0))
+                        .child(checkbox(done).aria_label("Toggle task completed"))
+                        .child(
+                            label(item.title)
+                                .color(move || {
+                                    if done_read.get() {
+                                        ColorToken::TextMuted
+                                    } else {
+                                        ColorToken::Text
+                                    }
+                                })
+                                .expanded(1.0),
+                        )
                         .child(
                             button(label("Delete").color(ColorToken::Danger))
                                 .sm()

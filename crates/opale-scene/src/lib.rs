@@ -19,7 +19,9 @@ mod scene;
 mod tests;
 
 pub use color::Color;
-pub use kurbo::{Affine, BezPath, Point, Rect, RoundedRect, RoundedRectRadii, Size, Stroke, Vec2};
+pub use kurbo::{
+    Affine, BezPath, Cap, Join, Point, Rect, RoundedRect, RoundedRectRadii, Size, Stroke, Vec2,
+};
 pub use layer::{BoxShadow, ClipShape, Layer};
 pub use op::DrawOp;
 pub use peniko::{BlendMode, Brush, Fill};

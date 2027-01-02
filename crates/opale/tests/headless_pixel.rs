@@ -647,3 +647,78 @@ fn headless_scroll_view_shifts_pixels_and_renders_overlay_scrollbar() {
         "expected overlay scrollbar thumb to move to bottom half"
     );
 }
+
+#[test]
+fn headless_checkbox_switch_and_slider_update_offscreen_pixels() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let checked = rt.enter(|| rt.root_scope().create_signal(false));
+    let toggled = rt.enter(|| rt.root_scope().create_signal(false));
+    let level = rt.enter(|| rt.root_scope().create_signal(0.0_f64));
+
+    let tree = mount_root_view(&rt, &patches, move || {
+        column()
+            .gap(12.0)
+            .padding(10.0)
+            .child(checkbox(checked))
+            .child(switch(toggled))
+            .child(slider(level, 0.0..=100.0).width(120.0))
+    });
+
+    let win = WindowId::new(1);
+    let mut engine = Engine::new();
+    engine.add_window(win, tree, Viewport::new(PhysicalSize::new(160, 120), 1.0));
+
+    let mut renderer = CpuRenderer::new();
+    let target = renderer
+        .create_offscreen(PhysicalSize::new(160, 120))
+        .unwrap();
+
+    let before = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+
+    // 定位三个控件并点击/拖拽.
+    let (cb_pt, sw_pt, sl_right) = {
+        let t = engine.tree(win).unwrap();
+        let root_box = t.children(t.root_id()).unwrap()[0];
+        let col = t.children(root_box).unwrap()[0];
+        let kids = t.children(col).unwrap();
+        let cb_r = t.rect(kids[0]).unwrap();
+        let sw_r = t.rect(kids[1]).unwrap();
+        let sl_r = t.rect(kids[2]).unwrap();
+        (
+            cb_r.center(),
+            sw_r.center(),
+            Point::new(sl_r.x1 - 12.0, sl_r.center().y),
+        )
+    };
+
+    let mut commands = Vec::new();
+    rt.batch(|| {
+        for pt in [cb_pt, sw_pt, sl_right] {
+            for ev in pointer_click(win, pt.x, pt.y) {
+                engine.handle_event(&ev, &mut commands);
+            }
+        }
+    });
+    drain_patches_until_quiescent(&rt, engine.tree_mut(win).unwrap(), &patches);
+
+    assert!(rt.enter(|| checked.get_untracked()));
+    assert!(rt.enter(|| toggled.get_untracked()));
+    assert!(rt.enter(|| level.get_untracked()) > 80.0);
+
+    let after = render_frame(&mut engine, win, &mut renderer, target, Color::BLACK, None);
+
+    // 验证 Checkbox 内部, Switch 轨道与 Slider 轨道中段像素均发生明显变化.
+    assert_ne!(
+        before.pixel(cb_pt.x as u32, cb_pt.y as u32),
+        after.pixel(cb_pt.x as u32, cb_pt.y as u32)
+    );
+    assert_ne!(
+        before.pixel(sw_pt.x as u32, sw_pt.y as u32),
+        after.pixel(sw_pt.x as u32, sw_pt.y as u32)
+    );
+    assert_ne!(
+        before.pixel((sl_right.x - 40.0) as u32, sl_right.y as u32),
+        after.pixel((sl_right.x - 40.0) as u32, sl_right.y as u32)
+    );
+}

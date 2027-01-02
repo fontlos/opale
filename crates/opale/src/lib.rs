@@ -35,9 +35,10 @@ pub mod view {
     pub use opale_view::mount::{AnyView, Empty, View};
     pub use opale_view::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
     pub use opale_view::views::{
-        Button, ButtonVariant, Container, Flex, FlexLayout, ForEach, Interactive, Label, Match,
-        ScrollAxis, ScrollView, Show, Stack, Styled, TextInput, ViewExt, button, column, container,
-        for_each, label, match_view, row, scroll_view, show, spacer, stack, text_input,
+        Button, ButtonVariant, Checkbox, Container, Flex, FlexLayout, ForEach, Interactive, Label,
+        Match, ScrollAxis, ScrollView, Show, Slider, Stack, Styled, Switch, TextInput, ViewExt,
+        button, checkbox, column, container, for_each, label, match_view, row, scroll_view, show,
+        slider, spacer, stack, switch, text_input,
     };
 }
 
@@ -62,8 +63,9 @@ pub mod style {
     pub use opale_scene::BoxShadow;
     pub use opale_theme::{
         ButtonSizeStyle, ButtonStateStyle, ButtonTheme, ButtonVariant, ButtonVariantPalette,
-        ColorSpec, ColorToken, ComponentThemes, ControlSize, ControlState, Elevation,
-        ScrollbarTheme, ShadowSpec, TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle,
+        CheckboxSizeStyle, CheckboxTheme, ColorSpec, ColorToken, ComponentThemes, ControlSize,
+        ControlState, Elevation, ScrollbarTheme, ShadowSpec, SliderSizeStyle, SliderTheme,
+        SwitchSizeStyle, SwitchTheme, TextInputSizeStyle, TextInputTheme, TextRole, TextRoleStyle,
         Theme, ThemeColors, ThemeDiff, ThemeExtension, ThemeExtensions, ThemeMetrics, ThemeMode,
         ThemeRadii, ThemeShadows, ThemeSpacing, ThemeTypography,
     };
@@ -146,8 +148,8 @@ pub mod prelude {
     pub use crate::style::{ColorSpec, ColorToken, ControlSize, Elevation, TextRole};
     pub use crate::view::{
         AnyView, FlexLayout, Interactive, IntoColorProp, IntoProp, IntoShadowProp, Prop,
-        ScrollAxis, Styled, View, ViewExt, button, column, container, for_each, label, match_view,
-        row, scroll_view, show, spacer, stack, text_input,
+        ScrollAxis, Styled, View, ViewExt, button, checkbox, column, container, for_each, label,
+        match_view, row, scroll_view, show, slider, spacer, stack, switch, text_input,
     };
     pub use crate::window::WindowDescriptor;
 }

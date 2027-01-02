@@ -2371,3 +2371,348 @@ fn nested_scroll_views_bubble_at_edge_and_horizontal_shift_wheel_scrolls_x() {
     );
     assert_eq!(horiz_x.get(), 80.0);
 }
+
+#[test]
+fn checkbox_and_switch_handle_click_keyboard_external_signal_semantics_and_disabled() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut cb_sig = rt.enter(|| create_signal(false));
+    let mut sw_sig = rt.enter(|| create_signal(false));
+    let cb_log = Rc::new(RefCell::new(Vec::new()));
+    let sw_log = Rc::new(RefCell::new(Vec::new()));
+    let cb_log_c = Rc::clone(&cb_log);
+    let sw_log_c = Rc::clone(&sw_log);
+    let mut is_disabled = rt.enter(|| create_signal(false));
+
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        column()
+            .gap(10.0)
+            .child(
+                checkbox(cb_sig)
+                    .aria_label("Agree")
+                    .on_change(move |v| cb_log_c.borrow_mut().push(v))
+                    .disabled(is_disabled),
+            )
+            .child(
+                switch(sw_sig)
+                    .aria_label("Dark mode")
+                    .on_change(move |v| sw_log_c.borrow_mut().push(v)),
+            )
+    });
+
+    let v = Viewport::new(PhysicalSize::new(200, 120), 1.0);
+    tree.layout(v);
+    let win = WindowId::new(1);
+    let mut commands = Vec::new();
+
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let disabled_wrap = tree.children(col_id).expect("col")[0];
+    let cb_id = tree.children(disabled_wrap).expect("disabled")[0];
+    let sw_id = tree.children(col_id).expect("col")[1];
+
+    // 校验初始无障碍语义 Role 与 value.
+    let cb_sem = tree.effective_semantics(cb_id).expect("cb sem");
+    assert_eq!(cb_sem.role, Role::Checkbox);
+    assert_eq!(cb_sem.value.as_deref(), Some("false"));
+    assert_eq!(cb_sem.label.as_deref(), Some("Agree"));
+    let sw_sem = tree.effective_semantics(sw_id).expect("sw sem");
+    assert_eq!(sw_sem.role, Role::Switch);
+    assert_eq!(sw_sem.value.as_deref(), Some("false"));
+
+    let cb_center = tree.rect(cb_id).expect("cb rect").center();
+    let sw_center = tree.rect(sw_id).expect("sw rect").center();
+
+    // 1. 点击 Checkbox 切换为 true, 并聚焦.
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: cb_center,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: cb_center,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert!(rt.enter(|| cb_sig.get_untracked()));
+    assert_eq!(*cb_log.borrow(), vec![true]);
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(
+        tree.effective_semantics(cb_id)
+            .expect("cb")
+            .value
+            .as_deref(),
+        Some("true")
+    );
+
+    // 2. 聚焦状态下按 Space (按下+松开) 切回 false.
+    let space_down = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Space),
+            physical_key: PhysicalKey::Space,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: Some(" ".to_owned()),
+        },
+    };
+    let space_up = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Space),
+            physical_key: PhysicalKey::Space,
+            state: ElementState::Released,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &space_down, &mut commands)));
+    assert!(rt.enter(|| cb_sig.get_untracked()));
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &space_up, &mut commands)));
+    assert!(!rt.enter(|| cb_sig.get_untracked()));
+
+    // 3. 禁用 Checkbox 后点击被阻断.
+    rt.batch(|| is_disabled.set(true));
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: cb_center,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: cb_center,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert!(!rt.enter(|| cb_sig.get_untracked()));
+
+    // 4. 外部修改 Signal<bool> 仅触发 PAINT + A11Y (不脏 LAYOUT), Switch 正常响应点击与 Enter.
+    rt.batch(|| cb_sig.set(true));
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT | DirtyFlags::A11Y));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: sw_center,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: sw_center,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert!(rt.enter(|| sw_sig.get_untracked()));
+    assert_eq!(*sw_log.borrow(), vec![true]);
+
+    let enter_down = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Enter),
+            physical_key: PhysicalKey::Enter,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &enter_down, &mut commands)));
+    assert!(!rt.enter(|| sw_sig.get_untracked()));
+    rt.batch(|| sw_sig.set(true));
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert_eq!(
+        tree.effective_semantics(sw_id)
+            .expect("sw")
+            .value
+            .as_deref(),
+        Some("true")
+    );
+}
+
+#[test]
+fn slider_supports_pointer_drag_step_quantization_keyboard_navigation_and_external_sync() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let mut val = rt.enter(|| create_signal(20.0_f64));
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let obs_c = Rc::clone(&observed);
+
+    // 宽 218px, 默认 Md thumb_size = 18px (r = 9px) -> 有效轨道 [9, 209] 长度 200px, 步进 5.0.
+    let mut tree = mount_root_view(&rt, &patches, move || {
+        column().child(
+            slider(val, 0.0..=100.0)
+                .step(5.0)
+                .width(218.0)
+                .aria_label("Volume")
+                .on_change(move |v| obs_c.borrow_mut().push(v)),
+        )
+    });
+
+    let v = Viewport::new(PhysicalSize::new(240, 60), 1.0);
+    tree.layout(v);
+    let win = WindowId::new(1);
+    let mut commands = Vec::new();
+
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let slider_id = tree.children(col_id).expect("col")[0];
+    let rect = tree.rect(slider_id).expect("slider rect");
+    assert_eq!(rect.width(), 218.0);
+    assert_eq!(
+        tree.effective_semantics(slider_id)
+            .expect("sem")
+            .value
+            .as_deref(),
+        Some("20")
+    );
+
+    // 1. 点击轨道中点 (x = 9 + 100 = 109) -> 50.0, 然后向右拖拽到 x = 9 + 154 = 163 -> 量化到 75.0.
+    let cy = rect.center().y;
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(109.0, cy),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert_eq!(rt.enter(|| val.get_untracked()), 50.0);
+
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerMove {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                position: Point::new(163.0, cy),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert_eq!(rt.enter(|| val.get_untracked()), 75.0);
+
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: Point::new(163.0, cy),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert_eq!(*observed.borrow(), vec![50.0, 75.0]);
+
+    // 2. 键盘导航: ArrowRight (+5 -> 80), PageDown (-50 -> 30), End (100), Home (0).
+    let press_key = |t: &mut opale_core::UiTree, key: NamedKey, cmds: &mut Vec<HostCommand>| {
+        rt.batch(|| {
+            t.dispatch_event(
+                win,
+                v,
+                &PlatformEvent::KeyInput {
+                    window: win,
+                    event: KeyEvent {
+                        logical_key: LogicalKey::Named(key),
+                        physical_key: PhysicalKey::Unidentified(0),
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        modifiers: Modifiers::default(),
+                        text: None,
+                    },
+                },
+                cmds,
+            );
+        });
+    };
+    press_key(&mut tree, NamedKey::ArrowRight, &mut commands);
+    assert_eq!(rt.enter(|| val.get_untracked()), 80.0);
+    press_key(&mut tree, NamedKey::PageDown, &mut commands);
+    assert_eq!(rt.enter(|| val.get_untracked()), 30.0);
+    press_key(&mut tree, NamedKey::End, &mut commands);
+    assert_eq!(rt.enter(|| val.get_untracked()), 100.0);
+    press_key(&mut tree, NamedKey::Home, &mut commands);
+    assert_eq!(rt.enter(|| val.get_untracked()), 0.0);
+
+    // 3. 外部 Signal 写入仅触发 PAINT + A11Y, 不脏 LAYOUT.
+    let _ = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    rt.batch(|| val.set(42.0));
+    let touched = drain_patches_until_quiescent(&rt, &mut tree, &patches);
+    assert!(touched.contains(DirtyFlags::PAINT | DirtyFlags::A11Y));
+    assert!(!touched.intersects(DirtyFlags::LAYOUT | DirtyFlags::SUBTREE_LAYOUT));
+    assert_eq!(
+        tree.effective_semantics(slider_id)
+            .expect("sem")
+            .value
+            .as_deref(),
+        Some("40")
+    );
+}
