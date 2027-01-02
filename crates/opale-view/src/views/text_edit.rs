@@ -217,7 +217,6 @@ impl TextEditState {
         }
     }
 
-    #[allow(dead_code)] // M5-4 TextArea 即将复用.
     pub(crate) fn multi_line(initial: String) -> Self {
         let mut state = Self::single_line(initial);
         state.multiline = true;
@@ -493,21 +492,18 @@ impl TextEditState {
     }
 
     /// Move caret to the beginning of the document.
-    #[allow(dead_code)] // M5-4 TextArea 复用.
     pub(crate) fn move_doc_start(&mut self, extend: bool) -> bool {
         self.preferred_x = None;
         self.move_to(TextPosition::downstream(0), extend)
     }
 
     /// Move caret to the end of the document.
-    #[allow(dead_code)] // M5-4 TextArea 复用.
     pub(crate) fn move_doc_end(&mut self, extend: bool) -> bool {
         self.preferred_x = None;
         self.move_to(TextPosition::downstream(self.text.len()), extend)
     }
 
     /// Move caret vertically by `line_delta` visual lines while preserving horizontal column.
-    #[allow(dead_code)] // M5-4 TextArea 复用.
     pub(crate) fn move_vertical(
         &mut self,
         layout: &TextLayout,

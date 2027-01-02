@@ -36,9 +36,9 @@ pub mod view {
     pub use opale_view::prop::{IntoColorProp, IntoProp, IntoShadowProp, Prop};
     pub use opale_view::views::{
         Button, ButtonVariant, Checkbox, Container, Flex, FlexLayout, ForEach, Interactive, Label,
-        Match, ScrollAxis, ScrollView, Show, Slider, Stack, Styled, Switch, TextInput, ViewExt,
-        button, checkbox, column, container, for_each, label, match_view, row, scroll_view, show,
-        slider, spacer, stack, switch, text_input,
+        Match, ScrollAxis, ScrollView, Show, Slider, Stack, Styled, Switch, TextArea, TextInput,
+        ViewExt, button, checkbox, column, container, for_each, label, match_view, row,
+        scroll_view, show, slider, spacer, stack, switch, text_area, text_input,
     };
 }
 
@@ -150,7 +150,7 @@ pub mod prelude {
     pub use crate::view::{
         AnyView, FlexLayout, Interactive, IntoColorProp, IntoProp, IntoShadowProp, Prop,
         ScrollAxis, Styled, View, ViewExt, button, checkbox, column, container, for_each, label,
-        match_view, row, scroll_view, show, slider, spacer, stack, switch, text_input,
+        match_view, row, scroll_view, show, slider, spacer, stack, switch, text_area, text_input,
     };
     pub use crate::window::WindowDescriptor;
 }

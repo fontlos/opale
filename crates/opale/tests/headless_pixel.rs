@@ -722,3 +722,68 @@ fn headless_checkbox_switch_and_slider_update_offscreen_pixels() {
         after.pixel((sl_right.x - 40.0) as u32, sl_right.y as u32)
     );
 }
+
+#[test]
+fn headless_text_area_renders_multiline_glyphs_and_overflow_scrollbar() {
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let content = rt.enter(|| {
+        rt.root_scope()
+            .create_signal("LINE1\nLINE2\nLINE3\nLINE4\nLINE5".to_owned())
+    });
+
+    let tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        text_area(content)
+            .family(FontFamily::named("OpaleTest"))
+            .font_size(18.0)
+            .size(140.0, 64.0)
+    });
+
+    let win = WindowId::new(1);
+    let mut engine = Engine::new();
+    engine.add_window(win, tree, Viewport::new(PhysicalSize::new(140, 64), 1.0));
+
+    let mut renderer = CpuRenderer::new();
+    let target = renderer
+        .create_offscreen(PhysicalSize::new(140, 64))
+        .unwrap();
+
+    let img = render_frame(
+        &mut engine,
+        win,
+        &mut renderer,
+        target,
+        Color::BLACK,
+        Some(&text_system),
+    );
+    let bg = Theme::dark().components.text_input.background.to_rgba8();
+    let bg_px = [bg.r, bg.g, bg.b, bg.a];
+
+    // 多行字形与右侧覆盖式滚动条均应产生不同于背景色的像素.
+    let mut glyph_pixels = 0usize;
+    for y in 10..52 {
+        for x in 12..80 {
+            if img.pixel(x, y) != Some(bg_px) {
+                glyph_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        glyph_pixels > 40,
+        "expected multi-line glyphs in TextArea, found {glyph_pixels} pixels"
+    );
+
+    let mut bar_pixels = 0usize;
+    for y in 4..60 {
+        for x in 130..138 {
+            if img.pixel(x, y) != Some(bg_px) {
+                bar_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        bar_pixels > 10,
+        "expected overflow vertical scrollbar in TextArea, found {bar_pixels} pixels"
+    );
+}

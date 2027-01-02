@@ -14,6 +14,7 @@ mod scroll_view;
 mod slider;
 mod styled;
 mod switch;
+mod text_area;
 mod text_edit;
 mod text_input;
 
@@ -32,4 +33,5 @@ pub use scroll_view::{ScrollAxis, ScrollView, scroll_view};
 pub use slider::{Slider, slider};
 pub use styled::{Interactive, Styled};
 pub use switch::{Switch, switch};
+pub use text_area::{TextArea, text_area};
 pub use text_input::{TextInput, text_input};

@@ -2928,3 +2928,223 @@ fn text_input_supports_keyboard_selection_word_editing_drag_and_selection_paint(
     assert!(rt.batch(|| tree.dispatch_event(win, v, &backspace, &mut commands)));
     assert_eq!(rt.enter(|| value.get_untracked()), " beta");
 }
+
+#[test]
+fn text_area_supports_multiline_enter_vertical_nav_home_end_scroll_and_selection() {
+    use opale_platform::event::ScrollDelta;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let value = rt.enter(|| create_signal("AAAA\nBBBB\nCCCC".to_owned()));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        column().child(
+            text_area(value)
+                .family(FontFamily::named("OpaleTest"))
+                .font_size(16.0)
+                .rows(2)
+                .width(180.0)
+                .aria_label("Notes"),
+        )
+    });
+
+    let v = Viewport::new(PhysicalSize::new(220, 120), 1.0);
+    tree.layout(v);
+    let win = WindowId::new(1);
+    let mut commands = Vec::new();
+
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let area_id = tree.children(col_id).expect("col")[0];
+    let rect = tree.rect(area_id).expect("area rect");
+    assert_eq!(
+        tree.effective_semantics(area_id)
+            .expect("sem")
+            .label
+            .as_deref(),
+        Some("Notes")
+    );
+
+    let key_ev = |k: LogicalKey, mods: Modifiers, text: Option<&str>| PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: k,
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: mods,
+            text: text.map(str::to_owned),
+        },
+    };
+    let primary_mods = if cfg!(target_os = "macos") {
+        Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        }
+    } else {
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        }
+    };
+
+    // 1. 点击聚焦并跳到文档末尾 (Primary + End), 按 Enter 插入第 4 行 "DDDD".
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: rect.center(),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: rect.center(),
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(LogicalKey::Named(NamedKey::End), primary_mods, None),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Named(NamedKey::Enter),
+                Modifiers::default(),
+                None,
+            ),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Character("D".to_owned()),
+                Modifiers::default(),
+                Some("DDDD"),
+            ),
+            &mut commands,
+        );
+    });
+    assert_eq!(rt.enter(|| value.get_untracked()), "AAAA\nBBBB\nCCCC\nDDDD");
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, HostCommand::SetImeArea { .. }))
+    );
+
+    // 2. 上移两行 (ArrowUp x2) 到第 2 行 ("BBBB") 末尾, 按 Home 跳至该行首并插入 ">".
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Named(NamedKey::ArrowUp),
+                Modifiers::default(),
+                None,
+            ),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Named(NamedKey::ArrowUp),
+                Modifiers::default(),
+                None,
+            ),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Named(NamedKey::Home),
+                Modifiers::default(),
+                None,
+            ),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Character(">".to_owned()),
+                Modifiers::default(),
+                Some(">"),
+            ),
+            &mut commands,
+        );
+    });
+    assert_eq!(
+        rt.enter(|| value.get_untracked()),
+        "AAAA\n>BBBB\nCCCC\nDDDD"
+    );
+
+    // 3. 滚轮滚动在溢出内容下可正常消费.
+    let scrolled = rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::Scroll {
+                window: win,
+                position: rect.center(),
+                delta: ScrollDelta::Pixels { x: 0.0, y: -30.0 },
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        )
+    });
+    assert!(scrolled);
+
+    // 4. Primary + Home 跳到文档首, Shift + ArrowDown 跨行选区后按 Backspace 删除第一行前缀.
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(LogicalKey::Named(NamedKey::Home), primary_mods, None),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Named(NamedKey::ArrowDown),
+                Modifiers {
+                    shift: true,
+                    ..Modifiers::default()
+                },
+                None,
+            ),
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &key_ev(
+                LogicalKey::Named(NamedKey::Backspace),
+                Modifiers::default(),
+                None,
+            ),
+            &mut commands,
+        );
+    });
+    assert_eq!(rt.enter(|| value.get_untracked()), ">BBBB\nCCCC\nDDDD");
+}

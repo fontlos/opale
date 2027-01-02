@@ -64,13 +64,13 @@ struct DragState {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct BarGeometry {
-    track: Rect,
-    thumb: Rect,
-    hit_rect: Rect,
+pub(super) struct BarGeometry {
+    pub(super) track: Rect,
+    pub(super) thumb: Rect,
+    pub(super) hit_rect: Rect,
 }
 
-fn vertical_bar_geometry(
+pub(super) fn vertical_bar_geometry(
     bounds: Rect,
     content: Size,
     scroll: Vec2,
