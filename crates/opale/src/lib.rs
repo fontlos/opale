@@ -120,7 +120,7 @@ pub mod render {
 
 /// Low-level retained engine, custom `Widget` authoring, and headless testing primitives.
 pub mod engine {
-    pub use crate::app::{DefaultTextSystem, sync_pending_fonts};
+    pub use crate::app::{DefaultTextSystem, sync_all_fonts, sync_pending_fonts};
     pub use opale_async::AsyncRuntime;
     pub use opale_core::layout::BoxConstraints;
     pub use opale_core::{

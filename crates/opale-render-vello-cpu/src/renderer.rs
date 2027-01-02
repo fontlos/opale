@@ -362,6 +362,7 @@ impl Renderer for CpuRenderer {
             partial_damage: true,
             offscreen_readback: true,
             hardware_accelerated: false,
+            transparent_surface: false,
             max_surface_size: Some(PhysicalSize::new(
                 MAX_SURFACE_DIMENSION,
                 MAX_SURFACE_DIMENSION,

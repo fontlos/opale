@@ -68,6 +68,22 @@ pub fn sync_pending_fonts<R: Renderer + ?Sized>(
     Ok(())
 }
 
+/// Upload every font face registered in `text` so far to `renderer` and clear the pending queue.
+///
+/// Used when swapping renderer backends or recovering from a `Suspended -> Resumed` lifecycle
+/// transition where backend font resources may have been recreated.
+pub fn sync_all_fonts<R: Renderer + ?Sized>(
+    text: &SharedTextSystem,
+    renderer: &mut R,
+) -> Result<(), RenderError> {
+    let mut text_mut = text.borrow_mut();
+    for (font_id, font_data) in text_mut.registered_fonts() {
+        renderer.upload_font(*font_id, font_data)?;
+    }
+    let _ = text_mut.drain_pending_fonts();
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RenderedFrameState {
     scene_revision: u64,
@@ -87,6 +103,7 @@ struct AppRunner<R> {
     renderer: R,
     surfaces: HashMap<WindowId, SurfaceId>,
     rendered_states: HashMap<WindowId, RenderedFrameState>,
+    fonts_need_full_sync: bool,
     transparent_window: bool,
 }
 
@@ -112,6 +129,7 @@ impl<R> AppRunner<R> {
             renderer,
             surfaces: HashMap::new(),
             rendered_states: HashMap::new(),
+            fonts_need_full_sync: false,
             transparent_window: false,
         }
     }
@@ -128,6 +146,7 @@ impl<R> AppRunner<R> {
             renderer,
             surfaces: HashMap::new(),
             rendered_states: HashMap::new(),
+            fonts_need_full_sync: true,
             transparent_window: self.transparent_window,
         }
     }
@@ -256,6 +275,12 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
 
         self.pump_async_and_patches(commands);
 
+        if matches!(event, PlatformEvent::Suspended) {
+            // 挂起恢复后后端可能重建设备资源, 下一帧重绘时重新同步全部已注册字体.
+            self.fonts_need_full_sync = true;
+            self.rendered_states.clear();
+        }
+
         if matches!(
             event,
             PlatformEvent::Suspended | PlatformEvent::WindowClosed { .. }
@@ -277,9 +302,14 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
         let Some(prepared) = self.engine.prepare_frame_with_damage(window_id) else {
             return Ok(());
         };
-        // 按需将本帧排版首次命中的字体上传到渲染器, 再提交渲染.
+        // 按需将本帧排版首次命中的字体上传到渲染器 (或挂起恢复/切换后端时全量重同步), 再提交渲染.
         // 非透明窗口自动以根主题 backdrop 作为清屏底色, 无需在每个根视图手写背景容器.
-        sync_pending_fonts(&self.text, &mut self.renderer)?;
+        if self.fonts_need_full_sync {
+            sync_all_fonts(&self.text, &mut self.renderer)?;
+            self.fonts_need_full_sync = false;
+        } else {
+            sync_pending_fonts(&self.text, &mut self.renderer)?;
+        }
 
         let clear = (!self.transparent_window).then(|| self.theme_controller.backdrop_color());
         let current_state = RenderedFrameState {

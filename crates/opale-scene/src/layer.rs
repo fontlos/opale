@@ -6,6 +6,15 @@ use peniko::{BlendMode, Color};
 use crate::resource::PathId;
 
 /// A drop or inset shadow attached to a rounded rectangle.
+///
+/// ## Cross-Backend Semantics
+/// - `spread_radius` expands (outer) or contracts (inner) the base box and corner radii
+///   before blurring.
+/// - `blur_radius` maps to Gaussian standard deviation `std_dev = blur_radius * 0.5`
+///   (matching CSS `box-shadow`).
+/// - When `blur_radius == 0.0`, backends render exact per-corner radii without blur.
+/// - When `blur_radius > 0.0`, backends may use the average corner radius for analytical
+///   Gaussian blurred rounded-rect evaluation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxShadow {
     /// Shadow offset relative to the box in logical pixels.

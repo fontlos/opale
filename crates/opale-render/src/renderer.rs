@@ -12,6 +12,18 @@ use crate::{Capabilities, Frame, OffscreenId, RenderError, RenderTarget, RgbaIma
 /// The engine owns [`Scene`](opale_scene::Scene) recording while the
 /// composition root coordinates target lifecycles, resource uploads,
 /// [`render`](Renderer::render), and [`present`](Renderer::present).
+///
+/// ## Behavioral Invariants
+/// - **Pixel formats**: [`ImageData`] uploads are straight (non-premultiplied) sRGB RGBA8;
+///   [`readback_rgba`](Self::readback_rgba) returns premultiplied sRGB RGBA8.
+/// - **Zero-size targets**: Creating or resizing a target with `0` width or height succeeds;
+///   rendering into it is a no-op and offscreen readback returns an empty [`RgbaImage`].
+/// - **Resource safety**: Re-uploading an existing [`ImageId`] or [`FontId`] replaces it;
+///   referencing an unknown or dropped resource in a [`Scene`](opale_scene::Scene) must be
+///   safely skipped without panicking.
+/// - **Multi-buffer presentation**: Backends supporting [`Capabilities::partial_damage`] must
+///   account for presentation buffer age and fall back to full presentation whenever the OS
+///   backbuffer does not match the immediately preceding frame.
 pub trait Renderer {
     /// Create a surface backed by a native OS window.
     fn create_surface(

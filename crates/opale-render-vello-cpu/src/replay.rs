@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use opale_scene::resource::{FontId, ImageId};
 use opale_scene::{
-    Affine, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, Rect, RoundedRect,
-    RoundedRectRadii, Scene, SceneFragment, Stroke,
+    Affine, BlendMode, BoxShadow, Brush, ClipShape, Color, DrawOp, Fill, ImageQuality, Rect,
+    RoundedRect, RoundedRectRadii, Scene, SceneFragment, Stroke,
 };
 use vello_cpu::kurbo::Shape;
 use vello_cpu::peniko::FontData as VelloFontData;
@@ -177,6 +177,7 @@ fn replay_fragment(
                 image,
                 rect,
                 opacity,
+                quality,
                 transform,
             } => {
                 let xf = outer_transform * *transform;
@@ -184,7 +185,7 @@ fn replay_fragment(
                     continue;
                 }
                 if let Some(pixmap) = images.get(image) {
-                    render_image(context, pixmap, *rect, *opacity, xf);
+                    render_image(context, pixmap, *rect, *opacity, *quality, xf);
                 }
             }
             DrawOp::DrawGlyphRun {
@@ -295,6 +296,7 @@ fn render_image(
     pixmap: &Arc<Pixmap>,
     rect: Rect,
     opacity: f32,
+    quality: ImageQuality,
     transform: Affine,
 ) {
     let pw = f64::from(pixmap.width());
@@ -312,7 +314,7 @@ fn render_image(
         sampler: vello_cpu::peniko::ImageSampler {
             x_extend: vello_cpu::peniko::Extend::Pad,
             y_extend: vello_cpu::peniko::Extend::Pad,
-            quality: vello_cpu::peniko::ImageQuality::Medium,
+            quality,
             alpha: opacity,
         },
     };

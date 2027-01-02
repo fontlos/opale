@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use kurbo::{Affine, Rect, RoundedRect, Stroke};
-use peniko::{Brush, Fill};
+use peniko::{Brush, Fill, ImageQuality};
 
 use crate::resource::{FontId, ImageId, PathId};
 use crate::{BoxShadow, Layer, SceneFragment};
@@ -84,6 +84,8 @@ pub enum DrawOp {
         rect: Rect,
         /// Opacity multiplier in `0.0..=1.0`.
         opacity: f32,
+        /// Sampling filter quality when scaling the image (`Low` = nearest, `Medium` = bilinear, `High` = bicubic).
+        quality: ImageQuality,
         /// The transform applied to `rect`.
         transform: Affine,
     },

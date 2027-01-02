@@ -25,6 +25,7 @@ struct RenderCounters {
     surfaces_created: AtomicUsize,
     surfaces_resized: AtomicUsize,
     surfaces_destroyed: AtomicUsize,
+    fonts_uploaded: AtomicUsize,
     frames_rendered: AtomicUsize,
     frames_presented: AtomicUsize,
     last_scene_ops: AtomicUsize,
@@ -78,6 +79,7 @@ impl Renderer for RecordingRenderer {
     fn drop_image(&mut self, _id: ImageId) {}
 
     fn upload_font(&mut self, _id: FontId, _font: &FontData) -> Result<(), RenderError> {
+        self.0.fonts_uploaded.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -341,4 +343,56 @@ fn app_skips_clean_redraw_and_forwards_damage() {
         log[2].is_none(),
         "clear color change on theme swap must force full damage"
     );
+}
+
+// 验证 Suspended -> Resumed 生命周期恢复后 App 自动全量重同步已注册字体并强制全屏重绘.
+#[test]
+fn app_resyncs_fonts_after_suspend() {
+    use integration_tests::deterministic_test_font_bytes;
+
+    struct SuspendHost;
+
+    impl Host for SuspendHost {
+        fn run<H: HostHandler>(
+            self,
+            _initial_window: WindowDescriptor,
+            mut handler: H,
+        ) -> Result<(), Box<dyn Error>> {
+            let vp = Viewport::new(PhysicalSize::new(200, 100), 1.0);
+            let win: Arc<dyn NativeWindow> = Arc::new(HeadlessWindow);
+            handler.on_window_surface_created(INITIAL_WINDOW_ID, Arc::clone(&win), vp)?;
+            let mut commands = Vec::new();
+            handler.on_event(
+                PlatformEvent::WindowCreated {
+                    window: INITIAL_WINDOW_ID,
+                    viewport: vp,
+                },
+                &mut commands,
+            )?;
+            handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+
+            // 模拟挂起 -> 恢复并重建表面: 下一帧必须重新上传所有已注册字体并强制全屏重绘.
+            handler.on_event(PlatformEvent::Suspended, &mut commands)?;
+            handler.on_window_surface_destroyed(INITIAL_WINDOW_ID);
+            handler.on_event(PlatformEvent::Resumed, &mut commands)?;
+            handler.on_window_surface_created(INITIAL_WINDOW_ID, win, vp)?;
+            handler.on_redraw(INITIAL_WINDOW_ID, vp)?;
+            handler.on_window_surface_destroyed(INITIAL_WINDOW_ID);
+            Ok(())
+        }
+    }
+
+    let counters = Rc::new(RenderCounters::default());
+    let mut text = opale_text_parley::ParleyTextSystem::empty();
+    text.register_font_bytes(deterministic_test_font_bytes());
+
+    App::with_backend(SuspendHost, RecordingRenderer(Rc::clone(&counters)))
+        .with_text_system(text)
+        .run(|| label("Resume").family(opale::text::FontFamily::named("OpaleTest")))
+        .unwrap();
+
+    // 首帧上传 1 次, Suspended -> Resumed 后全量重同步再上传 1 次.
+    assert_eq!(counters.fonts_uploaded.load(Ordering::SeqCst), 2);
+    assert_eq!(counters.frames_rendered.load(Ordering::SeqCst), 2);
+    assert!(counters.damage_log.borrow().iter().all(Option::is_none));
 }

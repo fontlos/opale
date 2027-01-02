@@ -110,11 +110,28 @@ pub struct Capabilities {
     pub offscreen_readback: bool,
     /// Whether the backend uses GPU hardware acceleration.
     pub hardware_accelerated: bool,
+    /// Whether window surfaces preserve per-pixel alpha transparency on presentation.
+    ///
+    /// Software presenters such as `softbuffer` (`0RGB`) report `false`.
+    pub transparent_surface: bool,
     /// Largest surface or offscreen target size the backend supports, if bounded.
     pub max_surface_size: Option<PhysicalSize>,
 }
 
 /// A single frame description passed to [`Renderer::render`](crate::Renderer::render).
+///
+/// ## Cross-Backend Contract
+/// - **Color & blending**: sRGB premultiplied alpha compositing (`SrcOver` default).
+/// - **Scale**: `scene` is recorded in logical pixels and scaled uniformly by
+///   `scale_factor` (non-finite or `<= 0.0` values fall back to `1.0`).
+/// - **Damage**:
+///   - `None`: clear the entire target to `clear.unwrap_or(Color::TRANSPARENT)` and
+///     rasterize the full `scene`.
+///   - `Some(&[])` (or all rects empty after clamping): no-op preserving target pixels.
+///   - `Some(rects)`: outward-round each logical rect (`floor` min, `ceil` max) into
+///     clamped physical pixels, clear only those pixels to `clear.unwrap_or(Color::TRANSPARENT)`,
+///     rasterize `scene` clipped to those pixels, and preserve pixels outside `rects` untouched.
+///     Result inside `rects` must match a full-frame render (`damage: None`).
 #[derive(Clone, Copy, Debug)]
 pub struct Frame<'a> {
     /// Display list to render.

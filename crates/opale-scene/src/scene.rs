@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use kurbo::{Affine, BezPath, Rect, RoundedRect, Stroke};
-use peniko::{Brush, Fill};
+use peniko::{Brush, Fill, ImageQuality};
 
 use crate::resource::{FontId, GlyphRunOptions, ImageId, PathId, PositionedGlyph};
 use crate::{BoxShadow, ClipShape, DrawOp, Layer};
@@ -224,8 +224,19 @@ impl Scene {
         });
     }
 
-    /// Record drawing an uploaded image resource into `rect`.
+    /// Record drawing an uploaded image resource into `rect` with [`ImageQuality::Medium`] filtering.
     pub fn draw_image(&mut self, image: ImageId, rect: Rect, opacity: f32) {
+        self.draw_image_with(image, rect, opacity, ImageQuality::Medium);
+    }
+
+    /// Record drawing an uploaded image resource into `rect` with explicit sampling [`ImageQuality`].
+    pub fn draw_image_with(
+        &mut self,
+        image: ImageId,
+        rect: Rect,
+        opacity: f32,
+        quality: ImageQuality,
+    ) {
         let opacity = if opacity.is_finite() {
             opacity.clamp(0.0, 1.0)
         } else {
@@ -235,6 +246,7 @@ impl Scene {
             image,
             rect,
             opacity,
+            quality,
             transform: self.transform,
         });
     }
