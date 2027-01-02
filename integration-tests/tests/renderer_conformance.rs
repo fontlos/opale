@@ -292,7 +292,7 @@ fn check_layers_and_fragments<R: Renderer>(renderer: &mut R) {
         .create_offscreen(PhysicalSize::new(48, 48))
         .expect("create offscreen");
 
-    // 构造嵌套片段并验证组透明度、矩形裁切与外部平移组合.
+    // 构造嵌套片段并验证组透明度, 矩形裁切与外部平移组合.
     let mut frag_scene = Scene::new();
     frag_scene.fill_rect(Rect::new(0.0, 0.0, 30.0, 30.0), rgb(255, 0, 0));
     let fragment = frag_scene.into_fragment();

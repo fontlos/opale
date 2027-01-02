@@ -649,7 +649,7 @@ fn pixel_scroll_culling_and_trim_idle() {
 }
 
 #[test]
-// 验证局部脏区增量光栅化在着色变更、外阴影开关、子树卸载、滚动与 1.5x HiDPI 下与全帧渲染像素 100% 一致.
+// 验证局部脏区增量光栅化在着色变更, 外阴影开关, 子树卸载, 滚动与 1.5x HiDPI 下与全帧渲染像素 100% 一致.
 fn pixel_partial_damage_matches_full_render() {
     use opale::engine::sync_pending_fonts;
     use opale::style::BoxShadow;

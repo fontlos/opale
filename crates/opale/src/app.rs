@@ -320,7 +320,7 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
         };
         let previous = self.rendered_states.get(&window_id).copied();
 
-        // 干净帧短路: 场景版本、物理尺寸、缩放比与清屏色均未变化且无脏区时跳过重光栅化, 仅重新提交已有表面.
+        // 干净帧短路: 场景版本, 物理尺寸, 缩放比与清屏色均未变化且无脏区时跳过重光栅化, 仅重新提交已有表面.
         if previous == Some(current_state) && prepared.damage == Some(&[]) {
             self.renderer.present(surface)?;
             return Ok(());
@@ -334,7 +334,7 @@ impl<R: Renderer> HostHandler for AppRunner<R> {
             {
                 prepared.damage
             }
-            // 首次绘制、表面重建、尺寸/DPI 变更或清屏底色切换时强制全屏重绘.
+            // 首次绘制, 表面重建, 尺寸/DPI 变更或清屏底色切换时强制全屏重绘.
             _ => None,
         };
 

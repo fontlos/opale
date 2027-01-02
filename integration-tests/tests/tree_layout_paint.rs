@@ -960,7 +960,7 @@ fn trim_idle_reclaims_node_capacity() {
 }
 
 #[test]
-// 验证 Engine::prepare_frame_with_damage 精确追踪首帧全绘、干净帧空脏区、单点重绘、移位与卸载脏矩形.
+// 验证 Engine::prepare_frame_with_damage 精确追踪首帧全绘, 干净帧空脏区, 单点重绘, 移位与卸载脏矩形.
 fn damage_tracks_paint_move_remove_and_clean() {
     use std::any::Any;
 

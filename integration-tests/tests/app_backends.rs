@@ -237,7 +237,7 @@ fn pluggable_host_renderer_and_text_system() {
     assert!(text_layouts.load(Ordering::SeqCst) >= 1);
 }
 
-// 验证 App 对干净帧短路重光栅化、单控件更新下发局部脏区、主题底色变更时强制全屏重绘.
+// 验证 App 对干净帧短路重光栅化, 单控件更新下发局部脏区, 主题底色变更时强制全屏重绘.
 #[test]
 fn app_skips_clean_redraw_and_forwards_damage() {
     use opale::geometry::Point;

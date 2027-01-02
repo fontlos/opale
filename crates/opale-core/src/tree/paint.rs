@@ -508,7 +508,7 @@ impl UiTree {
                 let fragment = if local_scene.is_empty() {
                     child_fragment
                 } else {
-                    // 极少数无自绘/无裁切但有 paint_overlay 的透传节点, 保持子片段在前、覆盖层在后.
+                    // 极少数无自绘/无裁切但有 paint_overlay 的透传节点, 保持子片段在前, 覆盖层在后.
                     let mut combined = Scene::new();
                     combined.include_fragment(child_fragment);
                     combined.include_fragment(local_scene.into_fragment());
