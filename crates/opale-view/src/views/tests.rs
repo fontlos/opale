@@ -2716,3 +2716,215 @@ fn slider_supports_pointer_drag_step_quantization_keyboard_navigation_and_extern
         Some("40")
     );
 }
+
+#[test]
+fn text_input_supports_keyboard_selection_word_editing_drag_and_selection_paint() {
+    use opale_scene::{Brush, DrawOp, Scene};
+    use opale_theme::Theme;
+
+    let rt = ReactiveRuntime::new();
+    let patches = Rc::new(RefCell::new(PatchQueue::new()));
+    let text_system = build_deterministic_text_system();
+    let value = rt.enter(|| create_signal("hello world".to_owned()));
+
+    let mut tree = mount_root_view_with_text(&rt, &patches, &text_system, move || {
+        column().child(
+            text_input(value)
+                .family(FontFamily::named("OpaleTest"))
+                .font_size(20.0)
+                .width(240.0),
+        )
+    });
+
+    let v = Viewport::new(PhysicalSize::new(260, 80), 1.0);
+    tree.layout(v);
+    let win = WindowId::new(1);
+    let mut commands = Vec::new();
+
+    let col_id = tree.children(tree.root_id()).expect("root")[0];
+    let input_id = tree.children(col_id).expect("col")[0];
+    let rect = tree.rect(input_id).expect("input rect");
+
+    // 1. 点击输入框右侧聚焦 (光标落到末尾).
+    let click_end = Point::new(rect.x1 - 15.0, rect.center().y);
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: click_end,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: click_end,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+
+    let primary_mods = if cfg!(target_os = "macos") {
+        Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        }
+    } else {
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        }
+    };
+
+    // 2. Shift + Primary + ArrowLeft 选中 "world", 绘制中应出现 Theme::dark().colors.selection 高亮矩形.
+    let select_word_left = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::ArrowLeft),
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers {
+                shift: true,
+                ..primary_mods
+            },
+            text: None,
+        },
+    };
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &select_word_left, &mut commands)));
+
+    let mut scene = Scene::new();
+    tree.paint(&mut scene);
+    let sel_color = Theme::dark().colors.selection;
+    let mut found_selection = false;
+    let mut stack = vec![scene.as_fragment().clone()];
+    while let Some(frag) = stack.pop() {
+        for op in frag.ops() {
+            match op {
+                DrawOp::FillRect {
+                    brush: Brush::Solid(c),
+                    ..
+                } if *c == sel_color => found_selection = true,
+                DrawOp::IncludeFragment { fragment, .. } => stack.push((**fragment).clone()),
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        found_selection,
+        "expected selection highlight FillRect in painted scene"
+    );
+
+    // 3. 输入字符 "rust" 直接替换选中的 "world" -> "hello rust".
+    let type_rust = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Character("r".to_owned()),
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: Some("rust".to_owned()),
+        },
+    };
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &type_rust, &mut commands)));
+    assert_eq!(rt.enter(|| value.get_untracked()), "hello rust");
+
+    // 4. Primary + A 全选后按 Backspace 清空全文.
+    let select_all = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Character("a".to_owned()),
+            physical_key: PhysicalKey::KeyA,
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: primary_mods,
+            text: None,
+        },
+    };
+    let backspace = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Named(NamedKey::Backspace),
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: None,
+        },
+    };
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &select_all, &mut commands)));
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &backspace, &mut commands)));
+    assert_eq!(rt.enter(|| value.get_untracked()), "");
+
+    // 5. 写入 "alpha beta" 后拖拽选区替换前缀.
+    let insert_ab = PlatformEvent::KeyInput {
+        window: win,
+        event: KeyEvent {
+            logical_key: LogicalKey::Character("a".to_owned()),
+            physical_key: PhysicalKey::Unidentified(0),
+            state: ElementState::Pressed,
+            repeat: false,
+            modifiers: Modifiers::default(),
+            text: Some("alpha beta".to_owned()),
+        },
+    };
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &insert_ab, &mut commands)));
+    // 每字符 12px, padding.left = 12px -> x=12 为索引 0, x=72 为索引 5 ("alpha").
+    let drag_start = Point::new(rect.x0 + 12.0, rect.center().y);
+    let drag_end = Point::new(rect.x0 + 72.0, rect.center().y);
+    rt.batch(|| {
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerDown {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: drag_start,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerMove {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                position: drag_end,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+        tree.dispatch_event(
+            win,
+            v,
+            &PlatformEvent::PointerUp {
+                window: win,
+                pointer: PointerId::PRIMARY,
+                pointer_type: PointerType::Mouse,
+                button: PointerButton::Left,
+                position: drag_end,
+                modifiers: Modifiers::default(),
+            },
+            &mut commands,
+        );
+    });
+    assert!(rt.batch(|| tree.dispatch_event(win, v, &backspace, &mut commands)));
+    assert_eq!(rt.enter(|| value.get_untracked()), " beta");
+}

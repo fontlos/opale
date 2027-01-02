@@ -13,6 +13,6 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{LineMetrics, ShapedRun, TextHitTest, TextLayout};
+pub use layout::{Affinity, LineMetrics, ShapedRun, TextHitTest, TextLayout, TextPosition};
 pub use style::{FontFamily, FontStyle, FontWeight, LineHeight, TextAlign, TextStyle};
 pub use system::{NoopTextSystem, TextSystem};

@@ -14,6 +14,7 @@ mod scroll_view;
 mod slider;
 mod styled;
 mod switch;
+mod text_edit;
 mod text_input;
 
 #[cfg(test)]

@@ -9,13 +9,13 @@ use std::sync::Arc;
 use opale_scene::resource::{FontData, FontId, PositionedGlyph};
 use opale_scene::{Affine, Point, Rect, Size};
 use opale_text::{
-    FontFamily, FontStyle, FontWeight, LineHeight, LineMetrics, ShapedRun, TextAlign, TextHitTest,
-    TextLayout, TextStyle, TextSystem,
+    Affinity, FontFamily, FontStyle, FontWeight, LineHeight, LineMetrics, ShapedRun, TextAlign,
+    TextHitTest, TextLayout, TextPosition, TextStyle, TextSystem,
 };
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use parley::{
-    Affinity, Alignment as ParleyAlignment, AlignmentOptions, BoundingBox, Cursor, FontContext,
-    FontData as ParleyFontData, FontFamily as ParleyFontFamily,
+    Affinity as ParleyAffinity, Alignment as ParleyAlignment, AlignmentOptions, BoundingBox,
+    Cursor, FontContext, FontData as ParleyFontData, FontFamily as ParleyFontFamily,
     FontFamilyName as ParleyFontFamilyName, FontStyle as ParleyFontStyle,
     FontWeight as ParleyFontWeight, GenericFamily as ParleyGenericFamily, Layout, LayoutContext,
     LineHeight as ParleyLineHeight, PositionedLayoutItem, Selection, StyleProperty,
@@ -41,21 +41,56 @@ impl fmt::Debug for ParleyHitTest {
     }
 }
 
+const fn to_parley_affinity(affinity: Affinity) -> ParleyAffinity {
+    match affinity {
+        Affinity::Upstream => ParleyAffinity::Upstream,
+        Affinity::Downstream => ParleyAffinity::Downstream,
+    }
+}
+
+const fn from_parley_affinity(affinity: ParleyAffinity) -> Affinity {
+    match affinity {
+        ParleyAffinity::Upstream => Affinity::Upstream,
+        ParleyAffinity::Downstream => Affinity::Downstream,
+    }
+}
+
 impl TextHitTest for ParleyHitTest {
     fn hit_test(&self, point: Point) -> usize {
+        self.hit_test_position(point).index
+    }
+
+    fn hit_test_position(&self, point: Point) -> TextPosition {
         let cursor = Cursor::from_point(&self.inner, point.x as f32, point.y as f32);
-        cursor.index()
+        TextPosition::new(cursor.index(), from_parley_affinity(cursor.affinity()))
     }
 
     fn caret_rect(&self, byte_index: usize, caret_width: f64) -> Rect {
-        let cursor = Cursor::from_byte_index(&self.inner, byte_index, Affinity::Downstream);
+        self.caret_rect_at(TextPosition::downstream(byte_index), caret_width)
+    }
+
+    fn caret_rect_at(&self, pos: TextPosition, caret_width: f64) -> Rect {
+        let cursor =
+            Cursor::from_byte_index(&self.inner, pos.index, to_parley_affinity(pos.affinity));
         bbox_to_rect(cursor.geometry(&self.inner, caret_width as f32))
     }
 
     fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
-        let anchor = Cursor::from_byte_index(&self.inner, range.start, Affinity::Downstream);
-        let focus = Cursor::from_byte_index(&self.inner, range.end, Affinity::Downstream);
-        let selection = Selection::new(anchor, focus);
+        self.selection_rects(
+            TextPosition::downstream(range.start),
+            TextPosition::downstream(range.end),
+        )
+    }
+
+    fn selection_rects(&self, anchor: TextPosition, focus: TextPosition) -> Vec<Rect> {
+        let anchor_c = Cursor::from_byte_index(
+            &self.inner,
+            anchor.index,
+            to_parley_affinity(anchor.affinity),
+        );
+        let focus_c =
+            Cursor::from_byte_index(&self.inner, focus.index, to_parley_affinity(focus.affinity));
+        let selection = Selection::new(anchor_c, focus_c);
         selection
             .geometry(&self.inner)
             .into_iter()

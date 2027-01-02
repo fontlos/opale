@@ -127,7 +127,8 @@ pub mod engine {
     pub use opale_platform::{HostCommand, PlatformEvent};
     pub use opale_scene::{Scene, SceneFragment};
     pub use opale_text::{
-        LineMetrics, NoopTextSystem, ShapedRun, TextHitTest, TextLayout, TextSystem,
+        Affinity, LineMetrics, NoopTextSystem, ShapedRun, TextHitTest, TextLayout, TextPosition,
+        TextSystem,
     };
     #[cfg(feature = "text-parley")]
     pub use opale_text_parley::ParleyTextSystem;

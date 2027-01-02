@@ -453,3 +453,43 @@ fn non_finite_public_letter_spacing_is_ignored_during_layout() {
     assert!(layout.width().is_finite() && layout.width() > 0.0);
     assert!(layout.height().is_finite() && layout.height() > 0.0);
 }
+
+#[test]
+fn multiline_affinity_vertical_navigation_and_selection_rects_work() {
+    use opale_text::{Affinity, TextPosition};
+
+    let mut system = test_text_system();
+    let style = test_style(20.0);
+    // "AAAA BBBB\nCCCC": 限制宽度 70px -> 第 0 行软折行 "AAAA ", 第 1 行硬换行 "BBBB\n", 第 2 行 "CCCC".
+    let text = "AAAA BBBB\nCCCC";
+    let layout = system.layout(text, &style, Some(70.0));
+    assert_eq!(layout.line_count(), 3);
+
+    // 软换行行尾应返回 Affinity::Upstream, 光标仍留在第 0 行而非跳到第 1 行.
+    let line0_end = layout.line_end(text, TextPosition::downstream(0));
+    assert_eq!(line0_end.affinity, Affinity::Upstream);
+    assert_eq!(layout.line_index_for(line0_end), 0);
+
+    // 硬换行行尾停在 '\n' 之前.
+    let line1_start = layout.line_start(TextPosition::downstream(6));
+    assert_eq!(layout.line_index_for(line1_start), 1);
+    let line1_end = layout.line_end(text, line1_start);
+    assert_eq!(&text[line1_end.index..line1_end.index + 1], "\n");
+
+    // 垂直导航保持 preferred_x 跨行跳转.
+    let pos_top = TextPosition::downstream(2);
+    let pref_x = layout.caret_rect_at(pos_top, 1.5).x0;
+    let pos_mid = layout.move_vertical(pos_top, 1, pref_x);
+    assert_eq!(layout.line_index_for(pos_mid), 1);
+    let pos_bot = layout.move_vertical(pos_mid, 1, pref_x);
+    assert_eq!(layout.line_index_for(pos_bot), 2);
+    let pos_back = layout.move_vertical(pos_bot, -2, pref_x);
+    assert_eq!(layout.line_index_for(pos_back), 0);
+
+    // 跨多行选区返回每行一个矩形.
+    let rects = layout.selection_rects(
+        TextPosition::downstream(1),
+        TextPosition::downstream(text.len() - 1),
+    );
+    assert_eq!(rects.len(), 3);
+}

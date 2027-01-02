@@ -252,8 +252,10 @@ impl UiTree {
                 modifiers,
                 ..
             } => {
+                // 新一次按下开启独立手势, 清理可能因窗口外丢失 PointerUp 遗留的旧捕获后再执行命中测试.
+                self.pointer_captures.remove(pointer);
                 let prev_focused = self.focused;
-                let target = self.resolve_pointer_target(*pointer, *position);
+                let target = self.hit_test(*position);
                 let Some(target) = target else {
                     if prev_focused.is_some() {
                         self.set_focus(window_id, &viewport, None, commands);
